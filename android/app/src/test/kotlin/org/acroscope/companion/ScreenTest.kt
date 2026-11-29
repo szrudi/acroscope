@@ -94,7 +94,7 @@ class ScreenTest {
         show()
         assertTrue("$today-unsorted" in text("session"))                        // no name yet: ingest would file it as unsorted
         assertFalse(seen("event-chosen"))
-        tag("event").performTextInput("whoop race")
+        tag("event").performTextInput("whoop race ")                            // with the space a keyboard leaves
         assertEquals("", w.store.now.settings.event)                            // typing only looks
         rule.onNodeWithTag("event-use").assertTextContains("Use \"whoop race\"", substring = true)
         click("event-use")
@@ -107,6 +107,9 @@ class ScreenTest {
         assertEquals("park", w.store.now.settings.event)
         rule.onNodeWithTag("event-chosen").assertTextContains("park", substring = true)
         assertFalse(seen("event-park"))                                         // the one chosen is not offered again
+        tag("event").performTextInput("Park")
+        assertFalse(seen("event-use"))                                          // nor as a new one
+        tag("event").performTextClearance()
         click("event-chosen")                                                   // its cross: none chosen
         assertEquals("", w.store.now.settings.event)
         assertFalse(seen("event-chosen"))
@@ -118,10 +121,11 @@ class ScreenTest {
     fun `typing narrows the known names, the same name is offered once, and done takes what was typed`() {
         w.paired()
         w.drop.recent = listOf("park-north", "home")                            // the server's: park north as ingest cleaned it
-        w.store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("park", "park north", "whoop-race", "Gym"))) }
+        w.store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("park", "park north", "whoop-race", "Gym", "?!"))) }
         show()
         wait { seen("event-home") }
         assertFalse(seen("event-park-north"))                                   // the same session as this phone's "park north"
+        assertFalse(seen("event-?!"))                                           // nothing left of it: unsorted, no name
         tag("event").performClick()
         tag("event").performTextInput("PARK")
         assertTrue(seen("event-park") && seen("event-park north"))
@@ -132,7 +136,7 @@ class ScreenTest {
         assertEquals("", typed("event"))
         tag("event").assertIsNotFocused()
         tag("event").performClick()
-        tag("event").performTextInput("whoop r")                                // a name as ingest cleans it
+        tag("event").performTextInput("whoop r ")                               // a name as ingest cleans it
         assertTrue(seen("event-whoop-race"))
         assertFalse(seen("event-Gym"))
         tag("event").performImeAction()                                         // Done takes what was typed, like Use
