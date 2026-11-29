@@ -200,7 +200,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                                 EditBatch(b, onSave = { e, d -> if (g.session.edit(b.id, e, d)) editing = null }, onDiscard = { g.session.discard(b.id); editing = null }, onClose = { editing = null })
                         }
                         Progress(upload, Modifier.testTag("upload-status"))
-                        if (state.settings.autoUpload && state.settings.pairing != null) Dim("goes up by itself on Wi-Fi that costs nothing", Modifier.testTag("by-itself-upload"))
+                        if (state.settings.autoUpload) Dim("goes up by itself on Wi-Fi that costs nothing", Modifier.testTag("by-itself-upload"))
                         Button({ focus.clearFocus(); beforeJob(); g.session.startUpload() }, Modifier.testTag("upload"), enabled = upload !is Work.Running) { Text("Upload") }
                     }
                 } else if (upload is Work.Finished) item { Section("Upload") { Progress(upload, Modifier.testTag("upload-status")) } }
@@ -250,7 +250,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 /** What Start does by itself besides collecting, switched on in the settings; null when nothing. */
 private fun startAlso(s: Settings): String? {
     val also = listOfNotNull("erases the quad's flash once its log is saved".takeIf { s.autoErase },
-        "deletes from the card the clips the server has".takeIf { s.autoFree && s.pairing != null })
+        "deletes from the card the clips the server has".takeIf { s.autoFree })
     return if (also.isEmpty()) null else "Start also ${also.joinToString(", and ")}"
 }
 

@@ -1410,4 +1410,23 @@ class ScreenTest {
         assertTrue(ids.all { seen("sent-$it") })
         assertFalse(seen("sent-more"))
     }
+
+    @Test
+    fun `while start frees the card by itself, it says so and the card's line says to keep it in`() {
+        val (up, _, _) = upWaitingAndNew(writable = true)
+        up.hold = java.util.concurrent.CountDownLatch(1)
+        w.paired()
+        byItself(free = true)
+        show()
+        val collecting = kotlin.concurrent.thread { w.session.collectNow(TREE) { false } }
+        try {
+            wait { seen("collect-status") && "clips collected, freeing the card" == text("collect-status").removeSurrounding("[", "]") }
+            assertTrue("keep it in" in text("card"), text("card"))
+            tag("eject").assertIsNotEnabled()
+        } finally {
+            up.hold?.countDown()
+            collecting.join()
+        }
+        wait { "deleted 1 clip" in text("collect-status") }
+    }
 }

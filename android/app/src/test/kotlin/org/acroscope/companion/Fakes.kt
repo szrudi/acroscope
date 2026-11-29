@@ -35,8 +35,11 @@ class FakeFile(override val name: String, private val data: ByteArray, override 
     var refuse = false
     /** Deletes asked for, the refused ones too. */
     var tries = 0
+    /** A delete waits for this to open: the card busy deleting, for a test to look at meanwhile. */
+    var hold: java.util.concurrent.CountDownLatch? = null
     override fun delete() {
         tries++
+        hold?.await()
         if (refuse) throw IOException("the card would not let it go")
         deleted = true
     }
