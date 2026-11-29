@@ -18,6 +18,7 @@ import org.acroscope.companion.core.SerialPort
 import org.acroscope.companion.core.DropException
 import org.acroscope.companion.core.Format
 import org.acroscope.companion.core.Item
+import org.acroscope.companion.core.LogMark
 import org.acroscope.companion.core.Pairing
 import org.acroscope.companion.core.Seen
 import org.acroscope.companion.core.UploadResult
@@ -71,10 +72,19 @@ class Session(private val g: Graph) {
     val erase = MutableStateFlow<Work>(Work.Idle)
     /** Deleting from the card the clips the server has. */
     val free = MutableStateFlow<Work>(Work.Idle)
-    /** The line to a quad whose log was just saved, kept open: only that connection may erase the flash. With it,
-     *  which device it is (a quad swapped meanwhile is another) and the log it saved (the erase is on offer only
-     *  while that log is still on the phone). */
-    private class Held(val port: SerialPort, val box: Blackbox, val device: String, val log: Item, val serial: String? = null)
+    /**
+     * A quad whose log was just saved and verified: which device it is (a quad swapped meanwhile is another), the log
+     * it saved (the erase is on offer only while that log is still on the phone or with the server), and what that log
+     * looked like on its flash. `line`: the connection that saved it, kept open while the screen is there and let go
+     * when it is left, since only one app can talk to a flight controller. The erase then goes out on a new line, and
+     * only to a quad by its USB serial number whose flash still holds that very log ([Blackbox.holds]).
+     */
+    private class Held(@Volatile var line: Pair<SerialPort, Blackbox>?, val device: String, val log: Item, val serial: String?, val mark: LogMark) {
+        fun rest() {
+            line?.let { runCatching { it.first.close() } }
+            line = null
+        }
+    }
     @Volatile private var held: Held? = null
     /** The quad's view is worked out and shown in one step: one worked out before a save ended must not cover it. */
     private val seeing = Any()
@@ -91,6 +101,8 @@ class Session(private val g: Graph) {
      *  one app can talk to a flight controller. */
     @Volatile private var watch: Pair<SerialPort, Blackbox>? = null
     @Volatile private var watched = false
+    /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
+    @Volatile private var away = false
     private var watching: Job? = null
     val collect = MutableStateFlow<Work>(Work.Idle)
     val upload = MutableStateFlow<Work>(Work.Idle)
@@ -176,7 +188,7 @@ class Session(private val g: Graph) {
     private fun kept(h: Held): Boolean = g.store.now.batches.any { h.log in it.items }
 
     private fun letGo() {
-        held?.let { runCatching { it.port.close() } }
+        held?.rest()
         held = null
         unwatch()
         forget()
@@ -197,12 +209,16 @@ class Session(private val g: Graph) {
      *  while someone can see them. */
     fun watch(on: Boolean): Job {
         watched = on
+        away = !on
         watching?.cancel()
         return scope.launch {
             if (on) while (isActive) {
                 feel(looping = true)
                 delay(WATCH_MS)
-            } else wire.withLock { unwatch() }
+            } else wire.withLock {
+                unwatch()
+                held?.rest()                                // the erase stays on offer, on a line opened when asked
+            }
         }.also { watching = it }
     }
 
@@ -218,7 +234,7 @@ class Session(private val g: Graph) {
                 forget()
                 return
             }
-            val box = held?.box ?: (watch ?: g.quads.open().let { it to Blackbox(it, g.clock) }.also { watch = it }).second
+            val box = held?.line?.second ?: (watch ?: g.quads.open().let { it to Blackbox(it, g.clock) }.also { watch = it }).second
             heat.value = box.temp()
             flash.value = box.flash().takeIf { it.present }?.used
         } catch (e: Exception) {            // unplugged under the question, or held by another app: nothing to show
@@ -331,7 +347,7 @@ class Session(private val g: Graph) {
         if (g.quads.state() is QuadState.Ready && held == null && erase.value !is Work.Running) {
             try {
                 said += wire.withLock {
-                    unwatch()                       // the save opens the line itself, and keeps it for the erase
+                    unwatch()                       // the save opens the line itself, and keeps it for the erase while the screen is there
                     saveLog(stop)
                 }
             } catch (e: Exception) {
@@ -371,8 +387,8 @@ class Session(private val g: Graph) {
         if (Auto.following(g.store.now)) g.runner.follow()
     }
 
-    /** The quad's log into the pending batch. The line stays open afterwards: erasing the flash is offered, and only
-     *  the connection that saved and verified the log may do it. */
+    /** The quad's log into the pending batch. Erasing the flash is offered afterwards: the line stays open for it
+     *  while the screen is there (see [Held]). */
     private fun saveLog(stop: () -> Boolean): String {
         val plugged = g.quads.state() as? QuadState.Ready
         val name = plugged?.name ?: "the quad"
@@ -390,10 +406,32 @@ class Session(private val g: Graph) {
             }
             val item = try { g.collector.addLog(saved.file.name, null) { saved.file.inputStream() } } finally { saved.file.delete() }
             synchronized(seeing) {
-                held = Held(port, box, plugged?.id ?: name, item, plugged?.serial)
+                held = Held(port to box, plugged?.id ?: name, item, plugged?.serial, saved.mark)
+                    .also { if (away) it.rest() }           // the screen was left before the save began
                 quad.value = QuadView.Saved(name, item.name)
             }
             return "log saved (${Format.bytes(item.size)})" + (saved.peakTemp?.let { ", the core got to $it °C" } ?: "")
+        } catch (e: Exception) {
+            runCatching { port.close() }
+            throw e
+        }
+    }
+
+    /** The erase did not go out: the quad on the new line is not the one, or not as it was. */
+    private class NotErased(message: String) : Exception(message)
+
+    /** A new line for the erase, the saving one having been let go: to the quad that saved the log, by its USB serial
+     *  number when it gave one, and only while its flash still holds that log. */
+    private fun reopen(h: Held): Blackbox {
+        val s = g.quads.state() as? QuadState.Ready ?: throw IOException("the quad is not there to talk to")
+        if (h.serial != null && s.serial != h.serial) throw IOException("this is not the quad whose log was saved")
+        unwatch()
+        val port = g.quads.open()
+        try {
+            val box = Blackbox(port, g.clock)
+            if (!box.holds(h.mark)) throw IOException("the quad's flash no longer holds the log that was saved")
+            h.line = port to box
+            return box
         } catch (e: Exception) {
             runCatching { port.close() }
             throw e
@@ -411,11 +449,15 @@ class Session(private val g: Graph) {
             }
             erase.value = Work.Running("erasing the quad's flash: keep it plugged in until this says it is done", 0, 0)
         }
-        val box = h.box
         val name = (quad.value as? QuadView.Saved)?.name
         val done = try {
-            wire.withLock { box.erase() }
+            wire.withLock {                                 // one hold of the line: leaving the screen cannot take it in between
+                val box = h.line?.second ?: runCatching { reopen(h) }.getOrElse { throw NotErased(it.message ?: it.javaClass.simpleName) }
+                box.erase()
+            }
             Work.Finished("the quad's flash is erased", true)
+        } catch (e: NotErased) {
+            Work.Finished("nothing was erased: ${e.message}", false)
         } catch (e: Exception) {
             letGo()
             if (e is SerialGone) whenBack(h, name)

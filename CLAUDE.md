@@ -76,7 +76,9 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   phone (the client asks the server where each file ends); a batch is closed (`Batch.closed`, stored before the
   commit is asked for, never lifted) only once every file it holds is up, a collect never joins a closed batch, and
   a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press and
-  only by the connection that saved and verified its log (`Blackbox.erase` refuses otherwise; a collect never
+  only after its log was saved and verified: by the connection that saved it, or, once the screen was left and
+  that line let go, by a new one to the same quad (its USB serial number) whose flash still holds that very log
+  (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect never
   erases); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
   what a later try can mend and tells the pilot, once, what only they can, and it is the same upload the button
   runs; a change to the drop's protocol changes `DropClient` and

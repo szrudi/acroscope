@@ -33,7 +33,10 @@ What it does now (0.3):
   `BTFL_BLACKBOX_LOG_<CRAFT>_<date>_<time>_<board>.bbl` with the phone's time. The file is kept only when it is as
   long as the flash said and starts like a log. After that, and only then, **Erase the quad's flash** is offered,
   for as long as that quad stays plugged in and its saved log stays on the phone (removed or discarded, the offer
-  goes). While the chip erases the controller may take nothing over USB, which the app waits through. A quad that
+  goes). Leaving the app lets go of the quad, so the Betaflight app can have it; the offer stays, and the erase
+  then goes out on a new line only to the same quad (its USB serial number) whose flash still holds that very log:
+  the same size, the same first and last 4 KB. A flash flown or erased since, or another quad, is not erased.
+  While the chip erases the controller may take nothing over USB, which the app waits through. A quad that
   drops off USB under the erase (some restart, or lose USB power) is waited for: 30 s to come back by the same name
   (and the same USB serial number, which Betaflight makes of the MCU's id, when the saving line had one), then its
   flash is asked on a new line for up to five minutes. It is called erased only when it says ready and empty and
@@ -47,8 +50,7 @@ What it does now (0.3):
   is on the screen, its MCU's core temperature is read every few seconds and shown (not during an erase: the
   controller does not answer while the chip erases); from 65 °C the line turns into
   a warning to unplug it, with a buzz and a tone every two seconds until it has cooled or is unplugged. With the
-  app not on the screen nothing is read and nothing sounds, and the quad's line is free for another app (unless a
-  saved log's erase is still on offer).
+  app not on the screen nothing is read and nothing sounds, and the quad's line is free for another app.
 - **Add a saved log**: a `.bbl` saved by the Betaflight app's "save flash to file", for when the quad is not at
   hand. It keeps a name in the Configurator's pattern; under another name it is named from its own header.
 - **Change it before it goes up**: the event, the date (it defaults to the day of the first collect), a file out,

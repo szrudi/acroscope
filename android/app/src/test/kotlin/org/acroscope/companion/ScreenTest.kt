@@ -696,7 +696,7 @@ class ScreenTest {
     }
 
     @Test
-    fun `a save says the temperature itself, and the erase's line outlives the screen`() {
+    fun `a save says the temperature itself, and leaving the screen lets the quad go with the erase still on offer`() {
         val fc = quad(44)
         show()
         wait { "its log will be saved" in text("quad") }
@@ -709,9 +709,78 @@ class ScreenTest {
         wait { "46 °C" in text("heat") }
         assertEquals(1, w.quads.opened)                                         // asked on the line the saved log keeps open
         kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
-        assertFalse(fc.closed)                                                  // leaving the screen does not take the erase away
+        assertTrue(fc.closed)                                                   // left: the Betaflight app may have the quad now
+        assertTrue(seen("erase"))                                               // and the erase is still on offer
+        kotlinx.coroutines.runBlocking { w.session.watch(true) }                // back
+        wait { w.quads.opened == 2 }                                            // the temperature on a line of its own again
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
+        fc.closed = false
+        val reads = fc.asked.count { it.startsWith("read") }
         click("erase")
         wait { seen("erase-status") && "flash is erased" in text("erase-status") }
+        assertEquals(3, w.quads.opened)                                         // a new line for the erase
+        assertEquals(listOf("read@0+4096", "read@${flightLog.size - 4096}+4096"), fc.asked.filter { it.startsWith("read") }.drop(reads))   // on which the flash still held the log
+        assertTrue(fc.closed)
+    }
+
+    /** A saved log's erase on offer, the screen left since: the quad's line was let go. */
+    private fun savedAndLeft(): org.acroscope.companion.core.FakeFc {
+        val fc = saved()
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
+        assertTrue(fc.closed)
+        fc.closed = false
+        return fc
+    }
+
+    @Test
+    fun `an erase after the screen was left erases nothing when the quad's flash was written since`() {
+        val fc = savedAndLeft()
+        fc.flash = flightLog + ByteArray(500) { 7 }                             // flown again meanwhile: more log on it
+        click("erase")
+        wait { seen("erase-status") && "nothing was erased: the quad's flash no longer holds the log that was saved" in text("erase-status") }
+        assertFalse(erased in fc.asked)
+        assertTrue(fc.closed)                                                   // the line opened to look is let go
+        wait { !seen("erase") && "OTTO: its log will be saved" in text("quad") }   // and the new log is there to save
+        tag("start").assertIsEnabled()
+    }
+
+    @Test
+    fun `an erase after the screen was left goes only to the quad by its serial number`() {
+        val first = savedAndLeft()
+        val other = org.acroscope.companion.core.FakeFc(flightLog)              // even with the same log on it
+        w.quads.fc = other
+        w.quads.now = QuadState.Ready("OTTO", "/dev/bus/usb/001/002", serial = "2F0031000B51")   // a replug gets the same place on the phone
+        click("erase")
+        wait { seen("erase-status") && "nothing was erased: this is not the quad whose log was saved" in text("erase-status") }
+        assertEquals(1, w.quads.opened)                                         // not even opened
+        assertFalse(erased in first.asked || erased in other.asked)
+        wait { !seen("erase") }
+    }
+
+    @Test
+    fun `an erase after the screen was left needs the quad there to talk to`() {
+        savedAndLeft()
+        w.quads.now = QuadState.None                                            // pulled, and the phone has not said so yet
+        click("erase")
+        wait { seen("erase-status") && "nothing was erased: the quad is not there to talk to" in text("erase-status") }
+        assertFalse(erased in w.quads.fc!!.asked)
+    }
+
+    @Test
+    fun `a save that ends after the screen was left lets the quad go at once`() {
+        val fc = quad(41)
+        w.quads.now = QuadState.Ready("OTTO", "/dev/bus/usb/001/002", serial = "3A0047001851")
+        show()
+        wait { "its log will be saved" in text("quad") }
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }        // left as the collect's job starts
+        w.session.collectNow(null) { false }
+        assertTrue(fc.closed)
+        wait { seen("erase") }
+        fc.closed = false
+        click("erase")
+        wait { seen("erase-status") && "flash is erased" in text("erase-status") }
+        assertEquals(2, w.quads.opened)
+        assertEquals(0, fc.flash.size)
     }
 
     @Test
