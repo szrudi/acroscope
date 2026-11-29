@@ -8,8 +8,11 @@ over USB, 0.3 the upload by itself; the patch number counts fixes after that.
 
 What it does now (0.3):
 
-- **Pick the event** (home, park, whoop race…). It becomes the session's name after the date; names used before,
-  on this phone or on the server, are a tap away.
+- **Pick the event** (home, park, whoop race…). It becomes the session's name after the date. The one chosen stands
+  on its own, with the three newest names used before under it (this phone's first, then the server's). The search
+  icon beside it opens a field that only looks: every name, narrowed as it is typed, and a new one goes in with
+  **Use** or the keyboard's Done. A name is offered once, as ingest cleans it and in any case. A name held down
+  goes off the list, on this phone (the server's too), until it is typed again.
 - **Opens on the plug.** Plugged in, the card's reader and the quad both bring up Android's "Choose an app for
   the USB device" with this app on it; chosen with **Always**, it opens by itself from then on.
 - **Collect from the card.** The goggles' card in a USB-C reader is allowed once, then **Start** copies what is new

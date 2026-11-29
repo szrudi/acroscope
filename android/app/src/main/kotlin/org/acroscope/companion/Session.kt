@@ -23,6 +23,7 @@ import org.acroscope.companion.core.DropException
 import org.acroscope.companion.core.Format
 import org.acroscope.companion.core.Item
 import org.acroscope.companion.core.LogMark
+import org.acroscope.companion.core.Names
 import org.acroscope.companion.core.Pairing
 import org.acroscope.companion.core.Seen
 import org.acroscope.companion.core.UploadResult
@@ -348,8 +349,20 @@ class Session(private val g: Graph) {
         return done
     }
 
+    /** The event new collects go to; a name taken off the list comes back when it is picked or typed again. */
     fun setEvent(name: String) {
-        g.store.update { it.copy(settings = it.settings.copy(event = name)) }
+        g.store.update { it.copy(settings = it.settings.copy(event = name, hiddenEvents = it.settings.hiddenEvents - Names.eventKey(name))) }
+    }
+
+    /** A name off the ones offered for the event, on this phone: off its own list, and hidden when the server names
+     *  it, until it is picked or typed again. */
+    fun hideEvent(name: String) {
+        val key = Names.eventKey(name)
+        g.store.update { s ->
+            s.copy(settings = s.settings.copy(recentEvents = s.settings.recentEvents.filter { Names.eventKey(it) != key },
+                hiddenEvents = (s.settings.hiddenEvents + key).distinct()))
+        }
+        note.value = "$name: off the list; type it to bring it back"
     }
 
     /** One press collects whatever is there: the quad's log, the card's clips, or both. */
