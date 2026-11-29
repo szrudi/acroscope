@@ -262,7 +262,7 @@ private fun EventPicker(event: String, known: List<String>, onChoose: (String) -
     val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) }
     val looking = key(find)
     val same = if (looking.isEmpty()) null else (names + event).firstOrNull { key(it) == looking }
-    val offer = searching && looking.isNotEmpty() && same == null
+    val offer = looking.isNotEmpty() && same == null                          // nothing is typed while the search is closed
     val shown = if (!searching) names.take(EVENTS_SHOWN) else if (find.isNotBlank()) names.filter { looking in key(it) } else names
     fun close() {
         searching = false
