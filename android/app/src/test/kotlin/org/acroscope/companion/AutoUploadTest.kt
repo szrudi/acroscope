@@ -48,6 +48,68 @@ class AutoUploadTest {
     private fun notes() = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.map { shadowOf(it).contentText.toString() }
 
     @Test
+    fun `the collect job's notification says what the erase by itself came to`() {
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = true)) }
+        w.quads.fc = org.acroscope.companion.core.FakeFc("H Product:Blackbox flight data recorder\n".toByteArray() + ByteArray(5000) { 3 })
+        w.quads.now = QuadState.Ready("OTTO")
+        WorkRunner(context).collect(null)
+        val end = System.currentTimeMillis() + 10_000
+        while (androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().none { it.state.isFinished }) {
+            check(System.currentTimeMillis() < end) { "the collect job did not finish" }
+            Thread.sleep(20)
+        }
+        assertTrue(notes().any { "log saved" in it && "the quad's flash is erased" in it }, notes().toString())
+    }
+
+    /** Wait, in this thread, for what the jobs do in theirs. */
+    private fun until(what: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!what()) {
+            check(System.currentTimeMillis() < end) { "not so after 10 s: ${notes()}" }
+            Thread.sleep(20)
+        }
+    }
+
+    private fun collectEnded() = WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().any { it.state.isFinished }
+
+    @Test
+    fun `while the collect job erases the quad by itself, its notification says to keep it plugged in`() {
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = true)) }
+        val fc = org.acroscope.companion.core.FakeFc("H Product:Blackbox flight data recorder\n".toByteArray() + ByteArray(5000) { 3 })
+        fc.eraseNeverEnds = true
+        w.quads.fc = fc
+        w.quads.now = QuadState.Ready("OTTO")
+        WorkRunner(context).collect(null)
+        try {
+            until { notes().any { "keep it plugged in" in it } }               // what the screen says, with the screen gone
+        val shown = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications
+        assertTrue(shown.all { shadowOf(it.contentIntent).savedIntent.component?.className == MainActivity::class.java.name })   // a tap opens the app
+        } finally {
+            fc.eraseNeverEnds = false
+        }
+        until { collectEnded() }
+    }
+
+    @Test
+    fun `while the collect job frees the card by itself, its notification says to keep it in`() {
+        val up = FakeFile("VID00001.mov", movie(100))
+        w.card(up, writable = true)
+        w.graph.collector.collect(w.cards.open(TREE), Long.MAX_VALUE)
+        w.store.updateBatch(w.store.now.batches.single().id) { it.copy(stage = Stage.DONE) }
+        w.card(up, FakeFile("VID00002.mov", movie(80)), writable = true)
+        w.store.update { it.copy(settings = it.settings.copy(autoFree = true)) }
+        up.hold = java.util.concurrent.CountDownLatch(1)
+        WorkRunner(context).collect(TREE)
+        try {
+            until { notes().any { "keep it in" in it } }
+        } finally {
+            up.hold?.countDown()
+        }
+        until { collectEnded() }
+        assertTrue(up.deleted)
+    }
+
+    @Test
     fun `the collect job, as the app enqueues it, is told which card to read`() {
         w.card(FakeFile("VID00001.mov", movie(100)))
         WorkRunner(context).collect(TREE)

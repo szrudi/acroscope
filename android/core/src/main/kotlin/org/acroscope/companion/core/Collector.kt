@@ -16,7 +16,8 @@ interface CardFile {
     /** Last modified, milliseconds since the epoch: with name and size, what tells one recording from another. */
     val modified: Long
     fun open(): InputStream
-    /** Take it off the card: only ever a clip the server reported done, on the pilot's yes ([Collector.free]). */
+    /** Take it off the card: only ever a clip the server reported done, on the pilot's yes or by the free by itself
+     *  they switched on ([Collector.free]). */
     fun delete(): Unit = throw IOException("the card cannot be changed")
 }
 

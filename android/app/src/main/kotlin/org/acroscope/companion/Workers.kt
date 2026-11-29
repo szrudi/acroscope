@@ -3,7 +3,9 @@ package org.acroscope.companion
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import androidx.core.app.NotificationCompat
@@ -18,6 +20,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -78,7 +81,9 @@ private const val CHANNEL = "work"
 private fun notification(context: Context, title: String, work: Work): Notification {
     val manager = context.getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(NotificationChannel(CHANNEL, "Collecting and uploading", NotificationManager.IMPORTANCE_LOW))
-    val b = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setOnlyAlertOnce(true)
+    // a tap opens the app: what it says may ask for the screen (allow the quad, allow changes to the card)
+    val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    val b = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setOnlyAlertOnce(true).setContentIntent(open)
     when (work) {
         is Work.Running -> b.setContentText(work.what).setOngoing(true)
             .setProgress(1000, if (work.total > 0) (work.done * 1000 / work.total).toInt() else 0, work.total <= 0)
@@ -91,6 +96,8 @@ private fun notification(context: Context, title: String, work: Work): Notificat
 /** A job that copies or sends for minutes: in the foreground while the phone allows it, with its progress shown. */
 abstract class Job(context: Context, params: WorkerParameters, private val id: Int, private val title: String) : CoroutineWorker(context, params) {
     protected abstract val progress: MutableStateFlow<Work>
+    /** What its notification follows while it runs: its progress, unless it says more. */
+    protected open val shown: Flow<Work> get() = progress
     protected abstract fun run(): Work.Finished
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -102,8 +109,8 @@ abstract class Job(context: Context, params: WorkerParameters, private val id: I
             // started while the app is not in front: the phone gives the job its ordinary ten minutes; an upload goes on next time
         }
         val done = withContext(Dispatchers.IO) {
-            val shown = launch { progress.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
-            try { run() } finally { shown.cancel() }
+            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
+            try { run() } finally { posting.cancel() }
         }
         manager.cancel(id)                      // the ongoing one, posted by hand when the phone refused the foreground
         manager.notify(id + 100, notification(applicationContext, title, done))      // what came of it stays to be read
@@ -113,6 +120,7 @@ abstract class Job(context: Context, params: WorkerParameters, private val id: I
 
 class CollectWorker(context: Context, params: WorkerParameters) : Job(context, params, 1, "Collecting") {
     override val progress get() = applicationContext.graph.session.collect
+    override val shown get() = applicationContext.graph.session.collecting
     override fun run() = applicationContext.graph.session.collectNow(inputData.getString("tree")?.let(Uri::parse), { isStopped })
 }
 

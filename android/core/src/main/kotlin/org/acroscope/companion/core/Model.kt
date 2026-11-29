@@ -85,6 +85,10 @@ data class Settings(
     val event: String = "",
     val recentEvents: List<String> = emptyList(),
     val autoUpload: Boolean = false,
+    /** The quad's flash erased by itself right after Start saved and verified its log. */
+    val autoErase: Boolean = false,
+    /** The clips the server has deleted from the card by itself, at the end of a collect that read the card. */
+    val autoFree: Boolean = false,
 ) {
     val pairing: Pairing? get() = if (url != null && token != null) Pairing(url, token) else null
 }

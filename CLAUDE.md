@@ -68,18 +68,20 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   import in it (names and rules mirrored from the server in `Names`, the collector, the batch edits, the upload client
   `DropClient` and its orchestration, and `Msp`/`Blackbox`: the laptop's `bf-blackbox.py` ported with its vectors,
   tested against the stand-in controller `FakeFc`); `app` is the Android shell (card access through the storage access framework,
-  WorkManager jobs, one Compose screen). Rules to keep: a collect only reads the card, and the one change the app makes to it is deleting, on the pilot's
-  press and yes, the clips the question named that went up in a batch the server reported done (name, size, time and
+  WorkManager jobs, one Compose screen). Rules to keep: copying from the card only reads it, and the one change the app makes to it is deleting, on the
+  pilot's press and yes (the clips the question named) or by itself at the end of a collect that copied new clips
+  from that same card, all that was new on it, with that switched on (`Settings.autoFree`), the clips that went up in a batch the server reported done (name, size, time and
   the `Fingerprint` kept at the collect, checked against the card before each delete) and that no batch still on its
   way holds (`Collector.plan`'s `done`, `free`); a batch's copy on the phone goes
   when the server reports the batch done, never when the upload ends; nothing about an upload is remembered on the
   phone (the client asks the server where each file ends); a batch is closed (`Batch.closed`, stored before the
   commit is asked for, never lifted) only once every file it holds is up, a collect never joins a closed batch, and
-  a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press and
-  only after its log was saved and verified: by the connection that saved it, or, once the screen was left and
+  a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press, or by
+  itself right after a collect's own save when the pilot switched that on (`Settings.autoErase`), and only after its
+  log was saved and verified: by the connection that saved it, or, once the screen was left and
   that line let go, by a new one to the same quad (its USB serial number) whose flash still holds that very log
-  (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect never
-  erases); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
+  (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect erases
+  only by that switch); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
   what a later try can mend and tells the pilot, once, what only they can, and it is the same upload the button
   runs; a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
