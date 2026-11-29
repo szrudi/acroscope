@@ -176,7 +176,10 @@ class BlackboxTest {
         fc.present = false
         assertFalse(line().holds(mark), "no flash at all")
         fc.present = true
-        assertFalse(box.holds(LogMark(log.size.toLong(), "another")))         // a no takes back what the save allowed on its own line
+        assertFalse(box.holds(LogMark(log.size + 1L, mark.ends)))              // a no takes back what the save allowed on its own line
+        assertFailsWith<IllegalStateException> { box.erase() }
+        box.download(dir)
+        assertFalse(box.holds(LogMark(log.size.toLong(), "another")))         // also one found by reading
         assertFailsWith<IllegalStateException> { box.erase() }
         assertEquals(log.size, fc.flash.size)
     }
