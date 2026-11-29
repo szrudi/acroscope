@@ -55,8 +55,23 @@ class FakeCards(var now: CardState = CardState.None, var files: List<CardFile> =
 
 class FakeQuads(var now: QuadState = QuadState.None, var fc: org.acroscope.companion.core.FakeFc? = null) : Quads {
     var opened = 0
+    /** Lines open now: a second one is refused, as Android refuses an interface another connection has claimed. */
+    var lines = 0
     override fun state(): QuadState = now
-    override fun open(): org.acroscope.companion.core.SerialPort { opened++; return fc ?: throw IOException("no flight controller is plugged in") }
+    override fun open(): org.acroscope.companion.core.SerialPort {
+        opened++
+        val fc = fc ?: throw IOException("no flight controller is plugged in")
+        if (lines > 0) throw IOException("another app holds the flight controller: close the Betaflight app and try again")
+        lines++
+        return object : org.acroscope.companion.core.SerialPort by fc {
+            private var shut = false
+            override fun close() {
+                fc.close()
+                if (!shut) lines--
+                shut = true
+            }
+        }
+    }
 }
 
 /** The jobs run where they are asked for: on the caller's thread, to their end. */

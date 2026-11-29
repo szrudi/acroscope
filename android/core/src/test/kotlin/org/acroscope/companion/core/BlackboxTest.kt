@@ -140,6 +140,70 @@ class BlackboxTest {
         assertEquals(log.size, fc.flash.size)
     }
 
+    /** Another connection to the same controller, as the app opens one after the screen was left. */
+    private fun line() = Blackbox(fc, { ZonedDateTime.parse("2026-12-12T08:45:00+01:00") }, pause = { paused += it; time += it }, now = { time.also { time += 600 } })
+
+    @Test
+    fun `a new line may erase a flash that still holds the saved log, known by its size and its first and last piece`() {
+        val mark = box.download(dir)!!.mark
+        val again = line()
+        assertFailsWith<IllegalStateException> { again.erase() }                // nothing is known on it yet
+        fc.asked.clear()
+        fc.more = 100                                                           // a reply carrying more than was asked is cut to that
+        assertTrue(again.holds(mark))
+        assertEquals(listOf(Msp.DATAFLASH_SUMMARY.toString(), "read@0+4096", "read@${log.size - 4096}+4096"), fc.asked)
+        again.erase()
+        assertEquals(0, fc.flash.size)
+        assertFalse(line().holds(mark))                                          // erased: it holds the log no more
+    }
+
+    @Test
+    fun `a flash written or erased since, or another quad's, is not the saved log and is not erased`() {
+        val mark = box.download(dir)!!.mark
+        fun differs(flash: ByteArray, why: String) {
+            fc.flash = flash
+            val again = line()
+            assertFalse(again.holds(mark), why)
+            assertFailsWith<IllegalStateException>(why) { again.erase() }
+        }
+        differs(log + ByteArray(300) { 7 }, "flown again: more log on it")
+        differs(ByteArray(0), "erased in the Betaflight app")
+        differs(log.copyOf().also { it[it.size - 1] = 9 }, "the same size, another end")
+        differs(log.copyOf().also { it[100] = 9 }, "the same size, another start")
+        fc.flash = log
+        fc.ready = false
+        assertFalse(line().holds(mark), "a flash still busy says nothing for sure")
+        fc.ready = true
+        fc.present = false
+        assertFalse(line().holds(mark), "no flash at all")
+        fc.present = true
+        assertFalse(box.holds(LogMark(log.size + 1L, mark.ends)))              // a no takes back what the save allowed on its own line
+        assertFailsWith<IllegalStateException> { box.erase() }
+        box.download(dir)
+        assertFalse(box.holds(LogMark(log.size.toLong(), "another")))         // also one found by reading
+        assertFailsWith<IllegalStateException> { box.erase() }
+        assertEquals(log.size, fc.flash.size)
+    }
+
+    @Test
+    fun `a log shorter than a piece is compared whole, read on through short replies`() {
+        fc.flash = log.copyOf(1500)
+        val mark = box.download(dir)!!.mark
+        fc.most = 400
+        fc.asked.clear()
+        assertTrue(line().holds(mark))
+        assertEquals(listOf(0, 400, 800, 1200, 0, 400, 800, 1200).map { "read@$it" }, fc.asked.filter { it.startsWith("read") }.map { it.substringBefore('+') })
+    }
+
+    @Test
+    fun `a flash that cannot be read back is not taken for the saved log`() {
+        val mark = box.download(dir)!!.mark
+        fc.spoil = { c, r -> if (c == Msp.DATAFLASH_READ) Msp.frame(c, Msp.le32(4096) + byteArrayOf(4, 0, 0, -1, -1, -1, -1), '>') else r }   // about another address
+        val again = line()
+        assertFailsWith<IOException> { again.holds(mark) }
+        assertFailsWith<IllegalStateException> { again.erase() }
+    }
+
     @Test
     fun `the erase is over when the flash says both ready and empty`() {
         box.download(dir)

@@ -2,13 +2,28 @@ package org.acroscope.companion.core
 
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.time.ZonedDateTime
 
 /** The quad's flash: whether it has one, whether it answers, how much of it is written. */
 data class Flash(val present: Boolean, val ready: Boolean, val used: Long)
 
-/** A log saved off a quad: the file (named as the aligner reads it), and how warm the MCU got on the way. */
-data class SavedLog(val file: File, val peakTemp: Int?)
+/** A log saved off a quad: the file (named as the aligner reads it), how warm the MCU got on the way, and what the
+ *  log looked like on the flash ([Blackbox.holds]). */
+data class SavedLog(val file: File, val peakTemp: Int?, val mark: LogMark)
+
+/** A log as the flash held it: its size, and a SHA-256 over its first and last [Blackbox.PIECE] bytes. */
+data class LogMark(val size: Long, val ends: String) {
+    companion object {
+        fun of(size: Long, head: ByteArray, tail: ByteArray): LogMark {
+            val sha = MessageDigest.getInstance("SHA-256")
+            sha.update(head)
+            sha.update(tail)
+            return LogMark(size, sha.digest().joinToString("") { "%02x".format(it) })
+        }
+    }
+}
 
 /** Where a download is: bytes saved of the bytes used, and the MCU's core temperature when the firmware tells. */
 data class FlashProgress(val done: Long, val total: Long, val temp: Int?)
@@ -79,16 +94,58 @@ class Blackbox(port: SerialPort, private val clock: () -> ZonedDateTime, private
             }
             val head = part.inputStream().use { it.readNBytes(MAGIC.size) }
             if (part.length() != flash.used || !head.contentEquals(MAGIC)) throw IOException("what came off the flash is not a whole log; the flash was not erased")
+            val ends = minOf(PIECE.toLong(), flash.used).toInt()
+            val mark = RandomAccessFile(part, "r").use { f ->
+                val first = ByteArray(ends).also(f::readFully)
+                f.seek(flash.used - ends)
+                LogMark.of(flash.used, first, ByteArray(ends).also(f::readFully))
+            }
             if (!part.renameTo(file)) throw IOException("${file.name}: could not be put in place")
+            verified = true
+            return SavedLog(file, peak, mark)
         } finally {
             part.delete()
         }
-        verified = true
-        return SavedLog(file, peak)
     }
 
     /**
-     * Erase the flash: only after a download on this connection was verified. The flight controller blocks while
+     * On a line opened after the one that saved a log was let go (the screen was left, and another app may have had the
+     * quad): whether the flash still holds that very log, the same size and the same first and last piece. Yes allows
+     * the erase on this line, as the save allowed it on its own; a flash written or erased since, or another quad's,
+     * does not.
+     */
+    fun holds(mark: LogMark): Boolean {
+        verified = false
+        val flash = flash()
+        if (!flash.present || !flash.ready || flash.used != mark.size) return false
+        val ends = minOf(PIECE.toLong(), mark.size).toInt()
+        verified = mark == LogMark.of(mark.size, range(0, ends), range(mark.size - ends, ends))
+        return verified
+    }
+
+    /** `len` bytes of the flash from `from`, in as many reads as the controller needs. */
+    private fun range(from: Long, len: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(len)
+        var at = from
+        while (at < from + len) {
+            val got = piece(at, minOf(PIECE.toLong(), from + len - at).toInt()) ?: throw IOException("a bad flash read at $at")
+            out.write(got)
+            at += got.size
+        }
+        return out.toByteArray()
+    }
+
+    /** Up to `want` bytes of the flash from `at`, as the controller answers them; null for a reply that is not that. */
+    private fun piece(at: Long, want: Int): ByteArray? {
+        val r = link.request(Msp.DATAFLASH_READ, Msp.le32(at) + byteArrayOf(want.toByte(), (want shr 8).toByte(), 0))
+        val n = if (r.size >= 7) minOf(Msp.u16(r, 4), want) else 0
+        if (r.size < 7 || Msp.u32(r, 0) != at || r[6].toInt() != 0 || n == 0 || r.size < 7 + n) return null
+        return r.copyOfRange(7, 7 + n)
+    }
+
+    /**
+     * Erase the flash: only after a download on this connection was verified, or [holds] found the flash still holding
+     * the log a verified download saved. The flight controller blocks while
      * the chip erases and answers afterwards, or not at all, or takes nothing over USB meanwhile; either way the
      * summary is asked until it says ready and empty, for up to five minutes.
      */
@@ -126,12 +183,9 @@ class Blackbox(port: SerialPort, private val clock: () -> ZonedDateTime, private
     fun blank(was: Long, progress: (Long) -> Unit = {}): Boolean? {
         var at = 0L
         while (at < was) {
-            val want = minOf(PIECE.toLong(), was - at).toInt()
-            val r = link.request(Msp.DATAFLASH_READ, Msp.le32(at) + byteArrayOf(want.toByte(), (want shr 8).toByte(), 0))
-            val n = if (r.size >= 7) minOf(Msp.u16(r, 4), want) else 0
-            if (r.size < 7 || Msp.u32(r, 0) != at || r[6].toInt() != 0 || n == 0 || r.size < 7 + n) return null
-            if ((7 until 7 + n).any { r[it] != 0xFF.toByte() }) return false
-            at += n
+            val got = piece(at, minOf(PIECE.toLong(), was - at).toInt()) ?: return null
+            if (got.any { it != 0xFF.toByte() }) return false
+            at += got.size
             progress(at)
         }
         return true
