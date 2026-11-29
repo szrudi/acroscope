@@ -46,6 +46,13 @@ class NamesTest {
     }
 
     @Test
+    fun `two names are the same event when they clean to the same, in any case`() {
+        assertEquals(Names.eventKey("Park North"), Names.eventKey("park-north"))
+        assertEquals("racegow", Names.eventKey("RaceGOW"))
+        assertEquals("", Names.eventKey(" ?! "))
+    }
+
+    @Test
     fun `a batch id is the time and a suffix, as the laptop names one`() {
         val at = LocalDateTime.of(2026, 12, 12, 9, 5, 7)
         val id = Names.batchId(at, Random(1))

@@ -84,6 +84,9 @@ data class Settings(
     /** The event new collects go to. */
     val event: String = "",
     val recentEvents: List<String> = emptyList(),
+    /** Event names taken off the ones offered, by their `Names.eventKey`: hidden when the server names them too, until
+     *  they are picked or typed again. */
+    val hiddenEvents: List<String> = emptyList(),
     val autoUpload: Boolean = false,
     /** The quad's flash erased by itself right after Start saved and verified its log. */
     val autoErase: Boolean = false,

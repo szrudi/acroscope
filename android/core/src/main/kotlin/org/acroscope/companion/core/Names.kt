@@ -30,6 +30,9 @@ object Names {
     /** The event as ingest cleans it: ASCII letters, digits, `_` and `-`, the rest a `-`; empty when nothing is left. */
     fun event(event: String): String = event.replace(Regex("[^A-Za-z0-9_-]+"), "-").trim('-')
 
+    /** What makes two event names one: cleaned as ingest cleans them, in any case. */
+    fun eventKey(event: String): String = event(event).lowercase()
+
     /** `<date>-<event>` with the event as ingest cleans it, `<date>-unsorted` when nothing is left of it. */
     fun session(date: String, event: String): String {
         val clean = event(event)

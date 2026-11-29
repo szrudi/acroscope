@@ -1,13 +1,17 @@
 package org.acroscope.companion
 
 import android.content.Intent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -27,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -37,6 +43,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -144,7 +151,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 note?.let { item(key = "note") { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
                 item(key = "event") {
                     Section("Where are you flying?") {
-                        EventPicker(state.settings.event, state.settings.recentEvents + events, g.session::setEvent)
+                        EventPicker(state.settings.event, state.settings.recentEvents + events, state.settings.hiddenEvents, g.session::setEvent, g.session::hideEvent)
                         Dim("today's flying is filed under ${Names.session(LocalDate.now().toString(), state.settings.event)}", Modifier.testTag("session"))
                     }
                 }
@@ -250,16 +257,16 @@ const val EVENTS_SHOWN = 3
 /** The event today's flying is filed under: the one chosen, and the newest known names (this phone's first, then the
  *  server's) a tap away. The search icon opens a field that only looks: it shows every known name, narrows them as
  *  it is typed, and adds a new one with Use or the keyboard's Done; a pick closes it. A name is known once, as ingest
- *  cleans it and in any case. */
+ *  cleans it and in any case. A name held down goes off the list (`hidden`, on this phone). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EventPicker(event: String, known: List<String>, onChoose: (String) -> Unit) {
+private fun EventPicker(event: String, known: List<String>, hidden: List<String>, onChoose: (String) -> Unit, onHide: (String) -> Unit) {
     val focus = LocalFocusManager.current
     val field = remember { FocusRequester() }
     var searching by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
-    fun key(name: String) = Names.event(name).lowercase()
-    val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) }
+    fun key(name: String) = Names.eventKey(name)
+    val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) && key(it) !in hidden }
     val looking = key(find)
     val same = if (looking.isEmpty()) null else (names + event).firstOrNull { key(it) == looking }
     val offer = looking.isNotEmpty() && same == null                          // nothing is typed while the search is closed
@@ -296,9 +303,23 @@ private fun EventPicker(event: String, known: List<String>, onChoose: (String) -
     }
     if (shown.isNotEmpty() || offer) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            shown.forEach { name -> AssistChip({ choose(name) }, { Text(name) }, Modifier.testTag("event-$name")) }
+            shown.forEach { name -> key(name) { NameChip(name, { choose(name) }, { onHide(name) }) } }   // a chip's state stays with its name
             if (offer) AssistChip({ choose(find.trim()) }, { Text("Use \"${find.trim()}\"") }, Modifier.testTag("event-use"),
                 leadingIcon = { Text("+", Modifier.clearAndSetSemantics {}) })
+        }
+    }
+}
+
+/** A known event name: a tap picks it, a hold takes it off the list. Material's chips take no long press, so this is
+ *  one of the app's own, drawn as an AssistChip is. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NameChip(name: String, onPick: () -> Unit, onHide: () -> Unit) {
+    Surface(Modifier.minimumInteractiveComponentSize().testTag("event-$name"), shape = AssistChipDefaults.shape, color = Color.Transparent,
+        border = AssistChipDefaults.assistChipBorder(enabled = true)) {
+        Box(Modifier.combinedClickable(onClickLabel = "pick", onLongClickLabel = "take off the list", role = Role.Button, onLongClick = onHide, onClick = onPick)
+            .defaultMinSize(minHeight = AssistChipDefaults.Height).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

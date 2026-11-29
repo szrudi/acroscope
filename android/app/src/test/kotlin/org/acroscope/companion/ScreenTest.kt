@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import org.acroscope.companion.core.Format
@@ -177,6 +179,35 @@ class ScreenTest {
         tag("event").performImeAction()                                         // Done with nothing typed closes it too
         assertFalse(seen("event"))
         assertEquals("", w.store.now.settings.event)
+    }
+
+    @Test
+    fun `a name held down goes off the list on this phone, and comes back when it is typed again`() {
+        w.paired()
+        w.drop.recent = listOf("homerun")
+        w.store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("home", "park"))) }
+        show()
+        wait { seen("event-homerun") }
+        bring("event-home")
+        tag("event-home").performTouchInput { longClick() }
+        wait { !seen("event-home") }
+        assertTrue("home: off the list; type it to bring it back" in text("note"), text("note"))
+        assertEquals(listOf("park"), w.store.now.settings.recentEvents)
+        assertEquals("", w.store.now.settings.event)                            // a hold picks nothing
+        tag("event-homerun").performTouchInput { longClick() }                  // the server's: hidden on this phone
+        wait { !seen("event-homerun") }
+        kotlinx.coroutines.runBlocking { w.session.askServer().join() }
+        rule.waitForIdle()
+        assertFalse(seen("event-homerun"))                                      // the server asked again: still not offered
+        click("event-search")
+        assertFalse(seen("event-homerun"))
+        tag("event").performTextInput("homerun")
+        rule.onNodeWithTag("event-use").assertTextContains("Use \"homerun\"", substring = true)
+        tag("event").performImeAction()
+        assertEquals("homerun", w.store.now.settings.event)
+        click("event-chosen")                                                   // typed again: back on the list
+        assertTrue(seen("event-homerun"))
+        assertTrue(seen("event-park"))
     }
 
     @Test
