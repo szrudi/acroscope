@@ -69,8 +69,8 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `DropClient` and its orchestration, and `Msp`/`Blackbox`: the laptop's `bf-blackbox.py` ported with its vectors,
   tested against the stand-in controller `FakeFc`); `app` is the Android shell (card access through the storage access framework,
   WorkManager jobs, one Compose screen). Rules to keep: a collect only reads the card, and the one change the app makes to it is deleting, on the pilot's
-  press and yes (the clips the question named) or by itself with that switched on and the screen up
-  (`Settings.autoFree`, the clips the screen shows), the clips that went up in a batch the server reported done (name, size, time and
+  press and yes (the clips the question named) or by itself at the end of a collect that took all that was new on
+  the card, with that switched on (`Settings.autoFree`), the clips that went up in a batch the server reported done (name, size, time and
   the `Fingerprint` kept at the collect, checked against the card before each delete) and that no batch still on its
   way holds (`Collector.plan`'s `done`, `free`); a batch's copy on the phone goes
   when the server reports the batch done, never when the upload ends; nothing about an upload is remembered on the

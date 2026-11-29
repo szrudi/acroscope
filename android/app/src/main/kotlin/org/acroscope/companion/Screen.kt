@@ -19,6 +19,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +53,7 @@ import org.acroscope.companion.core.Format
 import org.acroscope.companion.core.Heat
 import org.acroscope.companion.core.Names
 import org.acroscope.companion.core.Pairing
+import org.acroscope.companion.core.Settings
 import org.acroscope.companion.core.Stage
 import java.time.LocalDate
 
@@ -89,6 +93,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
     val events by g.session.events.collectAsStateWithLifecycle()
     val linked by g.session.pairRequest.collectAsStateWithLifecycle()
     var pairing by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    var allSent by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<String?>(null) }
     val sent = state.batches.filter { it.stage != Stage.PENDING }.sortedByDescending { it.id }
 
@@ -98,15 +104,29 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("acroscope", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        TextButton({ pairing = !pairing }, Modifier.testTag("pair")) { Text(state.settings.device?.let { "paired as $it" } ?: "pair with a server") }
+                        IconButton({ settings = !settings; pairing = false }, Modifier.testTag("settings")) { Icon(painterResource(R.drawable.ic_settings), "Settings") }
                     }
                 }
-                if (pairing) item { PairCard(onPair = { g.session.pair(it); pairing = false }, onClose = { pairing = false }) }
-                if (state.settings.pairing != null) {
-                    item { Toggle("Upload by itself", "when the phone is on Wi-Fi that costs nothing and the server answers", state.settings.autoUpload, "auto", g.session::setAuto) }
-                    item { Toggle("Free the card by itself", "the clips the server has are deleted from the card while it is in and the app is open", state.settings.autoFree, "auto-free", g.session::setAutoFree) }
+                // the settings in the screen itself, shown and hidden by the gear: a window over it and a text field quarrel
+                if (settings) item {
+                    Section("Settings") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text(state.settings.device?.let { "paired as $it" } ?: "not paired with a server", Modifier.testTag("paired"))
+                                state.settings.url?.let { Dim(it) }
+                            }
+                            TextButton({ pairing = !pairing }, Modifier.testTag("pair")) { Text(if (state.settings.pairing != null) "Pair again" else "Pair") }
+                        }
+                        if (pairing) PairFields(onPair = { g.session.pair(it); pairing = false }, onClose = { pairing = false })
+                        if (state.settings.pairing != null) {
+                            Toggle("Upload by itself", "when the phone is on Wi-Fi that costs nothing and the server answers", state.settings.autoUpload, "auto", g.session::setAuto)
+                            Toggle("Free the card by itself", "at the end of Start: the clips the server has are deleted from the card", state.settings.autoFree, "auto-free", g.session::setAutoFree)
+                        }
+                        Toggle("Erase the quad by itself", "at Start, right after its log is saved: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase)
+                        if (state.settings.pairing == null) Dim("paired with a server, the app can also upload and free the card by itself")
+                        TextButton({ settings = false; pairing = false }, Modifier.testTag("settings-done")) { Text("Done") }
+                    }
                 }
-                item { Toggle("Erase the quad by itself", "right after Start saved its log: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase) }
                 note?.let { item { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
                 item {
                     Section("Where are you flying?") {
@@ -168,6 +188,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                             if (quad is QuadView.Saved)
                                 OutlinedButton({ g.session.eraseQuad() }, Modifier.testTag("erase"), enabled = erase !is Work.Running) { Text("Erase the quad's flash") }
                         }
+                        startAlso(state.settings)?.let { Dim(it, Modifier.testTag("by-itself")) }
                         Dim("${Format.bytes(g.store.free)} free on the phone")
                     }
                 }
@@ -179,12 +200,13 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                                 EditBatch(b, onSave = { e, d -> if (g.session.edit(b.id, e, d)) editing = null }, onDiscard = { g.session.discard(b.id); editing = null }, onClose = { editing = null })
                         }
                         Progress(upload, Modifier.testTag("upload-status"))
+                        if (state.settings.autoUpload && state.settings.pairing != null) Dim("goes up by itself on Wi-Fi that costs nothing", Modifier.testTag("by-itself-upload"))
                         Button({ focus.clearFocus(); beforeJob(); g.session.startUpload() }, Modifier.testTag("upload"), enabled = upload !is Work.Running) { Text("Upload") }
                     }
                 } else if (upload is Work.Finished) item { Section("Upload") { Progress(upload, Modifier.testTag("upload-status")) } }
                 if (sent.isNotEmpty()) item {
                     Section("With the server") {
-                        sent.forEach { b ->
+                        (if (allSent) sent else sent.take(SENT_SHOWN)).forEach { b ->
                             Column(Modifier.fillMaxWidth().testTag("sent-${b.id}")) {
                                 Text(b.session, fontWeight = FontWeight.Medium)
                                 Text(Format.status(b.server, b.session), Modifier.testTag("status-${b.id}"), color = if (b.server?.status == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -193,6 +215,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                                 if (b.server?.status == "failed") TextButton({ g.session.retry(b.id) }, Modifier.testTag("retry-${b.id}")) { Text("Try again on the server") }
                             }
                         }
+                        if (sent.size > SENT_SHOWN)
+                            TextButton({ allSent = !allSent }, Modifier.testTag("sent-more")) { Text(if (allSent) "Show fewer" else "Show ${sent.size - SENT_SHOWN} more…") }
                         TextButton({ g.session.askServer() }, Modifier.testTag("check")) { Text("Check now") }
                     }
                 }
@@ -210,6 +234,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 }
 
 const val ALARM_EVERY_MS = 2000L
+/** Batches with the server shown before "show more": the newest. */
+const val SENT_SHOWN = 5
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
@@ -219,6 +245,13 @@ private fun Section(title: String, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+/** What Start does by itself besides collecting, switched on in the settings; null when nothing. */
+private fun startAlso(s: Settings): String? {
+    val also = listOfNotNull("erases the quad's flash once its log is saved".takeIf { s.autoErase },
+        "deletes from the card the clips the server has".takeIf { s.autoFree && s.pairing != null })
+    return if (also.isEmpty()) null else "Start also ${also.joinToString(", and ")}"
 }
 
 /** Something the app does by itself, switched on or off. */
@@ -283,15 +316,13 @@ private fun PendingBatch(b: Batch, onEdit: () -> Unit, onRemove: (String) -> Uni
 
 /** Pairing, in the screen itself: a field for the code, not a window over it (a keyboard and a modal quarrel). */
 @Composable
-private fun PairCard(onPair: (String) -> Unit, onClose: () -> Unit) {
+private fun PairFields(onPair: (String) -> Unit, onClose: () -> Unit) {
     var code by remember { mutableStateOf("") }
-    Section("Pair with a server") {
-        Dim("On the server's configuration page, under devices, pair a device. Open the code's link on this phone, or paste the code here.")
-        OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth().testTag("pair-code"), placeholder = { Text("acroscope://pair?…") })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ onPair(code) }, Modifier.testTag("pair-ok"), enabled = code.isNotBlank()) { Text("Pair") }
-            TextButton(onClose) { Text("Cancel") }
-        }
+    Dim("On the server's configuration page, under devices, pair a device. Open the code's link on this phone, or paste the code here.")
+    OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth().testTag("pair-code"), placeholder = { Text("acroscope://pair?…") })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button({ onPair(code) }, Modifier.testTag("pair-ok"), enabled = code.isNotBlank()) { Text("Pair") }
+        TextButton(onClose) { Text("Cancel") }
     }
 }
 

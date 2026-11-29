@@ -141,12 +141,7 @@ class Session(private val g: Graph) {
         is QuadView.Saved -> view.name
     }
 
-    /** Read the card and show it; with freeing by itself on and the screen there to say to keep the card in, the clips
-     *  the server has go from it at once. */
-    fun lookAtCard() = scope.launch {
-        showCard(plug = true)
-        if (g.store.now.settings.autoFree && !away) freeNow(null)
-    }
+    fun lookAtCard() = scope.launch { showCard(plug = true) }
 
     /** Read the card and show it; `plug`: a look from outside, where another card (or none) takes the last lines. */
     private fun showCard(plug: Boolean) = synchronized(looking) {
@@ -314,19 +309,18 @@ class Session(private val g: Graph) {
 
     /** Delete from the card the clips the server reported done that `asked`, the card as the question showed it, named;
      *  the pilot pressed for it and said yes. */
-    fun freeCard(asked: CardView.Open) = scope.launch { freeNow(asked) }
+    fun freeCard(asked: CardView.Open) = scope.launch { free.value = freeing(asked, collecting = false) ?: return@launch }
 
     /**
-     * The free itself. `asked`: the card as the pilot's question showed it; null: as the screen shows it now (freeing
-     * by itself). The card is shown again before the free says it is over, so a look that comes after finds the
-     * card as it is now, not the clips just deleted.
+     * The free, on the pilot's yes (`c` as the question showed it) or by itself at the end of the collect that read the
+     * card (`collecting`: the collect under way is that one). What came of it, with the card shown again first, or
+     * null when nothing went out; the free's line says it is under way until the caller puts what came of it where
+     * it belongs.
      */
-    private fun freeNow(asked: CardView.Open?) {
-        val c = synchronized(seeing) {
-            val c = asked ?: card.value as? CardView.Open ?: return
-            if (free.value is Work.Running || collect.value is Work.Running || !c.writable || c.done.isEmpty()) return
+    private fun freeing(c: CardView.Open, collecting: Boolean): Work.Finished? {
+        synchronized(seeing) {
+            if (free.value is Work.Running || (!collecting && collect.value is Work.Running) || !c.writable || c.done.isEmpty()) return null
             free.value = Work.Running("deleting ${c.done.size} clip${if (c.done.size == 1) "" else "s"} the server has from the card: keep it in", 0, 0)
-            c
         }
         val done = try {
             val out = g.collector.free(g.cards.open(c.tree), c.done)
@@ -337,7 +331,7 @@ class Session(private val g: Graph) {
             Work.Finished("nothing was deleted: ${e.message ?: e.javaClass.simpleName}", false)
         }
         showCard(plug = false)
-        free.value = done
+        return done
     }
 
     fun setEvent(name: String) {
@@ -373,7 +367,7 @@ class Session(private val g: Graph) {
             // erased by itself: right after its own save, before the clips, so the quad can come off USB (where it
             // only warms) while they copy; what came of it is said here, which the job's notification shows too
             if (held != null && g.store.now.settings.autoErase && !stop()) {
-                collect.value = Work.Running("log saved", 0, 0)
+                collect.value = Work.Running("log saved, erasing the quad's flash", 0, 0)
                 runBlocking { erasing() }?.let { done ->
                     erase.value = Work.Idle
                     showQuad()
@@ -393,6 +387,16 @@ class Session(private val g: Graph) {
                 if (flagged > 0) ", $flagged without an index (the recording was cut off: the server cannot read it as it is)" else ""
             if (out.error != null) ok = false
             said += if (out.error == null) got else "${out.error}; $got"
+            // freed by itself: after a collect that took all that was new on the card, of the clips the server has
+            if (out.error == null && g.store.now.settings.autoFree) {
+                collect.value = Work.Running("clips collected, freeing the card", 0, 0)
+                showCard(plug = false)                      // what the server has on the card, as it is now
+                (card.value as? CardView.Open)?.let { freeing(it, collecting = true) }?.let { done ->
+                    free.value = Work.Idle
+                    said += done.message
+                    if (!done.ok) ok = false
+                }
+            }
         }
         val done = Work.Finished(said.joinToString("\n").ifEmpty { "nothing to collect" }, ok)
         collect.value = done
@@ -413,10 +417,9 @@ class Session(private val g: Graph) {
         g.store.update { it.copy(settings = it.settings.copy(autoErase = on)) }
     }
 
-    /** Freeing the card by itself, switched on or off; on, a card in with clips the server has is freed at once. */
+    /** Freeing the card by itself at the end of Start, switched on or off. */
     fun setAutoFree(on: Boolean) {
         g.store.update { it.copy(settings = it.settings.copy(autoFree = on)) }
-        lookAtCard()
     }
 
     /** Ask for an unattended upload when one is wanted, and for a later look at what the server is still busy with. */
