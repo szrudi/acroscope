@@ -13,15 +13,15 @@ What it does now (0.3):
 - **Opens on the plug.** Plugged in, the card's reader and the quad both bring up Android's "Choose an app for
   the USB device" with this app on it; chosen with **Always**, it opens by itself from then on.
 - **Collect from the card.** The goggles' card in a USB-C reader is allowed once, then **Start** copies what is new
-  on it (`DCIM/VID*.mov`, in the DVR's recording order). A collect only reads the card: it stays the second copy
-  until the server has the clips. What was collected is remembered by name, size and time and skipped next time. A clip without its index
+  on it (`DCIM/VID*.mov`, in the DVR's recording order). Copying only reads the card: it stays the second copy
+  until the server has the clips (then they can go, below). What was collected is remembered by name, size and time and skipped next time. A clip without its index
   (the DVR lost power while recording) is collected and flagged. A collect that does not fit on the phone is
   refused before it starts. With nothing left to collect the card's line says the app has nothing open on it;
   **Eject the card…** opens the phone's own storage screen, where it is ejected (an app may not eject a card).
 - **Free the card.** The clips on the card that went up in a batch the server reported done, and that no batch
   still on its way holds, can be deleted from it: **Free the card…**, then **Delete** after a question that says
   how many and how much (or by itself, below). Nothing still on its way is deleted, and nothing but the clips the
-  question named. A clip is told by its name, size and time on the card, and by a fingerprint of its first and last
+  question named (by itself: the clips it would have named). A clip is told by its name, size and time on the card, and by a fingerprint of its first and last
   MiB taken at the collect and checked against the card again right before it goes, so another recording that
   happens to share the name, size and time stays, and is collected as new. It needs the card's folder allowed once more, this time with
   changes (**Allow changes to the card**). While it deletes, the card is not to be ejected and nothing else starts
@@ -62,26 +62,33 @@ What it does now (0.3):
   but whose answer was lost is found handed in by the next run. The phone's copy of a
   batch is deleted when the server reports it done, not when the upload ends: the server is looked in on
   afterwards, also with the app closed. A failed batch can be tried again on the server from here. The section
-  with the server shows the five newest batches, the rest on **Show more…**.
+  with the server shows the five newest batches, and older ones only while the server has not finished them (failed,
+  or still on them); the rest are behind **Show N more…**.
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
   screen; what went wrong stays until the next try.
 - **Settings** (the gear at the top, shown and hidden in the screen itself): the pairing, and the switches for what
-  the app does by itself (below). With one of those on, the Collect section says what **Start** also does.
+  the app does by itself (below). With the erase or the free by itself on, the Collect section says what **Start**
+  also does; with the upload by itself on, what waits to go up says so.
 - **Upload by itself** (in Settings, once the app is paired): when the phone is on a network that costs nothing and
   the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
   the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
   only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
 - **Erase the quad by itself** (in Settings): **Start** erases the quad's flash right after it saved and checked the
-  log, on the line that saved it, before it copies the clips, so the quad can come off USB (where it only warms)
-  while they copy. The screen says to keep it plugged in meanwhile, and the collect's line (its notification too,
-  with the app left) says what came of it, a failure as one. The log is then only on the phone until it goes up. A
-  collect stopped before the erase leaves it on offer.
-- **Free the card by itself** (in Settings, once the app is paired): at the end of a **Start** that took all that
-  was new on the card, the clips **Free the card…** would offer are deleted without the question. While it deletes,
-  the card's line says to keep it in; the collect's line (its notification too, with the app left) says how many
-  went, and a clip the card would not let go as a failure. A look at the card deletes nothing by itself, nor does
-  a Start that ended early or did not read the card. It needs changes to the card allowed, as the button does.
+  log, before it copies the clips, so the quad can come off USB (where it only warms) while they copy. It is the
+  button's erase: on the line that saved the log, or, with the app left meanwhile, on a new one to the same quad
+  whose flash still holds that log. The screen, and the collect's notification with the app left, say to keep the
+  quad plugged in meanwhile; the collect's line (its notification too) says what came of it, and a failure, or an
+  erase that could not start (the quad or its saved log gone first), as one. The log is then only on the phone
+  until it goes up. A collect stopped before the erase leaves it on offer.
+- **Free the card by itself** (in Settings, once the app is paired): at the end of a **Start** that copied new
+  clips from the card, all that was new on it, the clips **Free the card…** would offer are deleted without the
+  question, from that card only (looked at again first, for what the server finished meanwhile). While it deletes,
+  the card's line, and the collect's notification with the app left, say to keep it in; the collect's line (its
+  notification too) says how many went. A failure is said as one: a clip the card would not let go, a card the app
+  may not change yet (**Allow changes to the card**), or one that could not be read again (pulled or swapped). A
+  look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
+  from the card.
 
 Not yet: a QR code for pairing.
 
