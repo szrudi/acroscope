@@ -712,15 +712,14 @@ class ScreenTest {
         assertTrue(fc.closed)                                                   // left: the Betaflight app may have the quad now
         assertTrue(seen("erase"))                                               // and the erase is still on offer
         kotlinx.coroutines.runBlocking { w.session.watch(true) }                // back
-        wait { w.quads.opened == 2 }                                            // the temperature on a line of its own again
-        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
-        fc.closed = false
+        wait { w.quads.opened == 2 && w.quads.lines == 1 }                      // the temperature on a line of its own again
         val reads = fc.asked.count { it.startsWith("read") }
-        click("erase")
+        click("erase")                                                          // that line makes way for the erase's
         wait { seen("erase-status") && "flash is erased" in text("erase-status") }
-        assertEquals(3, w.quads.opened)                                         // a new line for the erase
-        assertEquals(listOf("read@0+4096", "read@${flightLog.size - 4096}+4096"), fc.asked.filter { it.startsWith("read") }.drop(reads))   // on which the flash still held the log
-        assertTrue(fc.closed)
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
+        assertEquals(listOf("read@0+4096", "read@${flightLog.size - 4096}+4096"), fc.asked.filter { it.startsWith("read") }.drop(reads))   // on a new line, where the flash still held the log
+        assertEquals(0, fc.flash.size)
+        assertEquals(0, w.quads.lines)
     }
 
     /** A saved log's erase on offer, the screen left since: the quad's line was let go. */

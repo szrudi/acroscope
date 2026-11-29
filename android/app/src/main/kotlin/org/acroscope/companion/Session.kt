@@ -77,7 +77,7 @@ class Session(private val g: Graph) {
      * it saved (the erase is on offer only while that log is still on the phone or with the server), and what that log
      * looked like on its flash. `line`: the connection that saved it, kept open while the screen is there and let go
      * when it is left, since only one app can talk to a flight controller. The erase then goes out on a new line, and
-     * only to a quad by its USB serial number whose flash still holds that very log ([Blackbox.holds]).
+     * only to a quad by its USB serial number (or none, as then) whose flash still holds that very log ([Blackbox.holds]).
      */
     private class Held(@Volatile var line: Pair<SerialPort, Blackbox>?, val device: String, val log: Item, val serial: String?, val mark: LogMark) {
         fun rest() {
@@ -421,10 +421,10 @@ class Session(private val g: Graph) {
     private class NotErased(message: String) : Exception(message)
 
     /** A new line for the erase, the saving one having been let go: to the quad that saved the log, by its USB serial
-     *  number when it gave one, and only while its flash still holds that log. */
+     *  number (or none, as then), and only while its flash still holds that log. */
     private fun reopen(h: Held): Blackbox {
         val s = g.quads.state() as? QuadState.Ready ?: throw IOException("the quad is not there to talk to")
-        if (h.serial != null && s.serial != h.serial) throw IOException("this is not the quad whose log was saved")
+        if (s.serial != h.serial) throw IOException("this is not the quad whose log was saved")
         unwatch()
         val port = g.quads.open()
         try {

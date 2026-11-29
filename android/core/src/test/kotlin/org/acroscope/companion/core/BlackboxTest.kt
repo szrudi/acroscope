@@ -149,6 +149,7 @@ class BlackboxTest {
         val again = line()
         assertFailsWith<IllegalStateException> { again.erase() }                // nothing is known on it yet
         fc.asked.clear()
+        fc.more = 100                                                           // a reply carrying more than was asked is cut to that
         assertTrue(again.holds(mark))
         assertEquals(listOf(Msp.DATAFLASH_SUMMARY.toString(), "read@0+4096", "read@${log.size - 4096}+4096"), fc.asked)
         again.erase()
