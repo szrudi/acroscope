@@ -82,6 +82,8 @@ class AutoUploadTest {
         WorkRunner(context).collect(null)
         try {
             until { notes().any { "keep it plugged in" in it } }               // what the screen says, with the screen gone
+        val shown = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications
+        assertTrue(shown.all { shadowOf(it.contentIntent).savedIntent.component?.className == MainActivity::class.java.name })   // a tap opens the app
         } finally {
             fc.eraseNeverEnds = false
         }

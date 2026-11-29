@@ -86,7 +86,8 @@ What it does now (0.3):
   question, from that card only (looked at again first, for what the server finished meanwhile). While it deletes,
   the card's line, and the collect's notification with the app left, say to keep it in; the collect's line (its
   notification too) says how many went. A failure is said as one: a clip the card would not let go, a card the app
-  may not change yet (**Allow changes to the card**), or one that could not be read again (pulled or swapped). A
+  may not change yet (**Allow changes to the card**, then **Free the card…**), or one that could not be read again
+  (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
 

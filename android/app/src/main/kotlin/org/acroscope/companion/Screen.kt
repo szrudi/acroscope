@@ -110,6 +110,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 item(key = "top") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("acroscope", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        // the pairing field closed each time: the gear is the only way into the settings
                         IconButton({ settings = !settings; pairing = false }, Modifier.testTag("settings")) { Icon(painterResource(R.drawable.ic_settings), "Settings") }
                     }
                 }
@@ -130,7 +131,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         }
                         Toggle("Erase the quad by itself", "at Start, right after its log is saved: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase)
                         if (state.settings.pairing == null) Dim("Once paired with a server, the app can also upload and free the card by itself", Modifier.testTag("unpaired"))
-                        TextButton({ settings = false; pairing = false }, Modifier.testTag("settings-done")) { Text("Done") }
+                        TextButton({ settings = false }, Modifier.testTag("settings-done")) { Text("Done") }
                     }
                 }
                 note?.let { item(key = "note") { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
@@ -325,7 +326,7 @@ private fun PendingBatch(b: Batch, onEdit: () -> Unit, onRemove: (String) -> Uni
 /** Pairing, in the screen itself: a field for the code, not a window over it (a keyboard and a modal quarrel). */
 @Composable
 private fun PairFields(onPair: (String) -> Unit, onClose: () -> Unit) {
-    var code by rememberSaveable { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }        // not saved over a turn: a code holds the device's token
     Dim("On the server's configuration page, under devices, pair a device. Open the code's link on this phone, or paste the code here.")
     OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth().testTag("pair-code"), placeholder = { Text("acroscope://pair?…") })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

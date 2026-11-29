@@ -2,6 +2,7 @@ package org.acroscope.companion
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -156,6 +157,11 @@ class Session(private val g: Graph) {
         card.value = now
         now
     }
+
+    /** The volume a card's folder is on: the same card allowed again under another of its folders (its DCIM, with
+     *  changes) is still that card. */
+    private fun volume(tree: Uri): String =
+        runCatching { DocumentsContract.getTreeDocumentId(tree).substringBefore(':') }.getOrDefault(tree.toString())
 
     private fun see(): CardView = when (val s = g.cards.state()) {
         CardState.None -> CardView.None
@@ -398,7 +404,7 @@ class Session(private val g: Graph) {
             // freed by itself: after a collect that copied new clips, all that was new on the card, of the clips the
             // server has on that same card as it is now (a look before may be older than what the server finished since)
             if (out.error == null && out.items.isNotEmpty() && g.store.now.settings.autoFree && !stop()) {
-                val now = (showCard(plug = false) as? CardView.Open)?.takeIf { it.tree == tree }
+                val now = (showCard(plug = false) as? CardView.Open)?.takeIf { volume(it.tree) == volume(tree) }
                 when {
                     now == null -> {
                         said += "the card was not freed: the card it collected could not be read again"
@@ -406,7 +412,7 @@ class Session(private val g: Graph) {
                     }
                     now.done.isEmpty() -> {}                // nothing on it the server has: nothing to free, nothing to say
                     !now.writable -> {
-                        said += "the card was not freed: changes to it are not allowed (Allow changes to the card)"
+                        said += "the card was not freed: changes to it were not allowed (Allow changes to the card, then Free the card…)"
                         ok = false
                     }
                     else -> {
@@ -469,9 +475,12 @@ class Session(private val g: Graph) {
             }
             val item = try { g.collector.addLog(saved.file.name, null) { saved.file.inputStream() } } finally { saved.file.delete() }
             synchronized(seeing) {
+                // still plugged in: one pulled as its log was being kept has a dead line, so an erase opens a new one,
+                // which finds it gone (or back, and checks its flash); its view is the unplug's
+                val there = (g.quads.state() as? QuadState.Ready)?.let { it.id == plugged?.id && it.serial == plugged?.serial } == true
                 held = Held(port to box, plugged?.id ?: name, item, plugged?.serial, saved.mark)
-                    .also { if (away) it.rest() }           // the screen was left before the save began
-                quad.value = QuadView.Saved(name, item.name)
+                    .also { if (away || !there) it.rest() }     // or the screen was left before the save began
+                if (there) quad.value = QuadView.Saved(name, item.name)
             }
             return "log saved (${Format.bytes(item.size)})" + (saved.peakTemp?.let { ", the core got to $it °C" } ?: "")
         } catch (e: Exception) {
@@ -518,7 +527,7 @@ class Session(private val g: Graph) {
             val h = held
             if (h == null || !kept(h)) {                    // what it would stand on went first: no erase, and none offered
                 showQuad()
-                return Work.Finished("nothing was erased: " + if (h == null) "the quad whose log was saved is gone" else "the saved log was taken off the phone", false)
+                return Work.Finished("nothing was erased: " + if (h == null) "the quad or its saved log went first" else "the saved log was taken off the phone", false)
             }
             erase.value = Work.Running("erasing the quad's flash: keep it plugged in until this says it is done", 0, 0)
             h

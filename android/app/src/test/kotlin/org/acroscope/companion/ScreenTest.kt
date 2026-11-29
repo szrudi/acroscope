@@ -585,6 +585,38 @@ class ScreenTest {
         wait { !seen("erase") && "will be saved" in text("quad") }
         assertFalse(erased in fc.asked)
         assertEquals(flightLog.size, fc.flash.size)
+        wait { seen("erase-status") }
+        assertEquals("nothing was erased: the saved log was taken off the phone", text("erase-status").removeSurrounding("[", "]"))   // and why
+        assertFalse((w.session.erase.value as Work.Finished).ok)
+    }
+
+    @Test
+    fun `an erase asked for as the quad was seen gone erases nothing, and says so`() {
+        val fc = saved()
+        w.quads.now = QuadState.None
+        kotlinx.coroutines.runBlocking { w.session.lookAtQuad().join() }       // unplugged, told by the phone
+        kotlinx.coroutines.runBlocking { w.session.eraseQuad().join() }         // a tap that crossed it
+        assertEquals(Work.Finished("nothing was erased: the quad or its saved log went first", false), w.session.erase.value)
+        assertFalse(erased in fc.asked)
+    }
+
+    @Test
+    fun `a quad pulled as its log was being kept is erased by itself only on a new line, which finds it gone`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        fc.spoil = { command, reply ->                                          // pulled while its log still came in
+            if (command == org.acroscope.companion.core.Msp.DATAFLASH_READ) w.quads.now = QuadState.None
+            reply
+        }
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val said = w.session.collectNow(null) { false }
+        assertFalse(erased in fc.asked)                                         // not on the line the save had, to a quad not there
+        assertEquals(1, w.store.now.batches.single().items.size)                // the log is kept all the same
+        assertEquals("nothing was erased: the quad is not there to talk to", said.message.lines().last())
+        assertFalse(said.ok)
+        assertTrue(fc.closed)
+        wait { "no quad plugged in" in text("quad") && !seen("erase") }
     }
 
     @Test
@@ -1282,6 +1314,8 @@ class ScreenTest {
             wait { seen("erase-warning") }
             val tap = w.session.eraseQuad()                                     // the pilot's tap, as the save ended
             wait { tap.isCompleted }                                            // turned away at once: one erase at a time
+            assertTrue(w.session.erase.value is Work.Running)                   // and the erase under way still says so
+            assertTrue(seen("erase-warning"))
         } finally {
             fc.eraseNeverEnds = false
             collecting.join()
@@ -1450,7 +1484,7 @@ class ScreenTest {
         show()
         click("start")
         wait { seen("collect-status") && "collected" in text("collect-status") }
-        assertEquals(listOf("1 clip collected", "the card was not freed: changes to it are not allowed (Allow changes to the card)"),
+        assertEquals(listOf("1 clip collected", "the card was not freed: changes to it were not allowed (Allow changes to the card, then Free the card…)"),
             text("collect-status").removeSurrounding("[", "]").lines())         // the switch's promise not kept: said, as a failure
         assertFalse((w.session.collect.value as Work.Finished).ok)
         assertEquals(0, up.tries)
@@ -1504,6 +1538,27 @@ class ScreenTest {
         assertEquals(0, up.tries)
         assertEquals(listOf("1 clip collected", "the card was not freed: the card it collected could not be read again"), said.message.lines())
         assertFalse(said.ok)
+    }
+
+    @Test
+    fun `the same card allowed again under its own folder is still the card the collect read`() {
+        val (up, waiting) = upAndWaiting(writable = false)
+        val dcim = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/1234-ABCD%3ADCIM")
+        val data = movie(80)
+        w.card(up, waiting, object : org.acroscope.companion.core.CardFile {    // a new clip; as it comes off, changes are allowed on DCIM
+            override val name = "VID00003.mov"
+            override val size = data.size.toLong()
+            override val modified = 1000L
+            override fun open(): java.io.InputStream {
+                w.cards.now = CardState.Ready("COBRA", dcim, writable = true)
+                return java.io.ByteArrayInputStream(data)
+            }
+        })
+        w.paired()
+        byItself(free = true)
+        val said = w.session.collectNow(TREE) { false }
+        assertTrue(up.deleted, said.message)
+        assertTrue(said.ok, said.message)
     }
 
     @Test
@@ -1652,7 +1707,7 @@ class ScreenTest {
     }
 
     @Test
-    fun `the settings and the batches shown stay as they were when the phone turns`() {
+    fun `the settings, an open pairing field and the batches shown stay as they were when the phone turns`() {
         val ids = (1..7).map { n -> org.acroscope.companion.core.Names.batchId(java.time.LocalDateTime.of(2026, 12, n, 10, 0), kotlin.random.Random(n)) }
         w.store.update { s -> s.copy(batches = ids.map { org.acroscope.companion.core.Batch(it, "park", "2026-12-01", "2026-12-01T10:00:00+01:00", stage = Stage.DONE, server = ServerStatus("done")) }) }
         val turn = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
@@ -1665,7 +1720,7 @@ class ScreenTest {
         tag("pair-code").performTextInput("acroscope://pair?url=")
         turn.emulateSavedInstanceStateRestore()                                 // the activity made again, as on a turn
         wait { seen("settings-done") && seen("pair-code") }
-        rule.onNodeWithTag("pair-code").assertTextContains("acroscope://pair?url=")
+        assertEquals("", tag("pair-code").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)   // a code holds the device's token: not kept there
         bring("sent-${ids[0]}")
     }
 }
