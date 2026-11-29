@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -240,48 +244,62 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 const val ALARM_EVERY_MS = 2000L
 /** Batches with the server shown before "show more": the newest (and older ones the server has not finished). */
 const val SENT_SHOWN = 5
-/** The known event names shown while nothing is typed to find one. */
-const val EVENTS_SHOWN = 8
+/** The known event names shown while the search is closed. */
+const val EVENTS_SHOWN = 3
 
-/** The event today's flying is filed under. The one chosen stands on its own; the field below it only looks: it
- *  narrows the known names (this phone's first, then the server's) as it is typed, and adds a new one with Use or the
- *  keyboard's Done. A name is known once, as ingest cleans it and in any case. */
+/** The event today's flying is filed under: the one chosen, and the newest known names (this phone's first, then the
+ *  server's) a tap away. The search icon opens a field that only looks: it shows every known name, narrows them as
+ *  it is typed, and adds a new one with Use or the keyboard's Done; a pick closes it. A name is known once, as ingest
+ *  cleans it and in any case. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventPicker(event: String, known: List<String>, onChoose: (String) -> Unit) {
     val focus = LocalFocusManager.current
+    val field = remember { FocusRequester() }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
-    var all by rememberSaveable { mutableStateOf(false) }
     fun key(name: String) = Names.event(name).lowercase()
     val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) }
     val looking = key(find)
     val same = if (looking.isEmpty()) null else (names + event).firstOrNull { key(it) == looking }
-    val offer = looking.isNotEmpty() && same == null
-    val shown = if (find.isNotBlank()) names.filter { looking in key(it) } else if (all) names else names.take(EVENTS_SHOWN)
-    fun choose(name: String) {
-        onChoose(name)
+    val offer = searching && looking.isNotEmpty() && same == null
+    val shown = if (!searching) names.take(EVENTS_SHOWN) else if (find.isNotBlank()) names.filter { looking in key(it) } else names
+    fun close() {
+        searching = false
         find = ""
         focus.clearFocus()                                                          // the keyboard goes with the focus
     }
-    if (event.isNotBlank()) {
-        FilterChip(true, { choose("") }, { Text(event) }, Modifier.testTag("event-chosen"),
-            leadingIcon = { Text("✓", Modifier.clearAndSetSemantics {}) },
-            trailingIcon = { Text("✕", Modifier.clearAndSetSemantics { contentDescription = "clear" }) })
+    fun choose(name: String) {
+        onChoose(name)
+        close()
     }
-    OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth().testTag("event"), singleLine = true,
-        label = { Text(if (event.isBlank()) "Find or add the event" else "Find or add another") },
-        placeholder = { Text("home, park, whoop race…") },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { if (looking.isEmpty()) focus.clearFocus() else choose(same ?: find.trim()) }))
+    LaunchedEffect(searching) { if (searching) field.requestFocus() }              // opened ready to type
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (event.isNotBlank()) {
+            FilterChip(true, { choose("") }, { Text(event) }, Modifier.testTag("event-chosen"),
+                leadingIcon = { Text("✓", Modifier.clearAndSetSemantics {}) },
+                trailingIcon = { Text("✕", Modifier.clearAndSetSemantics { contentDescription = "clear" }) })
+        } else {
+            Dim("none chosen")
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton({ if (searching) close() else searching = true }, Modifier.testTag("event-search")) {
+            Icon(painterResource(R.drawable.ic_search), if (searching) "Close the search" else "Find or add an event",
+                tint = if (searching) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+        }
+    }
+    if (searching) {
+        OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth().focusRequester(field).testTag("event"), singleLine = true,
+            placeholder = { Text("home, park, whoop race…") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (looking.isEmpty()) close() else choose(same ?: find.trim()) }))
+    }
     if (shown.isNotEmpty() || offer) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             shown.forEach { name -> AssistChip({ choose(name) }, { Text(name) }, Modifier.testTag("event-$name")) }
             if (offer) AssistChip({ choose(find.trim()) }, { Text("Use \"${find.trim()}\"") }, Modifier.testTag("event-use"),
                 leadingIcon = { Text("+", Modifier.clearAndSetSemantics {}) })
         }
-    }
-    if (find.isBlank() && names.size > EVENTS_SHOWN) {
-        TextButton({ all = !all }, Modifier.testTag("events-more")) { Text(if (all) "Show fewer" else "Show ${names.size - EVENTS_SHOWN} more…") }
     }
 }
 
