@@ -1064,6 +1064,8 @@ class ScreenTest {
     fun `uploading by itself is a switch, there once the app is paired`() {
         val id = collected()
         show()
+        bring("upload")
+        assertFalse(seen("by-itself-upload"))                                   // off: nothing said
         settings()
         assertFalse(seen("auto"))                                               // not paired: nothing to switch on
         w.paired()
