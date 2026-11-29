@@ -7,7 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -106,6 +108,9 @@ class Session(private val g: Graph) {
     @Volatile private var away = false
     private var watching: Job? = null
     val collect = MutableStateFlow<Work>(Work.Idle)
+    /** What the collect's job shows in its notification: the collect's line, or, while an erase or a free runs, theirs,
+     *  which say what to keep plugged in (the screen shows them apart; the notification is all a pilot away from it sees). */
+    val collecting: Flow<Work> = combine(collect, erase, free) { c, e, f -> listOf(e, f).firstOrNull { it is Work.Running } ?: c }
     val upload = MutableStateFlow<Work>(Work.Idle)
     /** The last thing worth telling the pilot that belongs to no job: a pairing, a log taken in, an edit refused. */
     val note = MutableStateFlow<String?>(null)
@@ -143,11 +148,13 @@ class Session(private val g: Graph) {
 
     fun lookAtCard() = scope.launch { showCard(plug = true) }
 
-    /** Read the card and show it; `plug`: a look from outside, where another card (or none) takes the last lines. */
-    private fun showCard(plug: Boolean) = synchronized(looking) {
+    /** Read the card and show it, and say what was shown; `plug`: a look from outside, where another card (or none)
+     *  takes the last lines. */
+    private fun showCard(plug: Boolean): CardView = synchronized(looking) {
         val now = see()
         if (plug && plugged(now) != plugged(card.value)) settle(collect, free)
         card.value = now
+        now
     }
 
     private fun see(): CardView = when (val s = g.cards.state()) {
@@ -179,7 +186,8 @@ class Session(private val g: Graph) {
             when {
                 h == null -> QuadView.Ready(s.name)
                 erase.value is Work.Running -> QuadView.Saved(s.name, h.log.name)   // never the line from under an erase
-                h.device != s.id || !kept(h) -> QuadView.Ready(s.name).also { letGo() }   // another quad, or its log is gone
+                // another quad (by its serial number too: the phone may give a replug the same place), or its log is gone
+                h.device != s.id || h.serial != s.serial || !kept(h) -> QuadView.Ready(s.name).also { letGo() }
                 else -> QuadView.Saved(s.name, h.log.name)
             }
         }
@@ -368,7 +376,7 @@ class Session(private val g: Graph) {
             // only warms) while they copy; what came of it is said here, which the job's notification shows too
             if (held != null && g.store.now.settings.autoErase && !stop()) {
                 collect.value = Work.Running("log saved, erasing the quad's flash", 0, 0)
-                runBlocking { erasing() }?.let { done ->
+                runBlocking { erasing() }?.let { done ->      // null: the pilot's own erase is under way, and says itself
                     erase.value = Work.Idle
                     showQuad()
                     said += done.message
@@ -387,14 +395,28 @@ class Session(private val g: Graph) {
                 if (flagged > 0) ", $flagged without an index (the recording was cut off: the server cannot read it as it is)" else ""
             if (out.error != null) ok = false
             said += if (out.error == null) got else "${out.error}; $got"
-            // freed by itself: after a collect that took all that was new on the card, of the clips the server has
-            if (out.error == null && g.store.now.settings.autoFree) {
-                collect.value = Work.Running("clips collected, freeing the card", 0, 0)
-                showCard(plug = false)                      // what the server has on the card, as it is now
-                (card.value as? CardView.Open)?.let { freeing(it, collecting = true) }?.let { done ->
-                    free.value = Work.Idle
-                    said += done.message
-                    if (!done.ok) ok = false
+            // freed by itself: after a collect that copied new clips, all that was new on the card, of the clips the
+            // server has on that same card as it is now (a look before may be older than what the server finished since)
+            if (out.error == null && out.items.isNotEmpty() && g.store.now.settings.autoFree && !stop()) {
+                val now = (showCard(plug = false) as? CardView.Open)?.takeIf { it.tree == tree }
+                when {
+                    now == null -> {
+                        said += "the card was not freed: the card it collected could not be read again"
+                        ok = false
+                    }
+                    now.done.isEmpty() -> {}                // nothing on it the server has: nothing to free, nothing to say
+                    !now.writable -> {
+                        said += "the card was not freed: changes to it are not allowed (Allow changes to the card)"
+                        ok = false
+                    }
+                    else -> {
+                        collect.value = Work.Running("clips collected, freeing the card", 0, 0)
+                        freeing(now, collecting = true)?.let { done ->
+                            free.value = Work.Idle
+                            said += done.message
+                            if (!done.ok) ok = false
+                        }
+                    }
                 }
             }
         }
@@ -487,19 +509,19 @@ class Session(private val g: Graph) {
     }
 
     /**
-     * The erase, on the press or by itself after a save: what came of it, with the quad let go, or null when none went
-     * out (one is under way, or the log it would stand on is gone). The erase's line says it is under way until the
-     * caller puts what came of it where it belongs.
+     * The erase, on the press or by itself after a save: what came of it, with the quad let go, or null when another
+     * erase is under way. The erase's line says it is under way until the caller puts what came of it where it belongs.
      */
     private suspend fun erasing(): Work.Finished? {
-        val h = held ?: return null
-        synchronized(seeing) {                              // two taps, or a tap and the erase by itself: one erase
+        val h = synchronized(seeing) {                      // two taps, or a tap and the erase by itself: one erase
             if (erase.value is Work.Running) return null
-            if (!kept(h)) {                                 // the log it would stand on is gone: no erase, and none offered
+            val h = held
+            if (h == null || !kept(h)) {                    // what it would stand on went first: no erase, and none offered
                 showQuad()
-                return null
+                return Work.Finished("nothing was erased: " + if (h == null) "the quad whose log was saved is gone" else "the saved log was taken off the phone", false)
             }
             erase.value = Work.Running("erasing the quad's flash: keep it plugged in until this says it is done", 0, 0)
+            h
         }
         val name = (quad.value as? QuadView.Saved)?.name
         val done = try {
@@ -539,12 +561,12 @@ class Session(private val g: Graph) {
         val next = if (g.store.now.settings.autoUpload) "it goes on by itself when the phone is back on Wi-Fi" else "Upload goes on from where it stopped"
         val done = when (result) {
             is UploadResult.Done -> Work.Finished(if (result.batches == 0) "nothing to upload" else "uploaded: the server takes it from here", true)
-            UploadResult.NotPaired -> Work.Finished("pair the app with the server first", false)
+            UploadResult.NotPaired -> Work.Finished("pair the app with the server first $WHERE_PAIRING", false)
             UploadResult.Stopped -> Work.Finished("stopped; $next", false)
             is UploadResult.Unreachable -> Work.Finished("the server could not be reached (${result.message}); $next", false)
             is UploadResult.Broken -> Work.Finished(result.message, false)
             is UploadResult.Refused -> Work.Finished(when (result.status) {
-                401 -> "the server does not know this device any more: pair it again"
+                401 -> "the server does not know this device any more: pair it again $WHERE_PAIRING"
                 507 -> "the server has no room right now: ${result.message}"
                 else -> "the server refused: ${result.message}"
             }, false)
@@ -602,6 +624,7 @@ class Session(private val g: Graph) {
 
     companion object {
         const val WATCH_MS = 3000L
+        const val WHERE_PAIRING = "(Settings, the gear at the top)"
     }
 
     /** `flash` is how much log the quad's flash holds, when that was read. */

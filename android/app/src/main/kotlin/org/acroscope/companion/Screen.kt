@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,28 +95,31 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
     val note by g.session.note.collectAsStateWithLifecycle()
     val events by g.session.events.collectAsStateWithLifecycle()
     val linked by g.session.pairRequest.collectAsStateWithLifecycle()
-    var pairing by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
-    var allSent by remember { mutableStateOf(false) }
+    var pairing by rememberSaveable(state.settings.token) { mutableStateOf(false) }     // a new pairing closes the field, a link's too
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var allSent by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<String?>(null) }
     val sent = state.batches.filter { it.stage != Stage.PENDING }.sortedByDescending { it.id }
+    // the five newest, and older ones while the server has not finished them: a failure waits for the pilot
+    val newest = sent.filterIndexed { i, b -> i < SENT_SHOWN || b.stage != Stage.DONE }
 
     MaterialTheme(colorScheme = Scheme) {
         Surface(Modifier.fillMaxSize()) {
+            // each part of the list by its name: a part shown or hidden above it takes nothing open in it away
             LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().testTag("list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item {
+                item(key = "top") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("acroscope", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         IconButton({ settings = !settings; pairing = false }, Modifier.testTag("settings")) { Icon(painterResource(R.drawable.ic_settings), "Settings") }
                     }
                 }
                 // the settings in the screen itself, shown and hidden by the gear: a window over it and a text field quarrel
-                if (settings) item {
+                if (settings) item(key = "settings") {
                     Section("Settings") {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
                                 Text(state.settings.device?.let { "paired as $it" } ?: "not paired with a server", Modifier.testTag("paired"))
-                                state.settings.url?.let { Dim(it) }
+                                state.settings.url?.let { Dim(it, Modifier.testTag("paired-url")) }
                             }
                             TextButton({ pairing = !pairing }, Modifier.testTag("pair")) { Text(if (state.settings.pairing != null) "Pair again" else "Pair") }
                         }
@@ -123,12 +129,12 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                             Toggle("Free the card by itself", "at the end of Start: the clips the server has are deleted from the card", state.settings.autoFree, "auto-free", g.session::setAutoFree)
                         }
                         Toggle("Erase the quad by itself", "at Start, right after its log is saved: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase)
-                        if (state.settings.pairing == null) Dim("paired with a server, the app can also upload and free the card by itself")
+                        if (state.settings.pairing == null) Dim("Once paired with a server, the app can also upload and free the card by itself", Modifier.testTag("unpaired"))
                         TextButton({ settings = false; pairing = false }, Modifier.testTag("settings-done")) { Text("Done") }
                     }
                 }
-                note?.let { item { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
-                item {
+                note?.let { item(key = "note") { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
+                item(key = "event") {
                     Section("Where are you flying?") {
                         OutlinedTextField(state.settings.event, g.session::setEvent, Modifier.fillMaxWidth().testTag("event"), singleLine = true, placeholder = { Text("home, park, whoop race…") },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))   // the keyboard goes with the focus
@@ -140,7 +146,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         Dim("today's flying is filed under ${Names.session(LocalDate.now().toString(), state.settings.event)}", Modifier.testTag("session"))
                     }
                 }
-                item {
+                item(key = "collect") {
                     Section("Collect") {
                         Text(g.session.describe(card, freeing = free is Work.Running), Modifier.testTag("card"))
                         Text(g.session.describe(quad, flash, erasing = erase is Work.Running), Modifier.testTag("quad"))
@@ -192,7 +198,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         Dim("${Format.bytes(g.store.free)} free on the phone")
                     }
                 }
-                if (state.pending.isNotEmpty()) item {
+                if (state.pending.isNotEmpty()) item(key = "pending") {
                     Section("Waiting to go up") {
                         state.pending.forEach { b ->
                             PendingBatch(b, onEdit = { editing = if (editing == b.id) null else b.id }, onRemove = { g.session.remove(b.id, it) })
@@ -203,10 +209,10 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         if (state.settings.autoUpload) Dim("goes up by itself on Wi-Fi that costs nothing", Modifier.testTag("by-itself-upload"))
                         Button({ focus.clearFocus(); beforeJob(); g.session.startUpload() }, Modifier.testTag("upload"), enabled = upload !is Work.Running) { Text("Upload") }
                     }
-                } else if (upload is Work.Finished) item { Section("Upload") { Progress(upload, Modifier.testTag("upload-status")) } }
-                if (sent.isNotEmpty()) item {
+                } else if (upload is Work.Finished) item(key = "upload") { Section("Upload") { Progress(upload, Modifier.testTag("upload-status")) } }
+                if (sent.isNotEmpty()) item(key = "sent") {
                     Section("With the server") {
-                        (if (allSent) sent else sent.take(SENT_SHOWN)).forEach { b ->
+                        (if (allSent) sent else newest).forEach { b ->
                             Column(Modifier.fillMaxWidth().testTag("sent-${b.id}")) {
                                 Text(b.session, fontWeight = FontWeight.Medium)
                                 Text(Format.status(b.server, b.session), Modifier.testTag("status-${b.id}"), color = if (b.server?.status == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -215,8 +221,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                                 if (b.server?.status == "failed") TextButton({ g.session.retry(b.id) }, Modifier.testTag("retry-${b.id}")) { Text("Try again on the server") }
                             }
                         }
-                        if (sent.size > SENT_SHOWN)
-                            TextButton({ allSent = !allSent }, Modifier.testTag("sent-more")) { Text(if (allSent) "Show fewer" else "Show ${sent.size - SENT_SHOWN} more…") }
+                        if (newest.size < sent.size)
+                            TextButton({ allSent = !allSent }, Modifier.testTag("sent-more")) { Text(if (allSent) "Show fewer" else "Show ${sent.size - newest.size} more…") }
                         TextButton({ g.session.askServer() }, Modifier.testTag("check")) { Text("Check now") }
                     }
                 }
@@ -234,7 +240,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 }
 
 const val ALARM_EVERY_MS = 2000L
-/** Batches with the server shown before "show more": the newest. */
+/** Batches with the server shown before "show more": the newest (and older ones the server has not finished). */
 const val SENT_SHOWN = 5
 
 @Composable
@@ -254,15 +260,17 @@ private fun startAlso(s: Settings): String? {
     return if (also.isEmpty()) null else "Start also ${also.joinToString(", and ")}"
 }
 
-/** Something the app does by itself, switched on or off. */
+/** Something the app does by itself, switched on or off: the whole row is the switch, so a tap on its words turns it
+ *  and a screen reader names it by them. */
 @Composable
 private fun Toggle(title: String, line: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Column(Modifier.weight(1f)) {
             Text(title)
             Dim(line)
         }
-        Switch(on, onChange, Modifier.testTag(tag))
+        Switch(on, null)
     }
 }
 
@@ -317,7 +325,7 @@ private fun PendingBatch(b: Batch, onEdit: () -> Unit, onRemove: (String) -> Uni
 /** Pairing, in the screen itself: a field for the code, not a window over it (a keyboard and a modal quarrel). */
 @Composable
 private fun PairFields(onPair: (String) -> Unit, onClose: () -> Unit) {
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     Dim("On the server's configuration page, under devices, pair a device. Open the code's link on this phone, or paste the code here.")
     OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth().testTag("pair-code"), placeholder = { Text("acroscope://pair?…") })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

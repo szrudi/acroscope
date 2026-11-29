@@ -9,6 +9,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
@@ -602,6 +604,20 @@ class ScreenTest {
     }
 
     @Test
+    fun `a quad swapped while the app was away, at the same place on the phone, is told by its serial number`() {
+        val first = savedAndLeft()
+        val second = org.acroscope.companion.core.FakeFc(flightLog + ByteArray(100) { 5 })
+        w.quads.fc = second
+        w.quads.now = QuadState.Ready("OTTO", "/dev/bus/usb/001/002", serial = "2F0031000B51")   // the phone gives a replug the same place
+        w.session.lookAtQuad()
+        wait { !seen("erase") && "will be saved" in text("quad") }
+        click("start")                                                          // its log is saved, not skipped as the first's
+        wait { seen("erase") }
+        assertEquals(2, w.store.now.batches.single().items.size)
+        assertFalse(erased in first.asked || erased in second.asked)
+    }
+
+    @Test
     fun `a card collected while a saved log waits for its erase does not save the log again`() {
         saved()
         w.card(FakeFile("VID00001.mov", movie(100)))
@@ -1098,10 +1114,10 @@ class ScreenTest {
         show()
         bring("upload")
         click("upload")
-        assertTrue("pair the app with the server first" in text("upload-status"))
+        assertTrue("pair the app with the server first (Settings, the gear at the top)" in text("upload-status"), text("upload-status"))   // where that is
         w.paired()
         for ((failure, said) in listOf(java.io.IOException("no route to host") to "the server could not be reached (no route to host); Upload goes on from where it stopped",
-            org.acroscope.companion.core.DropException(401, "this door takes a paired device's token") to "pair it again",
+            org.acroscope.companion.core.DropException(401, "this door takes a paired device's token") to "pair it again (Settings, the gear at the top)",
             org.acroscope.companion.core.DropException(507, "the drop is full: 1 of 2 bytes") to "no room right now: the drop is full")) {
             w.drop.fail = failure
             click("upload")
@@ -1135,14 +1151,31 @@ class ScreenTest {
         wait { w.store.now.settings.device == "field phone" }
         assertEquals("https://drop.example.org" to "sII2Bs1adMHfku5e1T3FYIh9W1U7m8OASln7pIJCU08", w.pairings.first().let { it.url to it.token })
         wait { "paired as field phone" in text("paired") }
-        assertFalse(seen("pair-code"))                                          // the field goes with the pairing
+        assertEquals("https://drop.example.org", text("paired-url").removeSurrounding("[", "]"))
+        assertFalse(seen("pair-code"))                                          // the field goes on the press
+        assertFalse(seen("unpaired"))
         assertTrue(seen("auto"))                                                // and what pairing allows is there to switch
         assertTrue("paired as field phone" in text("note"))
+        rule.onNodeWithTag("pair").assertTextContains("Pair again")
+        click("pair")
+        wait { seen("pair-code") }
+        click("settings-done")                                                  // closed with the settings
+        settings()
+        assertFalse(seen("pair-code"))
+        click("pair")
+        wait { seen("pair-code") }
+        click("settings")                                                       // and with the gear
+        wait { !seen("settings-done") }
+        settings()
+        assertFalse(seen("pair-code"))
     }
 
     @Test
     fun `a code opened as a link is asked about before it pairs, and a revoked one is refused`() {
         show()
+        settings()
+        click("pair")                                                           // the field open as the link comes in
+        wait { seen("pair-code") }
         w.session.pairRequest.value = CODE
         wait { seen("pair-host") }
         assertTrue("https://drop.example.org" in text("pair-host"))
@@ -1153,11 +1186,13 @@ class ScreenTest {
         assertTrue("does not take this code" in text("note"), text("note"))
         assertNull(w.store.now.settings.pairing)
         assertFalse(seen("pair-host"))
+        assertTrue(seen("pair-code"))                                           // not paired: the field stays for another code
         w.drop.fail = null
         w.session.pairRequest.value = CODE
         wait { seen("pair-yes") }
         tag("pair-yes").performClick()
         wait { w.store.now.settings.device == "field phone" }
+        wait { !seen("pair-code") }                                             // paired: the field goes
     }
 
     @Test
@@ -1204,6 +1239,7 @@ class ScreenTest {
         assertEquals(3, lines.size, lines.toString())
         assertTrue(lines[0].startsWith("log saved"), lines[0])
         assertEquals(listOf("the quad's flash is erased", "1 clip collected"), lines.drop(1))   // said once, where the notification says it too
+        assertTrue((w.session.collect.value as Work.Finished).ok)               // and as what went well
         assertEquals(0, fc.flash.size)
         assertEquals(1, w.quads.opened)                                         // the save's own line, let go after
         assertTrue(fc.closed)
@@ -1214,20 +1250,81 @@ class ScreenTest {
     }
 
     @Test
-    fun `while the flash is erased by itself the screen says to keep the quad plugged in, and nothing else starts`() {
+    fun `while the flash is erased by itself the screen says to keep the quad plugged in, and the erase button is off`() {
         byItself(erase = true)
         val fc = quad(41)
         fc.eraseNeverEnds = true
         show()
         wait { "its log will be saved" in text("quad") }
         val collecting = kotlin.concurrent.thread { w.session.collectNow(null) { false } }
-        wait { seen("erase-warning") }
-        assertTrue("keep it plugged in" in text("erase-warning"), text("erase-warning"))
-        assertEquals("log saved, erasing the quad's flash", text("collect-status").removeSurrounding("[", "]"))
-        tag("start").assertIsNotEnabled()
-        fc.eraseNeverEnds = false
-        collecting.join()
+        try {
+            wait { seen("erase-warning") }
+            assertTrue("keep it plugged in" in text("erase-warning"), text("erase-warning"))
+            assertEquals("log saved, erasing the quad's flash", text("collect-status").removeSurrounding("[", "]"))
+            bring("erase")
+            tag("erase").assertIsNotEnabled()
+        } finally {
+            fc.eraseNeverEnds = false
+            collecting.join()
+        }
         wait { !seen("erase-warning") && "the quad's flash is erased" in text("collect-status") }
+    }
+
+    @Test
+    fun `an erase asked for while the erase by itself runs is not a second one`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        fc.eraseNeverEnds = true
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val collecting = kotlin.concurrent.thread { w.session.collectNow(null) { false } }
+        try {
+            wait { seen("erase-warning") }
+            val tap = w.session.eraseQuad()                                     // the pilot's tap, as the save ended
+            wait { tap.isCompleted }                                            // turned away at once: one erase at a time
+        } finally {
+            fc.eraseNeverEnds = false
+            collecting.join()
+        }
+        assertEquals(1, fc.asked.count { it == erased })
+        assertEquals(1, w.quads.opened)                                         // no line opened to look at the flash again
+        val said = w.session.collect.value as Work.Finished
+        assertEquals("the quad's flash is erased", said.message.lines().last())
+        assertTrue(said.ok)
+        assertEquals(Work.Idle, w.session.erase.value)
+    }
+
+    @Test
+    fun `an erase by itself after the screen was left goes out on a new line, to a flash that still holds the log`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        w.quads.now = QuadState.Ready("OTTO", "/dev/bus/usb/001/002", serial = "3A0047001851")
+        show()
+        wait { "its log will be saved" in text("quad") }
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }        // the screen switched off as the job starts
+        val said = w.session.collectNow(null) { false }
+        assertTrue(said.ok, said.message)
+        assertEquals("the quad's flash is erased", said.message.lines().last())
+        assertEquals(2, w.quads.opened)                                         // the save's line let go, a new one for the erase
+        assertEquals(listOf("read@0+4096", "read@${flightLog.size - 4096}+4096"), fc.asked.filter { it.startsWith("read") }.takeLast(2))   // the flash still held the log
+        assertTrue(fc.asked.indexOf(erased) > fc.asked.lastIndexOf("read@0+4096"), fc.asked.toString())
+        assertEquals(0, fc.flash.size)
+        assertEquals(0, w.quads.lines)
+    }
+
+    @Test
+    fun `an erase by itself that cannot start says why, as a failure`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val said = w.session.collectNow(null) {                                 // the saved log taken off the phone before the erase began
+            if (w.store.now.batches.isNotEmpty()) w.store.update { it.copy(batches = emptyList()) }
+            false
+        }
+        assertFalse(erased in fc.asked)
+        assertFalse(said.ok)
+        assertEquals("nothing was erased: the saved log was taken off the phone", said.message.lines().last())
     }
 
     @Test
@@ -1288,7 +1385,11 @@ class ScreenTest {
         bring("start")
         assertFalse(seen("by-itself"))                                          // nothing by itself: nothing said
         settings()
+        click("settings")                                                       // the gear closes them too
+        wait { !seen("settings-done") }
+        settings()
         assertFalse(seen("auto-free"))                                          // unpaired nothing goes up, so nothing on a card is done
+        assertTrue("Once paired with a server" in text("unpaired"), text("unpaired"))
         click("auto-erase")
         wait { w.store.now.settings.autoErase }
         click("settings-done")
@@ -1342,16 +1443,93 @@ class ScreenTest {
     }
 
     @Test
-    fun `free by itself needs changes to the card allowed`() {
+    fun `free by itself needs changes to the card allowed, and says so`() {
         val (up, _, _) = upWaitingAndNew(writable = false)
         w.paired()
         byItself(free = true)
         show()
         click("start")
         wait { seen("collect-status") && "collected" in text("collect-status") }
-        assertEquals("1 clip collected", text("collect-status").removeSurrounding("[", "]"))   // nothing tried, nothing to say
-        assertFalse(up.deleted)
+        assertEquals(listOf("1 clip collected", "the card was not freed: changes to it are not allowed (Allow changes to the card)"),
+            text("collect-status").removeSurrounding("[", "]").lines())         // the switch's promise not kept: said, as a failure
+        assertFalse((w.session.collect.value as Work.Finished).ok)
+        assertEquals(0, up.tries)
         assertTrue(seen("allow-changes"))
+    }
+
+    @Test
+    fun `free by itself with nothing on the card the server has says nothing of it`() {
+        w.card(FakeFile("VID00001.mov", movie(100)))                            // and changes to it not allowed: nothing to free all the same
+        w.paired()
+        byItself(free = true)
+        val said = w.session.collectNow(TREE) { false }
+        assertEquals("1 clip collected", said.message)
+        assertTrue(said.ok)
+    }
+
+    @Test
+    fun `a start with nothing new on the card neither reads it nor frees it`() {
+        val (up, _) = upAndWaiting(writable = true)                             // one clip done, one waiting to go up, nothing new
+        w.paired()
+        byItself(free = true)
+        quad(41)
+        show()
+        wait { "its log will be saved" in text("quad") && "nothing new" in text("card") }
+        click("start")                                                          // for the quad's log
+        wait { seen("collect-status") && "log saved" in text("collect-status") }
+        assertEquals(1, text("collect-status").removeSurrounding("[", "]").lines().size, text("collect-status"))   // and nothing about the card
+        assertEquals(0, up.tries)
+        val said = w.session.collectNow(TREE) { false }                         // a card read that found nothing new
+        assertEquals("0 clips collected", said.message)
+        assertEquals(0, up.tries)
+    }
+
+    @Test
+    fun `the card is freed by itself only when it is the card the collect read`() {
+        val (up, waiting) = upAndWaiting(writable = true)
+        val other = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/5678-EF01%3A")
+        val data = movie(80)
+        w.card(up, waiting, object : org.acroscope.companion.core.CardFile {    // a new clip, and as it comes off the card is swapped
+            override val name = "VID00003.mov"
+            override val size = data.size.toLong()
+            override val modified = 1000L
+            override fun open(): java.io.InputStream {
+                w.cards.now = CardState.Ready("OTHER", other, writable = true)
+                return java.io.ByteArrayInputStream(data)
+            }
+        }, writable = true)
+        w.paired()
+        byItself(free = true)
+        val said = w.session.collectNow(TREE) { false }
+        assertEquals(0, up.tries)
+        assertEquals(listOf("1 clip collected", "the card was not freed: the card it collected could not be read again"), said.message.lines())
+        assertFalse(said.ok)
+    }
+
+    @Test
+    fun `the card is looked at again before it is freed by itself, for what the server finished meanwhile`() {
+        val (up, _, _) = upWaitingAndNew(writable = true)
+        val first = w.store.now.batches.single { b -> b.items.any { it.name == "VID00001.mov" } }.id
+        w.store.updateBatch(first) { it.copy(stage = Stage.COMMITTED) }        // still with the server when the card was looked at
+        w.paired()
+        byItself(free = true)
+        show()
+        bring("add-log")
+        assertFalse(seen("free-note"))
+        w.store.updateBatch(first) { it.copy(stage = Stage.DONE) }             // done since, with no look at the card
+        click("start")
+        wait { seen("collect-status") && "from the card" in text("collect-status") }
+        assertTrue(up.deleted)
+    }
+
+    @Test
+    fun `a collect stopped once its clips are in frees nothing`() {
+        val (up, _, _) = upWaitingAndNew(writable = true)
+        w.paired()
+        byItself(free = true)
+        val said = w.session.collectNow(TREE) { w.store.now.pending.any { b -> b.items.any { it.name == "VID00003.mov" } } }
+        assertEquals("1 clip collected", said.message)
+        assertEquals(0, up.tries)
     }
 
     @Test
@@ -1399,8 +1577,22 @@ class ScreenTest {
         click("sent-more")
         wait { seen("sent-${ids[0]}") }
         assertTrue(seen("sent-${ids[1]}"))
+        rule.onNodeWithTag("sent-more").assertTextContains("Show fewer")
         click("sent-more")                                                      // and fewer again
         wait { !seen("sent-${ids[0]}") }
+    }
+
+    @Test
+    fun `with the server a batch it failed or is still on stays in sight, however old`() {
+        val ids = (1..8).map { n -> org.acroscope.companion.core.Names.batchId(java.time.LocalDateTime.of(2026, 12, n, 10, 0), kotlin.random.Random(n)) }
+        fun batch(id: String, stage: Stage, server: ServerStatus) = org.acroscope.companion.core.Batch(id, "park", "2026-12-01", "2026-12-01T10:00:00+01:00", stage = stage, server = server)
+        w.store.update { s -> s.copy(batches = listOf(batch(ids[0], Stage.COMMITTED, ServerStatus("failed", error = "ValueError: no video stream")),
+            batch(ids[1], Stage.COMMITTED, ServerStatus("pending"))) + ids.drop(2).map { batch(it, Stage.DONE, ServerStatus("done")) }) }
+        show()
+        bring("check")
+        assertEquals(ids - ids[2], ids.filter { seen("sent-$it") })              // the newest five, and the two the server has not finished
+        assertTrue(seen("retry-${ids[0]}"))                                     // what only the pilot can set right, in sight
+        rule.onNodeWithTag("sent-more").assertTextContains("Show 1 more", substring = true)   // one done batch behind it
     }
 
     @Test
@@ -1422,13 +1614,58 @@ class ScreenTest {
         show()
         val collecting = kotlin.concurrent.thread { w.session.collectNow(TREE) { false } }
         try {
-            wait { seen("collect-status") && "clips collected, freeing the card" == text("collect-status").removeSurrounding("[", "]") }
-            assertTrue("keep it in" in text("card"), text("card"))
-            tag("eject").assertIsNotEnabled()
+            wait { up.tries == 1 }                                              // its delete under way, and held there
+            wait { "keep it in" in text("card") }
+            assertEquals("clips collected, freeing the card", text("collect-status").removeSurrounding("[", "]"))
         } finally {
             up.hold?.countDown()
             collecting.join()
         }
         wait { "deleted 1 clip" in text("collect-status") }
+    }
+
+    @Test
+    fun `opening the settings keeps what is open further down the screen`() {
+        val (up, _) = upAndWaiting(writable = true)
+        show()
+        click("free")
+        wait { seen("free-ask") }
+        val id = w.store.now.pending.single().id
+        click("edit-$id")
+        tag("edit-event").performTextClearance()
+        tag("edit-event").performTextInput("whoop race")
+        settings()
+        bring("free-ask")                                                       // the question still asked
+        assertTrue("whoop-race" in text("edit-session"), text("edit-session"))  // and what was typed still there
+        assertFalse(up.deleted)
+    }
+
+    @Test
+    fun `a switch in the settings is its whole row, named by what it does`() {
+        show()
+        settings()
+        bring("auto-erase")
+        rule.onNodeWithTag("auto-erase").assertTextContains("Erase the quad by itself")   // what a screen reader says of it
+            .assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Switch))
+        rule.onNodeWithText("Erase the quad by itself").performClick()        // its words turn it too
+        wait { w.store.now.settings.autoErase }
+    }
+
+    @Test
+    fun `the settings and the batches shown stay as they were when the phone turns`() {
+        val ids = (1..7).map { n -> org.acroscope.companion.core.Names.batchId(java.time.LocalDateTime.of(2026, 12, n, 10, 0), kotlin.random.Random(n)) }
+        w.store.update { s -> s.copy(batches = ids.map { org.acroscope.companion.core.Batch(it, "park", "2026-12-01", "2026-12-01T10:00:00+01:00", stage = Stage.DONE, server = ServerStatus("done")) }) }
+        val turn = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        turn.setContent { Screen(w.graph, openCard = {}, pickLogs = {}) }
+        rule.waitForIdle()
+        click("sent-more")
+        wait { seen("sent-${ids[0]}") }
+        settings()
+        click("pair")
+        tag("pair-code").performTextInput("acroscope://pair?url=")
+        turn.emulateSavedInstanceStateRestore()                                 // the activity made again, as on a turn
+        wait { seen("settings-done") && seen("pair-code") }
+        rule.onNodeWithTag("pair-code").assertTextContains("acroscope://pair?url=")
+        bring("sent-${ids[0]}")
     }
 }
