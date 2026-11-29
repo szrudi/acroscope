@@ -48,6 +48,20 @@ class AutoUploadTest {
     private fun notes() = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.map { shadowOf(it).contentText.toString() }
 
     @Test
+    fun `the collect job's notification says what the erase by itself came to`() {
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = true)) }
+        w.quads.fc = org.acroscope.companion.core.FakeFc("H Product:Blackbox flight data recorder\n".toByteArray() + ByteArray(5000) { 3 })
+        w.quads.now = QuadState.Ready("OTTO")
+        WorkRunner(context).collect(null)
+        val end = System.currentTimeMillis() + 10_000
+        while (androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().none { it.state.isFinished }) {
+            check(System.currentTimeMillis() < end) { "the collect job did not finish" }
+            Thread.sleep(20)
+        }
+        assertTrue(notes().any { "log saved" in it && "the quad's flash is erased" in it }, notes().toString())
+    }
+
+    @Test
     fun `the collect job, as the app enqueues it, is told which card to read`() {
         w.card(FakeFile("VID00001.mov", movie(100)))
         WorkRunner(context).collect(TREE)

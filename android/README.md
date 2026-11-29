@@ -20,7 +20,7 @@ What it does now (0.3):
   **Eject the card…** opens the phone's own storage screen, where it is ejected (an app may not eject a card).
 - **Free the card.** The clips on the card that went up in a batch the server reported done, and that no batch
   still on its way holds, can be deleted from it: **Free the card…**, then **Delete** after a question that says
-  how many and how much. Nothing is deleted by itself, nothing still on its way, and nothing but the clips the
+  how many and how much (or by itself, below). Nothing still on its way is deleted, and nothing but the clips the
   question named. A clip is told by its name, size and time on the card, and by a fingerprint of its first and last
   MiB taken at the collect and checked against the card again right before it goes, so another recording that
   happens to share the name, size and time stays, and is collected as new. It needs the card's folder allowed once more, this time with
@@ -31,7 +31,8 @@ What it does now (0.3):
 - **The log off the quad.** With the quad on USB, **Start** saves its blackbox flash first (MSP, as the
   Configurator's "save flash to file" does: the used part only), named
   `BTFL_BLACKBOX_LOG_<CRAFT>_<date>_<time>_<board>.bbl` with the phone's time. The file is kept only when it is as
-  long as the flash said and starts like a log. After that, and only then, **Erase the quad's flash** is offered,
+  long as the flash said and starts like a log. After that, and only then, **Erase the quad's flash** is offered (or
+  the erase goes by itself, below),
   for as long as that quad stays plugged in and its saved log stays on the phone (removed or discarded, the offer
   goes). Leaving the app lets go of the quad, so the Betaflight app can have it; the offer stays, and the erase
   then goes out on a new line only to the same quad (its USB serial number) whose flash still holds that very log:
@@ -68,6 +69,16 @@ What it does now (0.3):
   the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
   the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
   only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
+- **Erase the quad by itself** (a switch): **Start** erases the quad's flash right after it saved and checked the
+  log, on the line that saved it, before it copies the clips, so the quad can come off USB (where it only warms)
+  while they copy. The screen says to keep it plugged in meanwhile, and the collect's line (its notification too,
+  with the app left) says what came of it, a failure as one. The log is then only on the phone until it goes up. A
+  collect stopped before the erase leaves it on offer.
+- **Free the card by itself** (a switch, once the app is paired): the clips **Free the card…** would offer are
+  deleted without the question, each time the app looks at the card with its screen up (the card plugged in, the
+  app opened, the server asked, the switch turned on). Never with the screen gone, where nothing says to keep the
+  card in. It needs changes to the card allowed, as the button does; a clip the card will not let go is tried
+  again at the next look.
 
 Not yet: a QR code for pairing.
 

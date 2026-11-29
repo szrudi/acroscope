@@ -1169,4 +1169,173 @@ class ScreenTest {
         val id = w.store.now.batches.single().id
         assertEquals("2 clips, ${Format.bytes((movie(100).size + movie(200).size).toLong())}", text("contents-$id").removeSurrounding("[", "]"))   // as the screen says it
     }
+
+    /** What the app does by itself, switched on as given and everything else as it was. */
+    private fun byItself(erase: Boolean = false, free: Boolean = false) =
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = erase, autoFree = free)) }
+
+    @Test
+    fun `the switches for what the app does by itself, freeing the card once paired and erasing the quad always`() {
+        show()
+        assertFalse(seen("auto-free"))                                          // unpaired nothing goes up, so nothing on a card is done
+        click("auto-erase")
+        wait { w.store.now.settings.autoErase }
+        click("auto-erase")
+        wait { !w.store.now.settings.autoErase }
+        w.paired()
+        wait { seen("auto-free") }
+        click("auto-free")
+        wait { w.store.now.settings.autoFree }
+        assertFalse(w.store.now.settings.autoUpload || w.store.now.settings.autoErase)   // each switch its own
+        click("auto-free")
+        wait { !w.store.now.settings.autoFree }
+    }
+
+    @Test
+    fun `with erase by itself on, start saves the log, then erases the flash on the same line before it copies the clips`() {
+        byItself(erase = true)
+        val fc = org.acroscope.companion.core.FakeFc(flightLog)
+        w.quads.fc = fc
+        w.quads.now = QuadState.Ready("OTTO", "/dev/bus/usb/001/002", serial = "3A0047001851")
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        wait { "its log will be saved" in text("quad") }
+        click("start")
+        wait { seen("collect-status") && "collected" in text("collect-status") }
+        val lines = text("collect-status").removeSurrounding("[", "]").lines()
+        assertEquals(3, lines.size, lines.toString())
+        assertTrue(lines[0].startsWith("log saved"), lines[0])
+        assertEquals(listOf("the quad's flash is erased", "1 clip collected"), lines.drop(1))   // said once, where the notification says it too
+        assertEquals(0, fc.flash.size)
+        assertEquals(1, w.quads.opened)                                         // the save's own line, let go after
+        assertTrue(fc.closed)
+        assertEquals(1, w.store.now.batches.single().items.count { it.kind == Kind.LOG })   // the log stays on the phone
+        wait { "OTTO: its flash is empty" in text("quad") }
+        assertFalse(seen("erase"))
+        assertFalse(seen("erase-status"))
+    }
+
+    @Test
+    fun `while the flash is erased by itself the screen says to keep the quad plugged in, and nothing else starts`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        fc.eraseNeverEnds = true
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val collecting = kotlin.concurrent.thread { w.session.collectNow(null) { false } }
+        wait { seen("erase-warning") }
+        assertTrue("keep it plugged in" in text("erase-warning"), text("erase-warning"))
+        assertEquals("log saved", text("collect-status").removeSurrounding("[", "]"))
+        tag("start").assertIsNotEnabled()
+        fc.eraseNeverEnds = false
+        collecting.join()
+        wait { !seen("erase-warning") && "the quad's flash is erased" in text("collect-status") }
+    }
+
+    @Test
+    fun `while the clips copy after an erase by itself, the quad's line says its flash is empty`() {
+        byItself(erase = true)
+        quad(41)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val data = movie(100)
+        w.card(object : org.acroscope.companion.core.CardFile {                // a clip that comes off the card when let
+            override val name = "VID00001.mov"
+            override val size = data.size.toLong()
+            override val modified = 1000L
+            override fun open(): java.io.InputStream = java.io.ByteArrayInputStream(data).also { release.await() }
+        })
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val collecting = kotlin.concurrent.thread { w.session.collectNow(TREE) { false } }
+        try {
+            wait { "OTTO: its flash is empty" in text("quad") }
+            assertFalse(seen("erase"))                                          // no erase offered for a flash erased
+        } finally {
+            release.countDown()
+            collecting.join()
+        }
+    }
+
+    @Test
+    fun `an erase by itself that fails says so in the collect's line, and the log stays saved`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        fc.spoil = { command, reply -> if (command == org.acroscope.companion.core.Msp.DATAFLASH_SUMMARY && erased in fc.asked) org.acroscope.companion.core.Msp.frame(command, ByteArray(3), '>') else reply }
+        show()
+        wait { "its log will be saved" in text("quad") }
+        click("start")
+        wait { seen("collect-status") && "the flash was not erased" in text("collect-status") }
+        assertTrue(text("collect-status").removeSurrounding("[", "]").startsWith("log saved"), text("collect-status"))
+        assertFalse((w.session.collect.value as Work.Finished).ok)              // shown as what went wrong
+        assertEquals(1, w.store.now.batches.single().items.size)
+        wait { "OTTO: its log will be saved" in text("quad") }                  // not known to be empty
+    }
+
+    @Test
+    fun `a collect stopped as its log came in leaves the erase to the pilot`() {
+        byItself(erase = true)
+        val fc = quad(41)
+        show()
+        wait { "its log will be saved" in text("quad") }
+        w.session.collectNow(null) { w.store.now.batches.isNotEmpty() }        // the job told to stop once the log is in
+        assertFalse(erased in fc.asked)
+        wait { seen("erase") }                                                  // still on offer
+    }
+
+    @Test
+    fun `with free by itself on, the clips the server has go from the card as it is looked at, without a question`() {
+        val (up, waiting) = upAndWaiting(writable = true)
+        byItself(free = true)
+        show()                                                                  // looked at twice: on the plug and after the server is asked
+        wait { seen("free-status") && "deleted 1 clip" in text("free-status") }
+        assertTrue(up.deleted)
+        assertEquals(1, up.tries)
+        assertFalse(waiting.deleted)                                            // still to go up: it stays
+        assertFalse(seen("free-ask"))
+        wait { !seen("free-note") }
+    }
+
+    @Test
+    fun `free by itself waits for changes to the card to be allowed`() {
+        val (up, _) = upAndWaiting(writable = false)
+        byItself(free = true)
+        show()
+        assertFalse(up.deleted)
+        assertFalse(seen("free-status"))                                        // nothing tried, nothing to say
+        assertTrue(seen("allow-changes"))
+        w.session.allow(TREE)
+        wait { up.deleted }
+    }
+
+    @Test
+    fun `nothing is deleted by itself with the switch off or the screen left, and switched on it frees the card at once`() {
+        val (up, _) = upAndWaiting(writable = true)
+        w.paired()
+        show()
+        assertFalse(up.deleted)                                                 // off: a question, as before
+        assertTrue(seen("free"))
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }        // left: nobody sees "keep it in"
+        byItself(free = true)
+        kotlinx.coroutines.runBlocking { w.session.lookAtCard().join() }
+        assertFalse(up.deleted)
+        byItself(free = false)
+        w.session.watch(true)
+        click("auto-free")
+        wait { up.deleted }
+        kotlinx.coroutines.runBlocking { w.session.watch(false).join() }
+    }
+
+    @Test
+    fun `a clip the card will not let go is tried again at the next look, not over and over`() {
+        val (up, _) = upAndWaiting(writable = true)
+        up.refuse = true
+        byItself(free = true)
+        show()
+        wait { seen("free-status") && "not deleted: VID00001.mov" in text("free-status") }
+        val tries = up.tries
+        kotlinx.coroutines.runBlocking { w.session.lookAtCard().join() }
+        assertEquals(tries + 1, up.tries)
+        Thread.sleep(300)
+        assertEquals(tries + 1, up.tries)
+    }
 }

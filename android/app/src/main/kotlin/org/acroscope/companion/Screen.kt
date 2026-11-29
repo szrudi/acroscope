@@ -102,15 +102,11 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                     }
                 }
                 if (pairing) item { PairCard(onPair = { g.session.pair(it); pairing = false }, onClose = { pairing = false }) }
-                if (state.settings.pairing != null) item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Upload by itself")
-                            Dim("when the phone is on Wi-Fi that costs nothing and the server answers")
-                        }
-                        Switch(state.settings.autoUpload, { g.session.setAuto(it) }, Modifier.testTag("auto"))
-                    }
+                if (state.settings.pairing != null) {
+                    item { Toggle("Upload by itself", "when the phone is on Wi-Fi that costs nothing and the server answers", state.settings.autoUpload, "auto", g.session::setAuto) }
+                    item { Toggle("Free the card by itself", "the clips the server has are deleted from the card while it is in and the app is open", state.settings.autoFree, "auto-free", g.session::setAutoFree) }
                 }
+                item { Toggle("Erase the quad by itself", "right after Start saved its log: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase) }
                 note?.let { item { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
                 item {
                     Section("Where are you flying?") {
@@ -222,6 +218,18 @@ private fun Section(title: String, content: @Composable () -> Unit) {
             Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             content()
         }
+    }
+}
+
+/** Something the app does by itself, switched on or off. */
+@Composable
+private fun Toggle(title: String, line: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Dim(line)
+        }
+        Switch(on, onChange, Modifier.testTag(tag))
     }
 }
 

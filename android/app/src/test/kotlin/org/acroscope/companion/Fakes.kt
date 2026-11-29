@@ -33,7 +33,10 @@ class FakeFile(override val name: String, private val data: ByteArray, override 
     override fun open(): InputStream = ByteArrayInputStream(data)
     var deleted = false
     var refuse = false
+    /** Deletes asked for, the refused ones too. */
+    var tries = 0
     override fun delete() {
+        tries++
         if (refuse) throw IOException("the card would not let it go")
         deleted = true
     }
