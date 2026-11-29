@@ -125,7 +125,6 @@ class ScreenTest {
         show()
         wait { seen("event-home") }
         assertFalse(seen("event-park-north"))                                   // the same session as this phone's "park north"
-        assertFalse(seen("event-?!"))                                           // nothing left of it: unsorted, no name
         tag("event").performClick()
         tag("event").performTextInput("PARK")
         assertTrue(seen("event-park") && seen("event-park north"))
@@ -133,6 +132,7 @@ class ScreenTest {
         assertFalse(seen("event-use"))                                          // a known name already: not offered as new
         tag("event").performImeAction()
         assertEquals("park", w.store.now.settings.event)                        // the known one, as it is known
+        assertFalse(seen("event-?!"))                                           // nothing left of it once cleaned: no name to offer
         assertEquals("", typed("event"))
         tag("event").assertIsNotFocused()
         tag("event").performClick()
