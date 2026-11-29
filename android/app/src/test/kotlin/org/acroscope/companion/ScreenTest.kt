@@ -620,6 +620,35 @@ class ScreenTest {
     }
 
     @Test
+    fun `a quad pulled as its log was being kept has no erase offered while the clips copy`() {
+        val fc = quad(41)
+        fc.spoil = { command, reply ->                                          // pulled while its log still came in
+            if (command == org.acroscope.companion.core.Msp.DATAFLASH_READ) w.quads.now = QuadState.None
+            reply
+        }
+        val release = java.util.concurrent.CountDownLatch(1)
+        val copying = java.util.concurrent.CountDownLatch(1)
+        val data = movie(100)
+        w.card(object : org.acroscope.companion.core.CardFile {                // a clip that comes off the card when let
+            override val name = "VID00001.mov"
+            override val size = data.size.toLong()
+            override val modified = 1000L
+            override fun open(): java.io.InputStream = java.io.ByteArrayInputStream(data).also { copying.countDown(); release.await() }
+        })
+        show()
+        wait { "its log will be saved" in text("quad") }
+        val collecting = kotlin.concurrent.thread { w.session.collectNow(TREE) { false } }
+        try {
+            assertTrue(copying.await(10, java.util.concurrent.TimeUnit.SECONDS))   // the log is in, the clips under way
+            rule.waitForIdle()
+            assertFalse(seen("erase"))                                          // nothing offered for a quad that is gone
+        } finally {
+            release.countDown()
+            collecting.join()
+        }
+    }
+
+    @Test
     fun `a quad swapped while the app was away is another quad, though it has the same name`() {
         val first = saved()
         val second = org.acroscope.companion.core.FakeFc(flightLog + ByteArray(100) { 5 })
