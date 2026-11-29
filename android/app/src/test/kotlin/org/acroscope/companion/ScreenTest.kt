@@ -78,19 +78,92 @@ class ScreenTest {
         return tag(t).fetchSemanticsNode().config.first { it.key.name == "Text" }.value.toString()
     }
 
+    /** What a text field holds. */
+    private fun typed(t: String) = tag(t).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+
+    /** Find the event by typing it, and take what was typed with the keyboard's Done. */
+    private fun event(name: String) {
+        tag("event").performTextInput(name)
+        tag("event").performImeAction()
+    }
+
     @Test
-    fun `the event typed is where today's flying is filed, and known names are a tap away`() {
+    fun `the event chosen stands apart from the field that finds a known one or adds a new one`() {
         w.paired()
         w.store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("park"))) }
         show()
         assertTrue("$today-unsorted" in text("session"))                        // no name yet: ingest would file it as unsorted
+        assertFalse(seen("event-chosen"))
         tag("event").performTextInput("whoop race")
+        assertEquals("", w.store.now.settings.event)                            // typing only looks
+        rule.onNodeWithTag("event-use").assertTextContains("Use \"whoop race\"", substring = true)
+        click("event-use")
         assertEquals("whoop race", w.store.now.settings.event)
+        rule.onNodeWithTag("event-chosen").assertTextContains("whoop race", substring = true)
+        assertEquals("", typed("event"))                                        // the field is free again
         assertTrue("$today-whoop-race" in text("session"), text("session"))
         wait { seen("event-home") }                                             // the server's sessions, once it answered
-        click("event-park")                                        // and the ones used on this phone
+        click("event-park")                                                     // and the ones used on this phone
         assertEquals("park", w.store.now.settings.event)
+        rule.onNodeWithTag("event-chosen").assertTextContains("park", substring = true)
         assertFalse(seen("event-park"))                                         // the one chosen is not offered again
+        click("event-chosen")                                                   // its cross: none chosen
+        assertEquals("", w.store.now.settings.event)
+        assertFalse(seen("event-chosen"))
+        assertTrue("$today-unsorted" in text("session"))
+        assertTrue(seen("event-park"))
+    }
+
+    @Test
+    fun `typing narrows the known names, the same name is offered once, and done takes what was typed`() {
+        w.paired()
+        w.drop.recent = listOf("park-north", "home")                            // the server's: park north as ingest cleaned it
+        w.store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("park", "park north", "whoop-race", "Gym"))) }
+        show()
+        wait { seen("event-home") }
+        assertFalse(seen("event-park-north"))                                   // the same session as this phone's "park north"
+        tag("event").performClick()
+        tag("event").performTextInput("PARK")
+        assertTrue(seen("event-park") && seen("event-park north"))
+        assertFalse(seen("event-Gym") || seen("event-whoop-race") || seen("event-home"))
+        assertFalse(seen("event-use"))                                          // a known name already: not offered as new
+        tag("event").performImeAction()
+        assertEquals("park", w.store.now.settings.event)                        // the known one, as it is known
+        assertEquals("", typed("event"))
+        tag("event").assertIsNotFocused()
+        tag("event").performClick()
+        tag("event").performTextInput("whoop r")                                // a name as ingest cleans it
+        assertTrue(seen("event-whoop-race"))
+        assertFalse(seen("event-Gym"))
+        tag("event").performImeAction()                                         // Done takes what was typed, like Use
+        assertEquals("whoop r", w.store.now.settings.event)
+        tag("event").performClick()
+        tag("event").performTextInput("gy")
+        click("event-Gym")                                                      // a tap on a name takes it, and the keyboard goes
+        assertEquals("Gym", w.store.now.settings.event)
+        assertEquals("", typed("event"))
+        tag("event").assertIsNotFocused()
+    }
+
+    @Test
+    fun `with nothing typed the newest eight names show, and the rest on asking`() {
+        val names = (1..12).map { "spot$it" }
+        w.paired()
+        w.drop.recent = listOf("home", "spot3")                                 // the server's after the phone's own, spot3 once
+        w.store.update { it.copy(settings = it.settings.copy(recentEvents = names)) }
+        show()
+        wait { seen("events-more") }
+        assertTrue(names.take(8).all { seen("event-$it") })
+        assertFalse(seen("event-spot9") || seen("event-home"))
+        rule.onNodeWithTag("events-more").assertTextContains("Show 5 more", substring = true)
+        click("events-more")
+        assertTrue((names + "home").all { seen("event-$it") })
+        rule.onNodeWithTag("events-more").assertTextContains("Show fewer")
+        click("events-more")
+        assertFalse(seen("event-spot9"))
+        tag("event").performTextInput("spot1")                                  // while typing, every name that matches
+        assertTrue(listOf("spot1", "spot10", "spot11", "spot12").all { seen("event-$it") })
+        assertFalse(seen("events-more"))
     }
 
     @Test
@@ -123,7 +196,7 @@ class ScreenTest {
         wait { seen("start") && "2 new clips" in text("card") }
         assertFalse("eject it" in text("card"), text("card"))                   // there is something to collect first
         assertTrue("notes.txt" in text("card"), text("card"))                   // what would be left on the card is said
-        tag("event").performTextInput("park")
+        event("park")
         tag("start").assertIsEnabled()
         click("start")
         assertEquals(listOf("collect"), w.runner.ran)
@@ -214,7 +287,7 @@ class ScreenTest {
         show()
         wait { "its log will be saved" in text("quad") }
         assertFalse(seen("erase"))                                              // nothing saved yet: nothing to erase
-        tag("event").performTextInput("whoop race")
+        event("whoop race")
         click("start")                                                          // no card: the quad alone is something to collect
         wait { "log saved" in text("collect-status") }
         val item = w.store.now.batches.single().items.single()
@@ -881,7 +954,7 @@ class ScreenTest {
         w.session.lookAtCard()
         wait { "1 new clip" in text("card") }
         tag("start").assertIsEnabled()
-        tag("event").performTextInput("park")
+        event("park")
         click("start")
         wait { seen("collect-status") && "1 clip collected" in text("collect-status") }
         assertEquals(listOf(Kind.CLIP), w.store.now.batches.single().items.map { it.kind })
@@ -976,7 +1049,7 @@ class ScreenTest {
         w.card(FakeFile("VID00001.mov", movie(100)))
         w.paired()
         show()
-        tag("event").performTextInput("park")
+        event("park")
         wait { seen("start") && "1 new clip" in text("card") }
         click("start")
         wait { seen("collect-status") && "1 clip collected" in text("collect-status") }
@@ -1751,5 +1824,20 @@ class ScreenTest {
         wait { seen("settings-done") && seen("pair-code") }
         assertEquals("", tag("pair-code").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)   // a code holds the device's token: not kept there
         bring("sent-${ids[0]}")
+    }
+
+    @Test
+    fun `what is typed to find the event, and all the names shown, stay when the phone turns`() {
+        w.store.update { it.copy(settings = it.settings.copy(recentEvents = (1..12).map { "spot$it" })) }
+        val turn = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        turn.setContent { Screen(w.graph, openCard = {}, pickLogs = {}) }
+        rule.waitForIdle()
+        click("events-more")
+        tag("event").performTextInput("spot1")
+        turn.emulateSavedInstanceStateRestore()
+        wait { seen("event") }
+        assertEquals("spot1", typed("event"))
+        tag("event").performTextClearance()
+        assertTrue(seen("event-spot9"))                                         // still all of them
     }
 }

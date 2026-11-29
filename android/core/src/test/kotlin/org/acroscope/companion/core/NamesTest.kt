@@ -39,6 +39,13 @@ class NamesTest {
     }
 
     @Test
+    fun `an event as ingest cleans it, empty when nothing is left`() {
+        assertEquals("whoop-race", Names.event(" whoop race! "))
+        assertEquals("Test-Flight", Names.event("Test Flight"))               // the case is kept
+        assertEquals("", Names.event(" ?! "))
+    }
+
+    @Test
     fun `a batch id is the time and a suffix, as the laptop names one`() {
         val at = LocalDateTime.of(2026, 12, 12, 9, 5, 7)
         val id = Names.batchId(at, Random(1))

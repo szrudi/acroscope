@@ -3,6 +3,8 @@ package org.acroscope.companion
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,14 +14,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +46,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,13 +140,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 note?.let { item(key = "note") { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
                 item(key = "event") {
                     Section("Where are you flying?") {
-                        OutlinedTextField(state.settings.event, g.session::setEvent, Modifier.fillMaxWidth().testTag("event"), singleLine = true, placeholder = { Text("home, park, whoop race…") },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))   // the keyboard goes with the focus
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items((state.settings.recentEvents + events).distinct().filter { it != state.settings.event }) { name ->
-                                AssistChip({ g.session.setEvent(name) }, { Text(name) }, Modifier.testTag("event-$name"))
-                            }
-                        }
+                        EventPicker(state.settings.event, state.settings.recentEvents + events, g.session::setEvent)
                         Dim("today's flying is filed under ${Names.session(LocalDate.now().toString(), state.settings.event)}", Modifier.testTag("session"))
                     }
                 }
@@ -243,6 +240,50 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 const val ALARM_EVERY_MS = 2000L
 /** Batches with the server shown before "show more": the newest (and older ones the server has not finished). */
 const val SENT_SHOWN = 5
+/** The known event names shown while nothing is typed to find one. */
+const val EVENTS_SHOWN = 8
+
+/** The event today's flying is filed under. The one chosen stands on its own; the field below it only looks: it
+ *  narrows the known names (this phone's first, then the server's) as it is typed, and adds a new one with Use or the
+ *  keyboard's Done. A name is known once, as ingest cleans it and in any case. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EventPicker(event: String, known: List<String>, onChoose: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    var find by rememberSaveable { mutableStateOf("") }
+    var all by rememberSaveable { mutableStateOf(false) }
+    fun key(name: String) = Names.event(name).lowercase()
+    val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) }
+    val looking = key(find)
+    val same = if (looking.isEmpty()) null else (names + event).firstOrNull { key(it) == looking }
+    val offer = looking.isNotEmpty() && same == null
+    val shown = if (find.isNotBlank()) names.filter { looking in key(it) } else if (all) names else names.take(EVENTS_SHOWN)
+    fun choose(name: String) {
+        onChoose(name)
+        find = ""
+        focus.clearFocus()                                                          // the keyboard goes with the focus
+    }
+    if (event.isNotBlank()) {
+        FilterChip(true, { choose("") }, { Text(event) }, Modifier.testTag("event-chosen"),
+            leadingIcon = { Text("✓", Modifier.clearAndSetSemantics {}) },
+            trailingIcon = { Text("✕", Modifier.clearAndSetSemantics { contentDescription = "clear" }) })
+    }
+    OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth().testTag("event"), singleLine = true,
+        label = { Text(if (event.isBlank()) "Find or add the event" else "Find or add another") },
+        placeholder = { Text("home, park, whoop race…") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { if (looking.isEmpty()) focus.clearFocus() else choose(same ?: find.trim()) }))
+    if (shown.isNotEmpty() || offer) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            shown.forEach { name -> AssistChip({ choose(name) }, { Text(name) }, Modifier.testTag("event-$name")) }
+            if (offer) AssistChip({ choose(find.trim()) }, { Text("Use \"${find.trim()}\"") }, Modifier.testTag("event-use"),
+                leadingIcon = { Text("+", Modifier.clearAndSetSemantics {}) })
+        }
+    }
+    if (find.isBlank() && names.size > EVENTS_SHOWN) {
+        TextButton({ all = !all }, Modifier.testTag("events-more")) { Text(if (all) "Show fewer" else "Show ${names.size - EVENTS_SHOWN} more…") }
+    }
+}
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
