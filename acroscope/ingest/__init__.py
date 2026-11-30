@@ -14,7 +14,13 @@ ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached bef
 beside the encodes, so a clip that fails does not keep them out. With a log in the session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
-log pushed after its clips), replacing the early matches unless they were changed meanwhile. The batch row in the
+log pushed after its clips), replacing the early matches unless they were changed meanwhile.
+
+A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead, unnumbered. One ffprobe cannot read
+is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
+its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
+ffprobe said, and the rest of the batch goes on. A failure that a later try may not meet (the disk, the encoder)
+still fails the batch. The batch row in the
 database carries the status, the progress and any error; a failed batch stays in inbox/ for a retry. Everything
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
@@ -34,7 +40,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock, drop, encode, intake
+from . import clock, drop, encode, intake, repair
 from ..sources import blackbox, osd, video
 from ..store import sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
@@ -133,7 +139,7 @@ def _place(taken: Path, part: Path, dst: Path, orig: Path) -> None:
 
 def _tidy(work: Path) -> None:
     """The batch's work dir goes once nothing is left in it."""
-    for sub in (work / "out", work / "taken", work):
+    for sub in (work / "out", work / "repaired", work / "taken", work):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
 
@@ -185,9 +191,10 @@ def process_batch(batch: str, log=print) -> dict:
             if source in staged and file in recorded:
                 into()
                 _place(staged.pop(source), work / "out" / file, VIDEOS_DIR / session / file, DATA_DIR / recorded[file]["original"])
-            elif source in staged and not file:                         # noted as too short, not in the trash yet
-                _bin(batch, source, staged.pop(source), session, short[source], db, log)
-        shutil.rmtree(work / "out", ignore_errors=True)                  # half an encode from a run that died
+            elif source in staged and not file:                         # noted for the trash, not in it yet
+                _bin(batch, source, staged.pop(source), session, db=db, log=log, **short[source])
+        for half in ("out", "repaired"):                                 # half an encode or a rebuild from a run that died
+            shutil.rmtree(work / half, ignore_errors=True)
         (work / "out").mkdir(parents=True)
         todo = sorted((inbox | set(staged)) - set(done_clips))
         names = next_numbers(date, len(todo))     # a short clip takes none: the numbers left over are the last ones
@@ -197,8 +204,10 @@ def process_batch(batch: str, log=print) -> dict:
             src = d / source
             # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
-            if _short(batch, source, taken, session, db, log):
+            kept = _triage(batch, source, taken, session, work, db, log)
+            if kept is None:
                 continue
+            use, fixed = kept                                            # the file to compress: a rebuilt one, or the one that came
             cid, name = new_id(), names.pop(0)
             prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
             db.set_batch(batch, progress=prog)
@@ -211,7 +220,7 @@ def process_batch(batch: str, log=print) -> dict:
                 prog["pct"] = round(x * 100)
                 db.set_batch(batch, progress=prog)
             try:
-                res = encode.compress(taken, part, pct)
+                res = encode.compress(use, part, pct)
                 # the clock on the encode, before the clip is recorded: a crash here is redone by the retry
                 tick = {**prog, "step": "clock", "pct": 0}       # the step's own count: reading the OSD takes minutes
                 db.set_batch(batch, progress=tick)
@@ -229,16 +238,20 @@ def process_batch(batch: str, log=print) -> dict:
                 duration = video.probe(part)["duration"] if k else res["duration"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
-                db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], cuts=res["kept"], timescale=k,
+                db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
                                    original=str(orig.relative_to(DATA_DIR)),
                                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
+                if use != taken:
+                    use.unlink(missing_ok=True)
                 if not os.path.lexists(src):
                     os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
                 raise
             into()
-            _place(taken, part, dst, orig)
+            _place(taken, part, dst, orig)                              # the original as it came, a rebuilt clip's too
+            if use != taken:
+                use.unlink(missing_ok=True)
             if not k:
                 osd.carry_reading(part, dst)        # the reading was taken on the encode: automatch reuses it there
             if not res["verified"]:
@@ -281,29 +294,45 @@ def process_batch(batch: str, log=print) -> dict:
         raise
 
 
-def _short(batch: str, source: str, taken: Path, session: str, db, log) -> bool:
-    """A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ under the name it came in with (a
-    second one by that name beside it), noted as the batch's with where it goes, so a retry passes it by. The note
-    first, as a clip's row comes before its files: a retry finds a noted clip still staged and moves it then. One
-    ffprobe cannot read is not short: the encode says what is wrong with it."""
+def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, log) -> tuple[Path, str | None] | None:
+    """What a clip goes on as: (the file to compress, how it was rebuilt or None), or None when it went into the
+    trash. One ffprobe cannot read is rebuilt when it is a recording that never finished, and set aside into broken/
+    with what ffprobe said when it cannot be; one under SHORT_CLIP seconds goes into short/ (a rebuilt one as
+    rebuilt: it plays there and can come back, the DVR's bytes go)."""
+    fixed = None
     try:
-        length = video.probe(taken)["duration"]
-    except Exception:  # noqa: BLE001  (no index, not a video: the encode fails it as before)
-        return False
-    if length >= SHORT_CLIP:
-        return False
-    _bin(batch, source, taken, session, length, db, log)
-    return True
+        use, length = taken, video.probe(taken)["duration"]
+    except video.Unreadable as e:
+        said = str(e).replace(str(taken), source)                 # by the clip's own name, never the server's folders
+        use = work / "repaired" / source
+        try:
+            r = repair.rebuild(taken, use)
+        except repair.NotRepairable as why:
+            _bin(batch, source, taken, session, None, db, log, error=f"{said} ({why})")
+            return None
+        fixed, length = repair.said(r), r["duration"]
+        log(f"{batch}: {source}: {fixed}")
+    if length < SHORT_CLIP:
+        if fixed:
+            os.replace(use, taken)
+        _bin(batch, source, taken, session, length, db, log, repair=fixed)
+        return None
+    return use, fixed
 
 
-def _bin(batch: str, source: str, taken: Path, session: str, length: float | None, db, log) -> None:
-    """A short clip noted as the batch's, then moved into the trash (a retry moves one noted and still staged)."""
-    dst = _unique(DATA_DIR / "trash" / now().date().isoformat() / session / "short" / source)
-    db.add_batch_clip(batch, source, "", session, trash=str(dst.relative_to(DATA_DIR)), length=length)
+def _bin(batch: str, source: str, taken: Path, session: str, length: float | None, db, log, error: str | None = None,
+         repair: str | None = None) -> None:
+    """A clip too short to keep (into short/) or, with `error`, one that cannot be read (into broken/) noted as the
+    batch's, then moved into trash/<today>/<session>/ under the name it came in with (a second one by that name
+    beside it). The note first, as a clip's row comes before its files: a retry finds a noted clip still staged
+    and moves it then, without looking at it again."""
+    dst = _unique(DATA_DIR / "trash" / now().date().isoformat() / session / ("broken" if error else "short") / source)
+    db.add_batch_clip(batch, source, "", session, trash=str(dst.relative_to(DATA_DIR)), length=length, error=error, repair=repair)
     db.forget_bin([str(dst.relative_to(DATA_DIR))])     # a clip brought back from this place before: its asking is not this one's
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(taken, dst)
-    log(f"{batch}: {source}: {'?' if length is None else f'{length:.1f}'} s, under {SHORT_CLIP} s: into {dst.relative_to(DATA_DIR)}")
+    why = f"cannot be read ({error})" if error else f"{'?' if length is None else f'{length:.1f}'} s, under {SHORT_CLIP} s"
+    log(f"{batch}: {source}: {why}: into {dst.relative_to(DATA_DIR)}")
 
 
 def pending() -> list[str]:

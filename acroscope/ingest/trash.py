@@ -1,7 +1,8 @@
 """The Bin: what is in trash/, why, how long it stays, and bringing a clip back.
 
 trash/<day>/<session>/ holds the clips deleted that day (the player's 🗑, `session <s> delete`; their originals in
-originals/ beside them) and, under short/, the clips ingest found too short to keep (`SHORT_CLIP`); housekeeping
+originals/ beside them), under short/ the clips ingest found too short to keep (`SHORT_CLIP`), and under broken/ the
+ones it could not read nor rebuild (what ffprobe said kept on the batch's note; nothing brings one back); housekeeping
 empties a day's folder after TRASH_DAYS. A deleted clip comes back as it went: the database keeps its row, matches,
 moments and shares while it is in the Bin (`bin` table), and the session it goes back to follows a rename or a
 merge. A clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its
@@ -51,15 +52,15 @@ def _day(name: str) -> date | None:
 
 
 def _files() -> list[tuple[Path, str]]:
-    """(file, kind) for every clip in trash/<day>/<session>/ ("deleted") and in its short/ ("short"). A link, to a file
-    or a folder, is none of them, nor a name that is no text."""
+    """(file, kind) for every clip in trash/<day>/<session>/ ("deleted"), in its short/ ("short") and in its broken/
+    ("broken"). A link, to a file or a folder, is none of them, nor a name that is no text."""
     root = DATA_DIR / "trash"
     out = []
     for d in sorted(root.iterdir()) if root.is_dir() else []:
         if d.is_symlink() or not (d.is_dir() and _day(d.name)):
             continue                                       # not one of the trash's days
         for s in sorted(p for p in d.iterdir() if p.is_dir()):
-            for sub, kind in ((s, "deleted"), (s / "short", "short")):
+            for sub, kind in ((s, "deleted"), (s / "short", "short"), (s / "broken", "broken")):
                 for f in sorted(sub.iterdir()) if sub.is_dir() and not sub.is_symlink() else []:
                     if f.is_file() and not f.is_symlink() and f.suffix.lower() in sessions.VIDEO_EXT and _text(f):
                         out.append((f, kind))
@@ -77,7 +78,8 @@ def _text(f: Path) -> bool:
 def items() -> list[dict]:
     """Every clip in the Bin, the newest first: {id, path, kind, file, name, session (where it comes back to), day,
     left (days before housekeeping empties it; 0 = its last), and for a deleted clip `matches` and `moments` (what
-    comes back with it), for one too short to keep `batch` and `length`; `asked` and `error` once asked back}."""
+    comes back with it), for one too short to keep `batch` and `length`, for one that cannot be read `batch` and
+    `why` (what ffprobe said); `asked` and `error` once asked back}."""
     db = sessions.store()
     rows = db.bin_rows()
     today = ingest.now().date()
@@ -95,8 +97,9 @@ def items() -> list[dict]:
         else:
             note = db.short_note(rel) or {}
             batch = db.batch(note["batch"]) if note else None
-            it.update(name=note.get("source") or f.name, batch=note.get("batch"), length=note.get("length"),
+            it.update(name=note.get("source") or f.name, batch=note.get("batch"),
                       session=row.get("session") or (batch or {}).get("session") or session)
+            it.update({"why": note.get("error")} if kind == "broken" else {"length": note.get("length")})
         if row.get("asked_at"):
             it["asked"] = row["asked_at"]
         if row.get("error"):
@@ -121,6 +124,7 @@ def ask_back(item: str, to: str | None = None) -> dict:
     """A clip asked back (into `to`, else where it goes): the server's turn brings it in. A deleted clip goes into a
     session there is (NoSession: name one); one too short to keep makes its session when there is none."""
     it = find(item)
+    _readable(it)
     if to:
         _check(to)
     if it["kind"] == "deleted":                         # its session named on its row: a rename or merge before the turn moves it
@@ -134,6 +138,7 @@ def bring_back(item: str, to: str | None = None, log=print) -> dict:
     A failure is said on its row in the Bin's own words (the exception, with its detail, goes on to the log).
     {video, name, session, ...}"""
     it = find(item)
+    _readable(it)
     try:
         if to:
             _check(to)
@@ -141,6 +146,11 @@ def bring_back(item: str, to: str | None = None, log=print) -> dict:
     except Exception as e:
         sessions.store().bin_failed(it["path"], _said(e), asked=it.get("asked"))      # asked again meanwhile: that asking stands
         raise
+
+
+def _readable(it: dict) -> None:
+    if it["kind"] == "broken":
+        raise ValueError(f"{it['name']} cannot be read ({it.get('why') or 'ffprobe refused it'}): nothing to bring back")
 
 
 def _said(e: Exception) -> str:
@@ -250,7 +260,7 @@ def _short(it: dict, to: str | None, log) -> dict:
             undo.append(lambda: os.rename(orig, src))
             shutil.move(part, dst)
             undo.append(dst.unlink)
-            db.record_ingested(note["batch"], note["source"], session, dst.name, name, duration, res["codec"],
+            db.record_ingested(note["batch"], note["source"], session, dst.name, name, duration, res["codec"], repair=note.get("repair"),
                                cuts=res["kept"], timescale=k, original=str(orig.relative_to(DATA_DIR)),
                                original_until=(ingest.now() + timedelta(days=ingest.ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
         except BaseException:
@@ -294,6 +304,8 @@ def _preview_name(it: dict) -> str:
 
 def preview(it: dict) -> Path:
     """A file the browser plays: the clip when it is H.264 already, else an H.264 copy in the cache (made once)."""
+    if it["kind"] == "broken":
+        raise PreviewFailed(f"{it['name']} cannot be read: there is nothing to play")
     src = DATA_DIR / it["path"]
     try:
         if (video.probe(src) or {}).get("codec") == "h264":

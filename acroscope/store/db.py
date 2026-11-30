@@ -47,10 +47,11 @@ CREATE TABLE IF NOT EXISTS batches (
   retried TEXT);  -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
 -- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
 -- with the id it got and the session it is in (a move takes the row along), a log by its name in blackbox/, and a
--- clip too short to keep with no id (file ''), where it went in trash/ and its length
+-- clip too short to keep or one that cannot be read with no id (file ''), where it went in trash/, its length or what
+-- ffprobe said of it (`error`: set aside as unreadable), and how a clip whose recording never finished was rebuilt
 CREATE TABLE IF NOT EXISTS batch_clips (
   batch TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, source TEXT NOT NULL, file TEXT NOT NULL, session TEXT NOT NULL,
-  trash TEXT, length REAL,
+  trash TEXT, length REAL, error TEXT, repair TEXT,
   PRIMARY KEY (batch, source));
 CREATE TABLE IF NOT EXISTS tag_categories (name TEXT PRIMARY KEY, color TEXT NOT NULL, pos INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tags (
@@ -137,7 +138,7 @@ class Db:
             if col not in have:
                 self.c.execute(f"ALTER TABLE batches ADD COLUMN {col} TEXT")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batch_clips)")}
-        for col, decl in (("trash", "TEXT"), ("length", "REAL")):
+        for col, decl in (("trash", "TEXT"), ("length", "REAL"), ("error", "TEXT"), ("repair", "TEXT")):
             if col not in have:
                 self.c.execute(f"ALTER TABLE batch_clips ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(shares)")}
@@ -443,8 +444,9 @@ class Db:
         return out
 
     def short_note(self, path: str) -> dict | None:
-        """The batch's note of a clip too short to keep, by where it went in trash/: {batch, source, session, length}."""
-        r = self.c.execute("SELECT batch, source, session, length FROM batch_clips WHERE trash = ?", (path,)).fetchone()
+        """The batch's note of a clip it put in trash/ (too short to keep, or unreadable), by where it went:
+        {batch, source, session, length, error, repair}."""
+        r = self.c.execute("SELECT batch, source, session, length, error, repair FROM batch_clips WHERE trash = ?", (path,)).fetchone()
         return dict(r) if r else None
 
     def unbin_clip(self, path: str, session: str, name: str, original: str | None, original_until: str | None) -> dict:
@@ -595,15 +597,16 @@ class Db:
     def _records(self, batches: list[dict], only: str | None = None) -> list[dict]:
         """A batch's result as it stands now, from what its runs noted (every run's: a retry with nothing left
         to do does not hide what the run before it brought): its clips by their names where they are now (a move,
-        a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`) and the
-        ones too short to keep (`short`), both by the names they came in under; and the session most of its clips
+        a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`), the ones
+        too short to keep (`short`) or that could not be read (`broken`) and the ones rebuilt from a recording that
+        never finished (`repaired`), all by the names they came in under; and the session most of its clips
         are in now (the first clip's of a tie). With no clip left, the batch stays in its own session (a merge or a
         rename keeps it current) while a log of it is attached there, else it is where most of its logs are. A
         batch with no notes keeps the result its run wrote."""
         where, args = ("WHERE bc.batch = ?", (only,)) if only else ("", ())
         notes: dict[str, list] = {}
         for r in self.c.execute(
-                "SELECT bc.batch, bc.source, bc.file, bc.trash, v.session AS at, v.name FROM batch_clips bc "
+                "SELECT bc.batch, bc.source, bc.file, bc.trash, bc.error, bc.repair, v.session AS at, v.name FROM batch_clips bc "
                 f"LEFT JOIN videos v ON v.session = bc.session AND v.file = bc.file {where} ORDER BY v.name, bc.source", args):
             notes.setdefault(r["batch"], []).append(r)
         if not notes:
@@ -617,10 +620,12 @@ class Db:
             rows = notes.get(b["id"])
             if not rows:
                 continue
-            clips, logs, gone, short, at = [], [], [], [], []
+            clips, logs, gone, short, broken, repaired, at = [], [], [], [], [], [], []
             for r in rows:
+                if r["repair"]:
+                    repaired.append(r["source"])
                 if r["trash"]:
-                    short.append(r["source"])
+                    (broken if r["error"] else short).append(r["source"])
                 elif r["source"].lower().endswith(".bbl"):
                     if r["file"] in attached:
                         logs.append(r["file"])
@@ -632,7 +637,8 @@ class Db:
             for f in (b["result"] or {}).get("logs", []):     # a log its run attached before logs were noted
                 if f in attached and f not in logs:
                     logs.append(f)
-            b["result"] = {"clips": clips, "logs": logs, **({"gone": gone} if gone else {}), **({"short": short} if short else {})}
+            b["result"] = {"clips": clips, "logs": logs, **{k: v for k, v in (("gone", gone), ("short", short), ("broken", broken),
+                                                                              ("repaired", sorted(repaired))) if v}}
             if not at and not any(b["session"] in attached[f] for f in logs):
                 at = [s for f in logs for s in attached[f]]
             if at:
@@ -649,9 +655,10 @@ class Db:
     def batch_clips(self, batch: str) -> dict:
         return {r["source"]: r["file"] for r in self.c.execute("SELECT source, file FROM batch_clips WHERE batch = ?", (batch,))}
 
-    def add_batch_clip(self, batch: str, source: str, file: str, session: str, trash: str | None = None, length: float | None = None) -> None:
-        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session, trash, length) VALUES (?, ?, ?, ?, ?, ?)",
-                       (batch, source, file, session, trash, length))
+    def add_batch_clip(self, batch: str, source: str, file: str, session: str, trash: str | None = None, length: float | None = None,
+                       error: str | None = None, repair: str | None = None) -> None:
+        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session, trash, length, error, repair) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (batch, source, file, session, trash, length, error, repair))
 
     def run_batch(self, batch: str, started_at: str) -> None:
         """A run of the batch begins: the failure a run before it left is kept as the one this run answers."""
@@ -679,9 +686,10 @@ class Db:
         self.c.execute("UPDATE batches SET status = 'failed', error = ?, progress = NULL WHERE status = 'running'", (error,))
         return ids
 
-    def short_clips(self, batch: str) -> dict[str, float | None]:
-        """The batch's clips too short to keep: {source name: its length}."""
-        return {r["source"]: r["length"] for r in self.c.execute("SELECT source, length FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
+    def short_clips(self, batch: str) -> dict[str, dict]:
+        """The batch's clips it put in trash/ (too short to keep, or unreadable): {source name: {length, error, repair}}."""
+        return {r["source"]: {"length": r["length"], "error": r["error"], "repair": r["repair"]} for r in self.c.execute(
+            "SELECT source, length, error, repair FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
 
     def rehome_batches(self, session: str, into: str) -> None:
         """The batches filed under a session merged into another: theirs is the other now."""
@@ -700,7 +708,8 @@ class Db:
             self.c.execute("ROLLBACK")
             raise
 
-    def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, **fields) -> None:
+    def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
+                        **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
@@ -708,7 +717,7 @@ class Db:
         try:
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
-            self.add_batch_clip(batch, source, file, session)
+            self.add_batch_clip(batch, source, file, session, repair=repair)
             self.c.execute("COMMIT")
         except BaseException:
             self.c.execute("ROLLBACK")
