@@ -483,37 +483,33 @@ class Db:
         to do does not hide what the run before it brought): its clips by their names where they are now (a move,
         a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`) and the
         ones too short to keep (`short`), both by the names they came in under; and the session most of its clips
-        are in now (the first clip's of a tie), or with no clip left, its logs'. A batch with no notes keeps the
-        result its run wrote."""
+        are in now (the first clip's of a tie). With no clip left, the batch stays in its own session (a merge or a
+        rename keeps it current) while a log of it is attached there, else it is where most of its logs are. A
+        batch with no notes keeps the result its run wrote."""
         where, args = ("WHERE bc.batch = ?", (only,)) if only else ("", ())
         notes: dict[str, list] = {}
         for r in self.c.execute(
-                "SELECT bc.batch, bc.source, bc.file, bc.session AS noted, bc.trash, v.session AS at, v.name FROM batch_clips bc "
+                "SELECT bc.batch, bc.source, bc.file, bc.trash, v.session AS at, v.name FROM batch_clips bc "
                 f"LEFT JOIN videos v ON v.session = bc.session AND v.file = bc.file {where} ORDER BY v.name, bc.source", args):
             notes.setdefault(r["batch"], []).append(r)
         if not notes:
             return batches
         # a log is found by its file name, one file in blackbox/; it can be attached to several sessions (the scan
-        # gives a day's logs to a session of that day with none), so it counts for the batch's own when there
+        # gives a day's logs to a session of that day with none of its own)
         attached: dict[str, list[str]] = {}
         for r in self.c.execute("SELECT session, file FROM blackbox ORDER BY session"):
             attached.setdefault(r["file"], []).append(r["session"])
-
-        def log_in(f: str, *mine: str | None) -> str:
-            return next((s for s in mine if s in attached[f]), attached[f][0])
-
         for b in batches:
             rows = notes.get(b["id"])
             if not rows:
                 continue
-            clips, logs, gone, short, at, log_at = [], [], [], [], [], []
+            clips, logs, gone, short, at = [], [], [], [], []
             for r in rows:
                 if r["trash"]:
                     short.append(r["source"])
                 elif r["source"].lower().endswith(".bbl"):
                     if r["file"] in attached:
                         logs.append(r["file"])
-                        log_at.append(log_in(r["file"], b["session"], r["noted"]))
                 elif r["at"]:
                     clips.append(r["name"] or r["file"])
                     at.append(r["at"])
@@ -522,9 +518,9 @@ class Db:
             for f in (b["result"] or {}).get("logs", []):     # a log its run attached before logs were noted
                 if f in attached and f not in logs:
                     logs.append(f)
-                    log_at.append(log_in(f, b["session"]))
             b["result"] = {"clips": clips, "logs": logs, **({"gone": gone} if gone else {}), **({"short": short} if short else {})}
-            at = at or log_at
+            if not at and not any(b["session"] in attached[f] for f in logs):
+                at = [s for f in logs for s in attached[f]]
             if at:
                 b["session"] = max(dict.fromkeys(at), key=at.count)      # the most, the first of a tie
         return batches
@@ -555,11 +551,23 @@ class Db:
         return self.c.execute("UPDATE batches SET status = 'pending', retried = COALESCE(error, retried), error = NULL "
                               "WHERE id = ? AND status = 'failed'", (batch,)).rowcount == 1
 
-    def file_batch(self, batch: str, session: str, date: str) -> str:
+    def file_batch(self, batch: str, session: str) -> str:
         """The session a run files the batch under: the one it has from a run before (a merge or a rename since
-        took it along), else `session`, the one its sidecar names."""
-        self.c.execute("UPDATE batches SET session = COALESCE(session, ?), date = ? WHERE id = ?", (session, date, batch))
+        took it along), else `session`, the one its sidecar names. Its date is that session's."""
+        self.c.execute("UPDATE batches SET session = COALESCE(session, ?) WHERE id = ?", (session, batch))
+        self.c.execute("UPDATE batches SET date = substr(session, 1, 10) WHERE id = ?", (batch,))
         return self.c.execute("SELECT session FROM batches WHERE id = ?", (batch,)).fetchone()["session"]
+
+    def fail_interrupted(self, error: str) -> list[str]:
+        """The batches a run left running when the server stopped (a redeploy mid-ingest: the run was its child),
+        failed with `error`, so the player's retry and the device's take them again."""
+        ids = [r["id"] for r in self.c.execute("SELECT id FROM batches WHERE status = 'running' ORDER BY id")]
+        self.c.execute("UPDATE batches SET status = 'failed', error = ?, progress = NULL WHERE status = 'running'", (error,))
+        return ids
+
+    def short_clips(self, batch: str) -> dict[str, float | None]:
+        """The batch's clips too short to keep: {source name: its length}."""
+        return {r["source"]: r["length"] for r in self.c.execute("SELECT source, length FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
 
     def rehome_batches(self, session: str, into: str) -> None:
         """The batches filed under a session merged into another: theirs is the other now."""

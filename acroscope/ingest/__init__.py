@@ -151,12 +151,13 @@ def process_batch(batch: str, log=print) -> dict:
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
         intake.check_sizes(d, man, set(done_clips) | set(staged))
-        date, session = batch_date_session(d, sc)
-        session = db.file_batch(batch, session, date)
+        session = db.file_batch(batch, batch_date_session(d, sc)[1])
+        date = session[:10]                                              # a session's name begins with its date
 
         def into() -> None:
-            """The session and its folders come with the first clip kept (a log's note makes the session too): a
-            batch of short clips makes none, nor does a retry with nothing left."""
+            """The session and its folders come with the first clip kept, just before its files go into place (a
+            log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
+            retry with nothing left."""
             db.ensure_session(session)                                # dated by its name, as a log's note dates it
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
@@ -179,12 +180,13 @@ def process_batch(batch: str, log=print) -> dict:
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now
         recorded = {v["file"]: v for v in db.load(session)["videos"]}
+        short = db.short_clips(batch)
         for source, file in done_clips.items():
             if source in staged and file in recorded:
                 into()
                 _place(staged.pop(source), work / "out" / file, VIDEOS_DIR / session / file, DATA_DIR / recorded[file]["original"])
             elif source in staged and not file:                         # noted as too short, not in the trash yet
-                _short(batch, source, staged.pop(source), session, db, log)
+                _bin(batch, source, staged.pop(source), session, short[source], db, log)
         shutil.rmtree(work / "out", ignore_errors=True)                  # half an encode from a run that died
         (work / "out").mkdir(parents=True)
         todo = sorted((inbox | set(staged)) - set(done_clips))
@@ -197,7 +199,6 @@ def process_batch(batch: str, log=print) -> dict:
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
             if _short(batch, source, taken, session, db, log):
                 continue
-            into()
             cid, name = new_id(), names.pop(0)
             prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
             db.set_batch(batch, progress=prog)
@@ -236,6 +237,7 @@ def process_batch(batch: str, log=print) -> dict:
                 if not os.path.lexists(src):
                     os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
                 raise
+            into()
             _place(taken, part, dst, orig)
             if not k:
                 osd.carry_reading(part, dst)        # the reading was taken on the encode: automatch reuses it there
@@ -290,12 +292,17 @@ def _short(batch: str, source: str, taken: Path, session: str, db, log) -> bool:
         return False
     if length >= SHORT_CLIP:
         return False
+    _bin(batch, source, taken, session, length, db, log)
+    return True
+
+
+def _bin(batch: str, source: str, taken: Path, session: str, length: float | None, db, log) -> None:
+    """A short clip noted as the batch's, then moved into the trash (a retry moves one noted and still staged)."""
     dst = _unique(DATA_DIR / "trash" / now().date().isoformat() / session / "short" / source)
     db.add_batch_clip(batch, source, "", session, trash=str(dst.relative_to(DATA_DIR)), length=length)
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(taken, dst)
-    log(f"{batch}: {source}: {length:.1f} s, under {SHORT_CLIP} s: into {dst.relative_to(DATA_DIR)}")
-    return True
+    log(f"{batch}: {source}: {'?' if length is None else f'{length:.1f}'} s, under {SHORT_CLIP} s: into {dst.relative_to(DATA_DIR)}")
 
 
 def pending() -> list[str]:

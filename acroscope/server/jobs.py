@@ -177,9 +177,17 @@ def scan_all(decode: bool = True) -> None:
                     _cli("arms", b)
 
 
+INTERRUPTED = "Interrupted: the server stopped during the run"
+
+
 def first_start() -> None:
-    """An empty database next to a data dir with the old session.json files: import them once."""
-    if not sessions.remote() and not sessions.store().sessions():
+    """A batch a run left running when the server stopped (its child, gone with it) is failed, so it can be tried
+    again. An empty database next to a data dir with the old session.json files: import them once."""
+    if sessions.remote():
+        return
+    for b in sessions.store().fail_interrupted(INTERRUPTED):
+        print(f"ingest {b}: {INTERRUPTED}", flush=True)
+    if not sessions.store().sessions():
         done = sessions.import_json()
         if done:
             print(f"imported {len(done)} session file(s) into {sessions.store()}", flush=True)
