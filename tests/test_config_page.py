@@ -4,6 +4,7 @@ desktop size and at Rudi's phone's. Each knob is checked against what the server
 alone. Skipped without the browser (scripts/browser-setup.sh), like the player's tests."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -84,8 +85,8 @@ class ConfigPageTest(unittest.TestCase):
         (root / "synth.mcm").write_text(osyn.mcm_text(osyn.font_chars()))
         cls.port = free_port()
         (root / "fonts").mkdir()                    # no Configurator font: the shipped profiles stay out of the OSD tab's clip
-        env = dict(os.environ, ACROSCOPE_DB=str(root / "t.db"), ACROSCOPE_DATA=str(root / "data"), ACROSCOPE_CACHE=str(root / "cache"), ACROSCOPE_URL="",
-                   ACROSCOPE_FONTS=str(root / "fonts"))
+        cls.env = env = dict(os.environ, ACROSCOPE_DB=str(root / "t.db"), ACROSCOPE_DATA=str(root / "data"), ACROSCOPE_CACHE=str(root / "cache"),
+                             ACROSCOPE_URL="", ACROSCOPE_FONTS=str(root / "fonts"))
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],
                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.url = f"http://127.0.0.1:{cls.port}"
@@ -160,10 +161,10 @@ class ConfigPageTest(unittest.TestCase):
 
     def test_tabs_and_the_way_in(self):
         page = self.open()
-        self.assertEqual(page.eval_on_selector_all("#tabs span", "els => els.map(e => e.dataset.tab)"), ["tags", "shares", "detection", "osd", "devices"])
+        self.assertEqual(page.eval_on_selector_all("#tabs span", "els => els.map(e => e.dataset.tab)"), ["tags", "shares", "detection", "osd", "devices", "bin"])
         self.assertEqual(page.get_attribute("section.on", "data-panel"), "tags")
         self.assertIn("15/15 tricks on", page.text_content("#status"))
-        for t in ("shares", "detection", "osd", "devices", "tags"):
+        for t in ("shares", "detection", "osd", "devices", "bin", "tags"):
             page.click(f"#tabs [data-tab={t}]")
             self.assertEqual(page.get_attribute("section.on", "data-panel"), t)
             if t == "osd":
@@ -180,13 +181,14 @@ class ConfigPageTest(unittest.TestCase):
         self.assertEqual(p.get_attribute("section.on", "data-panel"), "detection")
         tags = self.open("/config#tags")
         self.assertEqual(tags.get_attribute("section.on", "data-panel"), "tags")
-        # from the player: the header's gear, and the tag bar's button, both to this page
+        # from the player: the header's gear (the tag bar has no button of its own: a new tag is typed into a moment's
+        # +tag box, and its category and colour are given here)
         player = self.browser.new_context(**DESKTOP).new_page()
         self.addCleanup(player.context.close)
         player.goto(f"{self.url}/?session={S}")
         player.wait_for_function("() => typeof S !== 'undefined' && S && S.session === " + repr(S))
         self.assertEqual(player.get_attribute("#toConfig", "href"), "/config")
-        self.assertEqual(player.get_attribute("#tagbar a.mgr", "href"), "/config#tags")
+        self.assertIsNone(player.query_selector("#tagbar a"))
         self.assertIsNone(player.query_selector("#tagmgr"))                 # the manager left the player
 
     def test_phone_layout(self):
@@ -205,11 +207,11 @@ class ConfigPageTest(unittest.TestCase):
         # the three skill choices of a quad on one line
         tops = page.eval_on_selector_all("#skill label.seg", "els => els.map(e => Math.round(e.getBoundingClientRect().top))")
         self.assertEqual((len(tops), len(set(tops))), (3, 1), tops)
-        # five tabs side by side on the phone: none wraps or spills
+        # six tabs side by side on the phone: none wraps or spills
         boxes = page.eval_on_selector_all("#tabs span", "els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.height, e.scrollWidth <= e.clientWidth + 1]; })")
         self.assertTrue(all(b[3] for b in boxes), boxes)
         self.assertTrue(all(a[1] <= b[0] + 0.5 for a, b in zip(boxes, boxes[1:])), boxes)
-        self.assertEqual(len(boxes), 5)
+        self.assertEqual(len(boxes), 6)
         page.click("#tabs [data-tab=osd]")
         page.wait_for_selector("#oDump")
         self.assertFalse(page.evaluate("() => document.documentElement.scrollWidth > innerWidth"))
@@ -880,6 +882,94 @@ class ConfigPageTest(unittest.TestCase):
         self.assertEqual(page.get_attribute("#dvName", "maxlength"), "60")
         for d in json.loads(urllib.request.urlopen(self.url + "/api/devices").read())["devices"]:
             urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/devices/{d['id']}", method="DELETE"))
+
+    # ---- the bin -------------------------------------------------------------------------------------------------
+
+    def test_bin_tab(self):
+        """A deleted clip and one too short to keep, each with why it is there, where it goes back and the days it has
+        left; ▶ plays one under its row; "bring back" asks it back, the row says it is coming until the server's turn
+        has it, then the page says where it went. A deleted clip whose session is gone asks for one; a clip that
+        fails to come back says why and can be asked again."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        root, today = Path(self.tmp.name), datetime.now(timezone.utc).date().isoformat()
+        B, GONE, OTHER = "2026-10-17-bin", "2026-10-17-gone", "2026-10-17-other"
+        for sess, clips in ((B, ["2026-10-17_001.mp4", "2026-10-17_002.mp4"]), (GONE, ["2026-10-17_003.mp4"]), (OTHER, [])):
+            (root / "data" / "videos" / sess).mkdir(parents=True)
+            for c in clips:
+                (root / "data" / "videos" / sess / c).write_bytes(b"x")
+            self.api.refresh(sess, probe_videos=False)
+        self.api.tag(B, "2026-10-17_002.mp4", 1, 2, "a roll", ["roll"])
+        self.api.delete_clip(B, "002")
+        self.api.delete_clip(GONE, "003")
+        db = Db(root / "t.db")
+        db.delete_session(GONE)                                             # gone the way no rename or merge follows
+        shutil.rmtree(root / "data" / "videos" / GONE)
+        short = root / "data" / "trash" / today / B / "short" / "VID0003.mov"
+        short.parent.mkdir(parents=True)
+        short.write_bytes(b"not a clip")
+        db.set_batch("20261017-120000-bin", status="done", session=B)
+        db.add_batch_clip("20261017-120000-bin", "VID0003.mov", "", B, trash=str(short.relative_to(root / "data")), length=3.04)
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"], env=self.env,
+                                      capture_output=True, text=True, check=True)
+        page = self.open("/config#bin")
+        page.wait_for_function("() => document.querySelectorAll('#binList [data-bin]').length === 3")
+        rows = lambda: page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#binList [data-bin]')].map(e => [e.querySelector('b').textContent, e.innerText]))")
+        r = rows()
+        self.assertIn(f"deleted {today}, with 1 moment", r["2026-10-17_002"])
+        self.assertIn(f"→ {B} · 7 days left", r["2026-10-17_002"])
+        self.assertIn("too short to keep (3.0 s), from batch 20261017-120000-bin", r["VID0003.mov"])
+        row = lambda name: f"#binList [data-bin]:has(b:text-is('{name}'))"
+        page.click(f"{row('2026-10-17_002')} [data-play]")
+        self.assertRegex(page.get_attribute(f"{row('2026-10-17_002')} video", "src"), r"^/api/bin/[0-9a-f]{10}/play$")
+        page.click(f"{row('2026-10-17_002')} [data-play]")                 # again: closed
+        self.assertEqual(page.locator("#binList video").count(), 0)
+        page.click(f"{row('2026-10-17_002')} [data-back]")
+        page.wait_for_selector(f"{row('2026-10-17_002')} .st.coming")
+        self.assertEqual(page.text_content("#status"), "2026-10-17_002 comes back on the server's next turn")
+        self.assertIn("COMING BACK", page.inner_text(row("2026-10-17_002")).upper())
+        self.assertEqual(page.locator(f"{row('2026-10-17_002')} [data-back]").count(), 0)
+        self.assertFalse((root / "data" / "videos" / B / "2026-10-17_002.mp4").exists())   # asked: nothing moves until the turn
+        page.evaluate("""() => { window._fetch = window.fetch; window.fetch = (u, o) => String(u).endsWith('/api/bin')
+          ? Promise.resolve(new Response(JSON.stringify({error: 'the bin could not be read'}), {status: 500})) : window._fetch(u, o); }""")
+        page.evaluate("loadBin()")                                         # a look that fails: nothing in it is taken for back
+        self.assertEqual(page.text_content("#err.on"), "the bin could not be read")
+        self.assertIn("COMING BACK", page.inner_text(row("2026-10-17_002")).upper())
+        self.assertNotIn("is back", page.text_content("#status"))
+        page.evaluate("() => { window.fetch = window._fetch; }")
+        turn()
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => document.getElementById('status').textContent === '2026-10-17_002 is back in {B}'")
+        self.assertFalse(page.is_visible("#err"))                          # the next look that works takes the banner down
+        self.assertEqual(page.locator("#binList [data-bin]").count(), 2)
+        self.assertEqual([m["title"] for m in self.api.load(B)["moments"]], ["a roll"])
+        page.once("dialog", lambda d: d.accept(OTHER))                     # its session is gone: the page asks where it goes
+        page.click(f"{row('2026-10-17_003')} [data-back]")
+        page.wait_for_function(f"() => [...document.querySelectorAll('#binList [data-bin]')].some(e => e.innerText.includes('2026-10-17_003') && e.innerText.includes('→ {OTHER}'))")
+        page.click(f"{row('VID0003.mov')} [data-back]")
+        page.wait_for_function("() => document.querySelectorAll('#binList [data-back]').length === 0")
+        turn()
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => document.getElementById('status').textContent === '2026-10-17_003 is back in {OTHER}'")
+        self.assertEqual([v["file"] for v in self.api.load(OTHER)["videos"]], ["2026-10-17_003.mp4"])
+        self.assertIn("NOT BACK", page.inner_text(row("VID0003.mov")).upper())     # not a clip: it says why, and waits
+        self.assertIn("failed on it", page.inner_text(row("VID0003.mov")))
+        self.assertNotIn(str(root), page.inner_text("#binList"))
+        self.assertEqual(page.locator(f"{row('VID0003.mov')} [data-back]").count(), 1)
+
+    def test_the_six_tabs_on_the_phone(self):
+        """Each label inside its tab, none off the screen, and a gap to the next; the bin's rows stay on the screen."""
+        page = self.open("/config#bin", size=PHONE)
+        r = page.evaluate("""() => [...document.querySelectorAll('#tabs span')].map(e => {
+          const b = e.getBoundingClientRect(), rg = document.createRange(); rg.selectNodeContents(e); const t = rg.getBoundingClientRect();
+          return {t: e.textContent, fits: e.scrollWidth <= e.clientWidth, right: b.right, inner: innerWidth, l: t.left, r: t.right}; })""")
+        self.assertEqual([x["t"] for x in r], ["tags", "shares", "detection", "osd", "devices", "bin"])
+        for x in r:
+            self.assertTrue(x["fits"] and x["right"] <= x["inner"] + 0.5, x)
+        for a, b in zip(r, r[1:]):
+            self.assertGreaterEqual(b["l"] - a["r"], 8, (a["t"], b["t"]))
+        page.wait_for_function("() => document.querySelector('#binList')")
+        self.assertFalse(page.evaluate("() => document.documentElement.scrollWidth > innerWidth"))
 
     # ---- osd -----------------------------------------------------------------------------------------------------
 

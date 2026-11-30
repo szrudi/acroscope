@@ -13,6 +13,7 @@ import time
 import uuid
 
 from .. import ingest
+from ..ingest import trash
 from ..sources import blackbox
 from ..store import sessions
 
@@ -23,7 +24,7 @@ SCAN_EVERY = 300                 # seconds between background walks of the data 
 # CLI commands a client may run here (they need the clips, the logs or the cache, which only the server has);
 # each runs in a child process, so the reader's pure-Python work never holds this process's GIL
 PROXIED = {"arms", "decode", "metrics", "events", "tricks", "frame", "sheet", "osd", "automatch", "tags", "sessions", "moments", "inbox", "match", "attach", "detach", "tag", "recut",
-           "share", "unshare", "shares", "osd-profile"}        # osd-profile: `read` only (_check_proxied)
+           "share", "unshare", "shares", "osd-profile", "bin"}        # osd-profile: `read` only (_check_proxied)
 INBOX_EVERY = 20                 # seconds between looks at inbox/ for a complete batch
 
 
@@ -45,13 +46,13 @@ def _background(key: str, fn):
     threading.Thread(target=run, name=key, daemon=True).start()
 
 
-def _cli(*args: str, said: bool = False):
+def _cli(*args: str, said: bool = False) -> int:
     """Run an acroscope CLI command in a child process. Decoding is pure Python and would hold the GIL for
     30 s per file inside this server; a child process keeps requests responsive and uses another core. With
-    `said`, what the child says on stderr goes into the server's log."""
+    `said`, what the child says on stderr goes into the server's log. Its exit code."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
-    subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
-                   stderr=None if said else subprocess.DEVNULL, env=env)
+    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
+                          stderr=None if said else subprocess.DEVNULL, env=env).returncode
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -78,6 +79,8 @@ def _check_proxied(args: list[str]) -> None:
         raise ValueError("tricks export/import read and write a file on the client: not through the server")
     if args[0] == "osd-profile" and getattr(ns, "what", None) != "read":
         raise ValueError("osd-profile: only `read` runs here (a profile is made from a dump and a font on the client)")
+    if args[0] == "bin" and getattr(ns, "now", False):
+        raise ValueError("bin restore --now runs in the server's own turn, not for a client: without --now it asks the clip back")
 
 
 def run_cli(args: list[str], timeout: float = 1800) -> dict:
@@ -193,8 +196,26 @@ def first_start() -> None:
             print(f"imported {len(done)} session file(s) into {sessions.store()}", flush=True)
 
 
+BIN_STOPPED = "the run stopped before it was done"
+
+
+def bring_back_asked() -> None:
+    """The clips asked back out of the Bin, one at a time in a child, in ingest's turn: one may take the next number
+    of its day, so none runs beside a batch. A child that ends without saying why (killed) leaves that said, and the
+    clip waits to be asked again rather than being tried over and over; one asked again while it ran is tried again."""
+    for it in trash.asked():
+        print(f"bin: bringing back {it['name']}", flush=True)
+        if _cli("bin", "restore", it["id"], "--now", said=True):
+            sessions.store().bin_failed(it["path"], BIN_STOPPED, first=True, asked=it["asked"])
+
+
 def ingest_pending() -> None:
-    """One batch at a time, in a child process (ffmpeg, the decoder and the OSD reader live there)."""
+    """One batch at a time, in a child process (ffmpeg, the decoder and the OSD reader live there); the clips asked
+    back out of the Bin first (a Bin that cannot be read holds no batch back)."""
+    try:
+        bring_back_asked()
+    except Exception as e:  # noqa: BLE001
+        print(f"bin: {type(e).__name__}: {e}", flush=True)
     for b in ingest.pending():
         print(f"ingest {b}", flush=True)
         _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last

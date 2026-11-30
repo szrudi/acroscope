@@ -44,9 +44,11 @@ drop/<device>/<batch>/                       what a paired device has sent of a 
 originals/<session>/<id>.mov                 the originals, kept 90 days after the compressed clip verified
 originals/.ingest/<batch>/                   a batch's clips taken out of the inbox and their encodes, until each is in place
                                              (what a crashed ingest left there, the retry finishes)
+originals/.bin/<run>/                        the encode of a clip being brought back out of the bin, until it is in place
+                                             (one a run that died left, housekeeping clears after a day)
 trash/<date>/<session>/                      deleted clips (the clip and its original) and, under short/, the clips ingest
                                              found too short to keep, by the names they came in under; a day's folder
-                                             goes after 7 days
+                                             goes after 7 days, and until then the bin brings a clip back (see *The Bin*)
 state/acroscope-<date>.db                    nightly copies of the database (seven kept)
 shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
                                              server serves this folder on a domain of its own, never acroscope itself
@@ -56,7 +58,7 @@ shares/<token>/index.html, clip.mp4          a moment published on a secret link
 the sidecar (else the import time; `<date>-unsorted` when unnamed); the logs first, moved to `blackbox/`, attached to
 the session and decoded beside the encodes (a clip that fails no longer keeps its log out); a clip shorter than 8.5 s
 (the DVR started and stopped on the ground) neither compressed nor numbered but put into `trash/<today>/<session>/short/`
-as it came; the other clips numbered `<date>_NNN` continuing the
+as it came (the bin brings one back); the other clips numbered `<date>_NNN` continuing the
 day's sequence over all its sessions in card order, each compressed (no-signal runs of 5 s or more cut with 1 s of
 padding: static is a flat frame that changes like noise, while a flat still picture such as dusk or a grey sky is
 kept; libx264 crf 23, keyframe every 0.5 s) and verified against the kept stretches, re-timed when the OSD's arm
@@ -76,6 +78,25 @@ brought over all its runs, as it stands now: its clips by their names in the ses
 or a rename takes them along, and the batch's session is where most of them are; with no clip left, its own while
 a log of it is attached there, else where most of its logs are), its logs still attached, and by the
 names they came in under, the clips deleted since (`gone`) and the ones too short to keep (`short`).
+
+**The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
+`trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with
+its length and its batch), the session it comes back to and the days it has left. A clip is named by an id made from
+its place in `trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the page gets
+an H.264 copy, made once in the cache for the file at that place). **Bring back** asks a clip back, and the server
+brings it in on its own turn, the one that runs the batches (`acroscope bin restore --now` in a child, before the
+batches): a batch picks its numbers when it starts and records them as it goes, so a clip numbered beside it could
+take one of them. Until then the bin says "coming back"; a failure is said on it in the bin's own words (the server's
+log has the detail), and it waits to be asked again. A deleted clip comes back as it went: its file and original back
+in place, its name, fields, matches, moments and their shares as they were (the database keeps them while the clip is
+in the bin; a moment id the session gave away meanwhile gets the next free one, and a match on a log the session no
+longer has stays out); a rename or a merge since takes its way back along, and a session gone otherwise is named when
+it is asked back. A clip deleted before the bin kept its rows comes back bare, numbered next in its day (its original
+kept with no end date: how long it was to stay is not known), as does a kept one whose number the day gave away. A
+clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its day (not
+between the clips flown around it), its original kept, its batch's clip from then on, into the session its batch is
+in (made if the batch made none). Either way it is all or nothing: a failure on the way puts back what moved and
+leaves the clip in the bin as it was. Housekeeping forgets the rows and the copies of what the trash let go.
 
 **The drop** (`acroscope/ingest/drop.py`, its routes in `acroscope/server/drop.py`): the inbox's second door, for a
 device that has no rsync, such as a phone with the companion app (#75). The device is paired once (`acroscope devices
@@ -140,7 +161,7 @@ listed, or lists no clip at all, marks nothing, so an unmounted or half-synced D
 A CLI on another machine does not open the database: set `ACROSCOPE_URL=http://<server>:8070` (or put it in
 `~/.config/acroscope/url`) and it uses the server's API for everything in the database, and the commands that need
 the clips, the logs or the cache (`arms`, `decode`, `metrics`, `events`, `frame`, `sheet`, `osd`, `automatch`,
-`match`, `attach`, `detach`, `tag`, `sessions`, `inbox`) run on the server; frames and sheets come back as files
+`match`, `attach`, `detach`, `tag`, `sessions`, `inbox`, `bin`) run on the server; frames and sheets come back as files
 into the local cache; such a command runs as a job on the server that the client polls (`POST /api/cli` with
 `async`, `GET /api/cli/<job>`), so a long one (automatch over a whole session) hits no read timeout. Nothing on that machine needs the data dir. The pre-database `videos/<session>/session.json` files are imported once by
 `acroscope import-json` (a server with an empty database does it at start) and not read afterwards.
@@ -164,7 +185,8 @@ acroscope/
   store/     the data layer: db (the SQLite database), remote (the same methods over the API), sessions (store(), the
              resolvers, the folder scan), edits (rename, re-date, move, merge, delete), upkeep (trash, backups)
   ingest/    1. a batch from inbox/ to numbered clips and attached logs: intake (the inbox's rules), encode (the
-             static cut), clock (re-timing), recut; drop (a device's batch staged and handed to the inbox)
+             static cut), clock (re-timing), recut; drop (a device's batch staged and handed to the inbox); trash
+             (the Bin: what is in trash/, and bringing a clip back)
   match/     2. which arm is in which clip: pairing, planner (the session in one alignment), automatch, manual
   analyse/   3. what happened in an arm: metrics, lanes (the player's strip and sticks), events; tricks/ beside it is
              the trick engine
@@ -218,8 +240,11 @@ acroscope attach|detach <session> <bbl>          a blackbox file dated another d
 acroscope import-json [session]                  one-off: the pre-database session.json files
 acroscope session rename|date|move|merge|delete  rename a session (the date is its first ten characters), change its date,
                                                  move a clip to another session, merge one session into another, delete
-                                                 a clip (the file into trash/<date>/ for 7 days, its rows gone)
+                                                 a clip (the file into trash/<date>/ for 7 days, its rows kept by the bin)
 acroscope inbox                                  the batches in inbox/ and their status, what became of them since
+acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, or too short to keep), why, where they go
+                                                 back and the days left; `restore` asks one back, and the server brings
+                                                 it in on its next turn (`--now`: here and now, what that turn runs)
 acroscope ingest [batch...]                      consume batches now (the server does it on its own)
 acroscope recut <session> <clip>                 compress a clip again from its kept original (a cut that took real
                                                  footage, or a mis-stamped frame rate); moments and matches move with
@@ -227,8 +252,9 @@ acroscope recut <session> <clip>                 compress a clip again from its 
                                                  `check`
 acroscope devices [add <name> | revoke <id>]     the devices that may upload through the drop; `add` prints the new
                                                  device's token, once
-acroscope housekeeping                           originals past retention go, trash/ days older than 7 go, a batch a
-                                                 device staged and left for 7 days goes; the database is backed up
+acroscope housekeeping                           originals past retention go, trash/ days older than 7 go (and the bin
+                                                 forgets them), a batch a device staged and left for 7 days goes; the
+                                                 database is backed up
                                                  into state/
 acroscope arms <bbl>                             list the arms (decodes the whole file into the cache once, ~30 s)
 acroscope fetch-log <bbl> [--to DIR]             the .bbl as it is, onto this machine (the player's ⤓; for blackbox_decode or
@@ -288,8 +314,12 @@ POST /api/session/<s>/refresh           {probe?}      walks the folder, returns 
 POST /api/session/<s>/purge             {video?, days?}
 POST /api/session/<s>/rename            {name}        POST /api/session/<s>/date   {date}
 POST /api/session/<s>/move              {video, to}   POST /api/session/<s>/merge  {into}
-DELETE /api/session/<s>/clip?video=     the clip into trash/<date>/<s>/, its matches and moments gone
+DELETE /api/session/<s>/clip?video=     the clip into trash/<date>/<s>/, its matches and moments kept by the bin
 GET  /api/inbox                         batches and their status    POST /api/inbox/<batch>/retry
+GET  /api/bin                           the clips in trash/ by id: kind, why, session, days left, asked/error
+GET  /api/bin/<id>/play                 the clip as the browser plays it (an H.264 copy of one that is not)
+POST /api/bin/<id>/restore              {to?}: a clip asked back for the server's turn ({asked: true, ...}); a deleted
+                                        one whose session is gone, with no `to`: 409 with `session: true`
 GET  /api/devices                       the devices paired for the drop (never a token), and the drop's own address
                                         when it has one                                       DELETE /api/devices/<id>   revoke one
 POST /api/devices                       {name}: a new device with its token, in this answer only
@@ -509,10 +539,11 @@ checklist.
 ## Configuration page
 
 `/config` (the ⚙ in the player's header) is where the pilot sets what the log cannot say, over the shipped tricks,
-in five tabs: **tags** (the tag manager, moved here from the player), **shares** (what is published on a secret link,
+in six tabs: **tags** (the tag manager, moved here from the player), **shares** (what is published on a secret link,
 see *Sharing a trick*), **detection** (the tricks and the parameters that judge them, below), **osd** (the OSD profiles,
-checked on a frame of a clip, see *OSD profiles*) and **devices** (what may upload through the drop: pair one and read
-its code, once; revoke one; see *The drop*).
+checked on a frame of a clip, see *OSD profiles*), **devices** (what may upload through the drop: pair one and read
+its code, once; revoke one; see *The drop*) and **bin** (the clips in the server's trash: ▶ plays one, **bring back**
+asks it back; see *The Bin*).
 
 Detection reads summary first, for all quads or for one: the quads seen in the logs by their header name are chips at
 the top, each with the count of its overrides. With *all quads* chosen a change applies to every quad; with a quad
@@ -539,6 +570,9 @@ play. Keys: space, arrows (2 s, shift 10 s), `,` `.` (frame), `i` `o` (in/out), 
 the moments, the suggested untagged events (hollow), the arm coverage and the throttle. The readout shows arm time,
 throttle, tilt and vbat at the playhead. Over the picture, where a log covers it, the virtual sticks show the log's
 sticks (Mode 2: throttle and yaw left, pitch and roll right), each dragging its last 0.8 s behind it.
+
+Beside the clips and the logs, the **inbox** tab shows the batches and what became of them. A clip deleted with 🗑
+waits in the configuration page's **bin** for 7 days (see *The Bin*).
 
 Chrome on Linux has no HEVC decoder: clips before the H.264 switch need `acroscope transcode <session>` (proxies in
 the cache; `--replace` rewrites the files in the data dir).

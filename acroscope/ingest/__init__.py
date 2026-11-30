@@ -300,6 +300,7 @@ def _bin(batch: str, source: str, taken: Path, session: str, length: float | Non
     """A short clip noted as the batch's, then moved into the trash (a retry moves one noted and still staged)."""
     dst = _unique(DATA_DIR / "trash" / now().date().isoformat() / session / "short" / source)
     db.add_batch_clip(batch, source, "", session, trash=str(dst.relative_to(DATA_DIR)), length=length)
+    db.forget_bin([str(dst.relative_to(DATA_DIR))])     # a clip brought back from this place before: its asking is not this one's
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(taken, dst)
     log(f"{batch}: {source}: {'?' if length is None else f'{length:.1f}'} s, under {SHORT_CLIP} s: into {dst.relative_to(DATA_DIR)}")

@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 from . import drop, jobs
 from .. import ingest, share, tricks
 from ..analyse import events, lanes, metrics
+from ..ingest import trash
 from ..match import manual
 from ..review import moments
 from ..sources import blackbox, osdprofile, video
@@ -333,6 +334,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sessions.all_sessions())             # the database: never the Drive mount
             if parts == ["api", "inbox"]:
                 return self._json(ingest.list_inbox())
+            if parts == ["api", "bin"]:                                 # the clips in trash/: why, for how long
+                return self._json(trash.items())
+            if parts[:2] == ["api", "bin"] and len(parts) == 4 and parts[3] == "play":   # by id, never a path
+                try:
+                    return self._file(trash.preview(trash.find(parts[2])), "video/mp4")
+                except trash.PreviewFailed as e:
+                    return self._json({"error": str(e)}, 500)
             if parts == ["api", "devices"]:                             # what may upload through the drop; never a token
                 return self._json({"devices": sessions.store().devices(), "url": DROP_URL or None})
             if parts[:2] == ["api", "cli"] and len(parts) == 3:
@@ -450,6 +458,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(jobs.run_cli(args))
             if parts == ["api", "import"]:
                 return self._json(sessions.import_json(self._body().get("session")))
+            if parts[:2] == ["api", "bin"] and len(parts) == 4 and parts[3] == "restore":   # asked: the server's turn brings it in
+                b = self._body()
+                if not isinstance(b, dict) or not isinstance(b.get("to"), (str, type(None))):
+                    return self._json({"error": "a clip is asked back with {to}: the session it comes back into, by name, or none"}, 400)
+                try:
+                    return self._json(trash.ask_back(parts[2], b.get("to") or None))
+                except trash.NoSession as e:                           # the page asks where it goes, and sends that
+                    return self._json({"error": str(e), "session": True}, 409)
             if parts[:2] == ["api", "inbox"] and len(parts) == 4 and parts[3] == "retry":
                 if not sessions.store().retry_batch(parts[2]):          # a stale page's button: done meanwhile, or tried already
                     return self._json({"error": "only a failed batch is tried again"}, 409)

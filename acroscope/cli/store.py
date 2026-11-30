@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .. import ingest, share
+from ..ingest import trash
 from ..sources import blackbox, video
 from ..store import edits, sessions, upkeep
 from ..config import DATA_DIR
@@ -114,6 +115,7 @@ def cmd_housekeeping(a):
         sys.exit("housekeeping runs on the server")
     out({"originals_removed": ingest.cleanup_originals(log=lambda m: print(m, file=sys.stderr)),
          "trash_emptied": upkeep.cleanup_trash(log=lambda m: print(m, file=sys.stderr)),
+         "bin_forgotten": trash.tidy(log=lambda m: print(m, file=sys.stderr)),     # the rows of what the trash let go
          "shares_taken_down": share.cleanup_expired(log=lambda m: print(m, file=sys.stderr)),
          "shares_refreshed": share.refresh_pages(log=lambda m: print(m, file=sys.stderr)),
          "backup": str(upkeep.backup_db() or ""),

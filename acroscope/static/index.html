@@ -90,7 +90,7 @@
   .tagbar { display:flex; flex-wrap:wrap; gap:4px 6px; align-items:center; min-height:22px }
   .cat { color:var(--dim); text-transform:uppercase; letter-spacing:.5px; font-size:11px; margin-left:10px; cursor:pointer; user-select:none }
   .cat:first-child { margin-left:0 } .cat.on { color:var(--fg) }
-  .tagbar .mgr { margin-left:auto }
+  .tagbar:empty { display:none }   /* a session with no tagged moment: no blank band under the strip */
   .right h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0; padding:10px 12px 6px; display:flex; align-items:center; gap:8px }
   .right h2 label { font-weight:400; text-transform:none; letter-spacing:0; margin-left:auto; cursor:pointer }
   /* each pane takes its content height, shrinks (and scrolls) when the two together overflow, never grows into a gap */
@@ -155,7 +155,7 @@
   body.phone .pane .list { display:block }
   body.phone { grid-template-rows:auto 1fr }   /* the header may wrap; the viewport unit above keeps the tab bar on screen under the browser's bar */
   body.phone header { height:auto; min-height:44px; flex-wrap:wrap; padding:6px 10px; gap:8px } body.phone header select { flex:1; min-width:0; font-size:16px }
-  body.phone .tagbar .mgr { margin-left:0 } body.phone .tagbar .cat { margin-left:4px }   /* no push to the right edge: in a wrapping row that is a row of its own */
+  body.phone .tagbar .cat { margin-left:4px }
   body.phone video { max-height:34vh }
   body.phone header #status { width:100%; font-size:12px } body.phone .readout { font-size:11.5px; gap:6px; flex-wrap:nowrap; white-space:nowrap; overflow:hidden; min-width:0 }   /* one line whatever the values: a wrap came and went with them */
   body.phone .readout:has(.msg) { display:block; white-space:normal }   /* a message (cannot play, file missing) still wraps: it is read, not glanced at */
@@ -175,7 +175,7 @@
   <h1><img src="/static/brand/icon.svg" alt="" style="height:22px;vertical-align:-5px;margin-right:6px" onerror="this.remove()">acroscope</h1>
   <select id="session"></select>
   <span class="hbtns"><button class="small" id="renameSession" title="rename this session (YYYY-MM-DD-name; the date is the first ten characters), or merge it into another by giving that one's name">✎</button>
-  <a class="btn" id="toConfig" href="/config" title="configuration: tags, shares, detection, OSD, devices">⚙</a></span>
+  <a class="btn" id="toConfig" href="/config" title="configuration: tags, shares, detection, OSD, devices, the bin">⚙</a></span>
   <span id="status" style="color:var(--dim)"></span>
   <span class="keys"><kbd>space</kbd> play <kbd>←</kbd><kbd>→</kbd> 2 s <kbd>,</kbd><kbd>.</kbd> frame <kbd>i</kbd><kbd>o</kbd> in/out <kbd>t</kbd> tag <kbd>n</kbd><kbd>p</kbd> next/prev <kbd>l</kbd> loop</span>
 </header>
@@ -338,7 +338,7 @@ function renderClips() {
     const n = S.moments.filter(m => m.video === x.file).length;
     const arms = ms.length ? ms.map(m => `<b>arm ${m.arm}</b> +${m.offset}s`).join(', ') : 'no log';
     const warn = x.missing_since ? ` <span class="warn">file missing since ${x.missing_since.slice(0, 10)}</span>` : (x.codec === 'hevc' && !canHevc) ? ' <span class="warn">H.265: this browser may not play it</span>' : '';
-    return `<div class="clip ${clip === x.file ? 'on' : ''} ${x.missing_since ? 'gone' : ''}" data-f="${esc(x.file)}" title="${esc(x.name || x.file)}"><span class="n">${esc(clipNum(x.file))}<button class="small mv" data-mv="${esc(x.file)}" title="move this clip to another session">⇄</button><button class="small mv" data-rm="${esc(x.file)}" title="delete this clip (into trash/ on the server for 7 days)">🗑</button></span><span class="d">${x.duration ? fmt(x.duration) : '?'}${n ? ` <span class="cnt">●${n}</span>` : ''}</span><span class="arms">${arms}${warn}</span>${x.timescale ? `<span class="arms" title="the DVR stamped the wrong frame rate; the clip was slowed to run with the OSD clock, and its sound, stamped as wrongly, dropped">re-timed ×${x.timescale.toFixed(2)} · no sound</span>` : ''}${x.note ? `<span class="arms">${esc(x.note)}</span>` : ''}</div>`;
+    return `<div class="clip ${clip === x.file ? 'on' : ''} ${x.missing_since ? 'gone' : ''}" data-f="${esc(x.file)}" title="${esc(x.name || x.file)}"><span class="n">${esc(clipNum(x.file))}<button class="small mv" data-mv="${esc(x.file)}" title="move this clip to another session">⇄</button><button class="small mv" data-rm="${esc(x.file)}" title="delete this clip (into the bin for 7 days: ⚙, bin)">🗑</button></span><span class="d">${x.duration ? fmt(x.duration) : '?'}${n ? ` <span class="cnt">●${n}</span>` : ''}</span><span class="arms">${arms}${warn}</span>${x.timescale ? `<span class="arms" title="the DVR stamped the wrong frame rate; the clip was slowed to run with the OSD clock, and its sound, stamped as wrongly, dropped">re-timed ×${x.timescale.toFixed(2)} · no sound</span>` : ''}${x.note ? `<span class="arms">${esc(x.note)}</span>` : ''}</div>`;
   }).join('') || '<div class="empty">no clips</div>';
   swipeHints();
   document.querySelectorAll('.clip').forEach(el => el.onclick = e => { if (e.target.dataset.mv) return moveClip(e.target.dataset.mv); if (e.target.dataset.rm) return deleteClip(e.target.dataset.rm); loadClip(el.dataset.f); });
@@ -375,11 +375,12 @@ async function moveClip(file) {
   await init(); $('#session').value = S.session; await loadSession(S.session, clip === file ? null : clip);
 }
 // a clip that is not worth keeping (a no-signal recording): the server moves the file into trash/<date>/ for 7 days
-// (housekeeping empties it after that; until then the file can go back by hand) and drops its matches and moments
+// (housekeeping empties it after that) with its matches and moments kept beside it: the bin on the configuration page
+// brings it back whole
 async function deleteClip(file) {
   const n = S.moments.filter(m => m.video === file).length, a = S.matches.filter(m => m.video === file).length;
   const what = [n && `${n} moment${n === 1 ? '' : 's'}`, a && `${a} match${a === 1 ? '' : 'es'}`].filter(Boolean).join(' and ');
-  if (!confirm(`Delete ${clipName(file)}?${what ? `\n\nIts ${what} go with it.` : ''}\n\nThe file waits in trash/ on the server for 7 days.`)) return;
+  if (!confirm(`Delete ${clipName(file)}?${what ? `\n\nIts ${what} go with it.` : ''}\n\nIt waits in the bin for 7 days (⚙, bin), and comes back from there${what ? ' with them' : ''}.`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/clip?video=${encodeURIComponent(file)}`, {method: 'DELETE'});
   if (r.error) { alert(r.error); return; }
   flash(`${clipName(file)} deleted`);
@@ -561,7 +562,6 @@ function renderTagbar() {
     h += ts.map(t => `<span class="chip ${filter.has(t) ? 'on' : ''}" data-t="${esc(t)}" style="--c:${esc(tagColor(t))}">${esc(t)}<span class="n">${use[t]}</span></span>`).join('');
   }
   if (filter.size) h += ` <button class="small" id="clearFilter">clear</button>`;
-  h += `<a class="btn mgr" href="/config#tags" title="categories, tags, colours: the configuration page">⚙ tags</a>`;
   $('#tagbar').innerHTML = h;
   const groupOf = c => (groups.find(g => g[0] === c) || [c, []])[1];
   $('#tagbar').querySelectorAll('.chip').forEach(el => el.onclick = () => { const t = el.dataset.t; filter.has(t) ? filter.delete(t) : filter.add(t); applyFilter(); });

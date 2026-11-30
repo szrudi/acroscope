@@ -1,13 +1,14 @@
 """Ingest end to end on a synthetic batch: a clip with a 7 s no-signal stretch (static) in the middle, twice, with a
 sidecar and a manifest, run through the CLI in a child process against a scratch data dir and database."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import inspect
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -1149,6 +1150,529 @@ class HostileInboxTest(_Scratch):
         self.assertEqual(db.batches()[0]["status"], "failed")
         with self.assertRaises(ValueError):
             intake.plain_name("a/b")
+
+
+class BinTest(_Scratch):
+    """The Bin: what is in trash/, why, the days it has left, and bringing a clip back."""
+
+    def setUp(self):
+        super().setUp()
+        self.today = datetime.now(timezone.utc).date().isoformat()
+
+    def bin(self) -> list[dict]:
+        r = self.cli("bin", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def back(self, item: str, *more: str) -> dict:
+        """Brought back here and now, as the server's turn does it."""
+        r = self.cli("bin", "restore", item, "--now", *more)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def ask(self, item: str, *more: str) -> dict:
+        """Asked back, as a client does: the server's turn brings it in."""
+        r = self.cli("bin", "restore", item, *more)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def session(self, S: str, *clips: str) -> Db:
+        """A session of clips (a byte each, not probed), registered as the scan would."""
+        (self.data / "videos" / S).mkdir(parents=True)
+        for c in clips:
+            (self.data / "videos" / S / c).write_bytes(b"x")
+        r = self.cli("refresh", S, "--no-probe")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return Db(self.root / "t.db")
+
+    def test_a_deleted_clip_comes_back_as_it_went(self):
+        """Its file and its original back in place; its name, fields, matches, moments and their shares as they were
+        (a moment id the session gave away meanwhile is not taken from the moment that has it, and one still free is
+        kept); its batch counts it again. A row by its file name in the way with anything of its own: refused, and its
+        files stay in the bin, as for a row there before it, however bare; the bare row a scan makes of the file on its way
+        back is no row in the way."""
+        S, C1, C2 = "2026-10-12-del", "c0000000001.mp4", "c0000000002.mp4"
+        db = self.session(S, C1, C2)
+        for c, n in ((C1, "2026-10-12_001"), (C2, "2026-10-12_002")):
+            db.set_video_fields(S, c, name=n)
+        (self.data / "originals" / S).mkdir(parents=True)
+        (self.data / "originals" / S / "VID0002-as-shot.mov").write_bytes(b"original")     # not named by the clip's id
+        db.set_video_fields(S, C2, original=f"originals/{S}/VID0002-as-shot.mov",
+                            original_until="2027-01-10T00:00:00+00:00", cuts=[[0, 4.0], [9.0, 13.0]], duration=8.0, codec="h264")
+        db.set_note(S, "a wobble", video=C2)
+        db.attach(S, "BTFL_a.bbl")
+        db.set_match(S, C2, "BTFL_a.bbl", 2, 0.5)
+        db.tag(S, C2, 1, 2, "a roll", ["roll"])                             # m01
+        db.tag(S, C2, 5, 6, "a flip", ["flip"], note="almost")               # m02
+        db.add_share("t" * 24, S, C2, "m01", 1, 2, "a roll", None)
+        db.set_batch("b1", status="done", session=S)
+        db.add_batch_clip("b1", "VID0002.mov", C2, S)
+        r = self.cli("session", "delete", S, "002")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(db.batch("b1")["result"]["gone"], ["VID0002.mov"])
+        [it] = self.bin()
+        self.assertEqual({k: it[k] for k in ("kind", "name", "session", "day", "left", "matches", "moments")},
+                         {"kind": "deleted", "name": "2026-10-12_002", "session": S, "day": self.today, "left": 7, "matches": 1, "moments": 2})
+        self.assertEqual(it["path"], f"trash/{self.today}/{S}/{C2}")
+        db.tag(S, C1, 3, 4, "a loop", ["loop"])                              # m01 is free again: this one takes it
+        db.upsert_video(S, C2, name="2026-10-12_009")                        # a row by its name, with a name of its own
+        r = self.cli("bin", "restore", it["id"], "--now")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"has a clip {C2} already", r.stderr)
+        self.assertEqual(((self.data / it["path"]).read_bytes(), (self.data / "trash" / self.today / S / "originals" / "VID0002-as-shot.mov").read_bytes()),
+                         (b"x", b"original"))
+        self.assertFalse((self.data / "videos" / S / C2).exists() or (self.data / "originals" / S / "VID0002-as-shot.mov").exists())
+        with self.assertRaises(ValueError):
+            db.unbin_clip(it["path"], S, "2026-10-12_002", None, None)
+        self.assertFalse(db.c.in_transaction)                                # refused, and the database free for the next write
+        db.delete_clip(S, C2)
+        db.upsert_video(S, C2, duration=8.0)                                 # one there before, with only a name by its file
+        r = self.cli("bin", "restore", it["id"], "--now")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"has a clip {C2} already", r.stderr)                 # refused before anything moves
+        self.assertTrue((self.data / it["path"]).is_file())
+        db.delete_clip(S, C2)
+        r = self.child("import json\nfrom acroscope.ingest import trash\nfrom acroscope.store import db\nreal = db.Db.unbin_clip\n"
+                       "def unbin(self, path, session, *a):\n    self.upsert_video(session, path.rsplit('/', 1)[1])\n    return real(self, path, session, *a)\n"
+                       f"db.Db.unbin_clip = unbin\nprint(json.dumps(trash.bring_back({it['id']!r})))")   # a scan between the move and the record
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual((got["session"], got["name"], got["matches"], got["moments"]), (S, "2026-10-12_002", 1, 2))
+        self.assertEqual((self.data / "videos" / S / C2).read_bytes(), b"x")
+        self.assertEqual((self.data / "originals" / S / "VID0002-as-shot.mov").read_bytes(), b"original")
+        v = next(v for v in db.load(S)["videos"] if v["file"] == C2)
+        self.assertEqual({k: v[k] for k in ("name", "original", "original_until", "cuts", "duration", "codec", "note")},
+                         {"name": "2026-10-12_002", "original": f"originals/{S}/VID0002-as-shot.mov", "original_until": "2027-01-10T00:00:00+00:00",
+                          "cuts": [[0, 4.0], [9.0, 13.0]], "duration": 8.0, "codec": "h264", "note": "a wobble"})
+        s = db.load(S)
+        self.assertEqual([(m["video"], m["bbl"], m["arm"], m["offset"]) for m in s["matches"]], [(C2, "BTFL_a.bbl", 2, 0.5)])
+        self.assertEqual(sorted((m["id"], m["video"], m["title"]) for m in s["moments"]), [("m01", C1, "a loop"), ("m02", C2, "a flip"), ("m03", C2, "a roll")])
+        flip = next(m for m in s["moments"] if m["id"] == "m02")
+        self.assertEqual((flip["start"], flip["end"], flip["tags"], flip["note"]), (5, 6, ["flip"], "almost"))
+        self.assertEqual(db.c.execute("SELECT session, video, moment FROM shares").fetchone()[:], (S, C2, "m03"))   # its share follows the roll
+        self.assertEqual(db.batch("b1")["result"], {"clips": ["2026-10-12_002"], "logs": []})
+        self.assertEqual(self.bin(), [])
+        self.assertEqual(db.c.execute("SELECT COUNT(*) FROM bin").fetchone()[0], 0)
+        r = self.cli("bin", "restore", it["id"], "--now")                    # once
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not in the bin", r.stderr)
+
+    def test_bringing_back_never_writes_over_a_file(self):
+        """A file by the clip's name, or its original's, where it goes back: refused, nothing moved."""
+        S = "2026-10-12-over"
+        db = self.session(S, "2026-10-12_001.mp4")
+        (self.data / "originals" / S).mkdir(parents=True)
+        (self.data / "originals" / S / "2026-10-12_001.mov").write_bytes(b"original")
+        db.set_video_fields(S, "2026-10-12_001.mp4", original=f"originals/{S}/2026-10-12_001.mov")
+        self.assertEqual(self.cli("session", "delete", S, "001").returncode, 0)
+        [it] = self.bin()
+        for where in (self.data / "videos" / S / "2026-10-12_001.mp4", self.data / "originals" / S / "2026-10-12_001.mov"):
+            with self.subTest(where.parent.parent.name):
+                where.write_bytes(b"someone else's")
+                r = self.cli("bin", "restore", it["id"], "--now")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("already", r.stderr)
+                self.assertEqual(where.read_bytes(), b"someone else's")
+                self.assertEqual((self.data / it["path"]).read_bytes(), b"x")
+                self.assertTrue((self.data / "trash" / self.today / S / "originals" / "2026-10-12_001.mov").is_file())
+                where.unlink()
+        self.assertEqual(self.back(it["id"])["name"], "2026-10-12_001")
+
+    def test_a_delete_that_cannot_finish_moves_nothing(self):
+        """The database refuses the delete (locked, say), or the bin has a file by its original's name today: the clip
+        and its original stay where they were, with their row."""
+        S = "2026-10-12-keep"
+        db = self.session(S, "2026-10-12_001.mp4")
+        (self.data / "originals" / S).mkdir(parents=True)
+        (self.data / "originals" / S / "2026-10-12_001.mov").write_bytes(b"original")
+        db.set_video_fields(S, "2026-10-12_001.mp4", original=f"originals/{S}/2026-10-12_001.mov")
+        r = self.child("import sqlite3\nfrom acroscope.store import db, edits\ndef refuse(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\n"
+                       f"db.Db.delete_clip = refuse\nedits.delete_clip({S!r}, '001')")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("database is locked", r.stderr)
+        t = self.data / "trash" / self.today / S
+        for _ in range(2):
+            self.assertEqual((self.data / "videos" / S / "2026-10-12_001.mp4").read_bytes(), b"x")
+            self.assertEqual((self.data / "originals" / S / "2026-10-12_001.mov").read_bytes(), b"original")
+            self.assertFalse((t / "2026-10-12_001.mp4").exists())
+            self.assertEqual([v["file"] for v in db.load(S)["videos"]], ["2026-10-12_001.mp4"])
+            (t / "originals").mkdir(parents=True, exist_ok=True)
+            (t / "originals" / "2026-10-12_001.mov").write_bytes(b"another")   # the second time round: in the way
+            r = self.cli("session", "delete", S, "001")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn(str(self.data), r.stderr)                      # said in its own words, no server path
+        self.assertEqual((t / "originals" / "2026-10-12_001.mov").read_bytes(), b"another")
+
+    def test_a_deleted_clip_comes_back_where_its_session_went(self):
+        """A rename or a merge since takes the clip's way back along; a session gone otherwise is named by hand, and
+        a match on a log that session does not have stays out."""
+        db = self.session("2026-10-12-a", "2026-10-12_001.mp4", "2026-10-12_009.mp4")
+        db = self.session("2026-10-12-b", "2026-10-12_002.mp4")
+        db = self.session("2026-10-12-c", "2026-10-12_003.mp4", "2026-10-12_008.mp4")
+        db = self.session("2026-10-12-e", "2026-10-12_005.mp4")
+        db.set_match("2026-10-12-c", "2026-10-12_003.mp4", "BTFL_c.bbl", 1, 0.0)
+        db.set_batch("ba", status="done", session="2026-10-12-a")
+        db.add_batch_clip("ba", "VID0001.mov", "2026-10-12_001.mp4", "2026-10-12-a")
+        for S, c in (("2026-10-12-a", "001"), ("2026-10-12-c", "003")):
+            r = self.cli("session", "delete", S, c)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for args in (("merge", "2026-10-12-a", "2026-10-12-b"), ("rename", "2026-10-12-c", "2026-10-12-d")):
+            r = self.cli("session", *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        items = {it["name"]: it for it in self.bin()}
+        self.assertEqual((items["2026-10-12_001"]["session"], items["2026-10-12_003"]["session"]), ("2026-10-12-b", "2026-10-12-d"))
+        for bad, says in (("../videos", "not a session name"), ("junk", "a session is named"), ("2026-10-12-b\n", "a session is named"),
+                          ("２０２６-１０-１２-b", "a session is named"), ("2026-13-45-b", "a session is named")):
+            with self.subTest(bad):
+                r = self.cli("bin", "restore", items["2026-10-12_001"]["id"], "--to", bad)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(says, r.stderr)
+        self.assertTrue((self.data / items["2026-10-12_001"]["path"]).is_file())
+        self.assertFalse(any(it.get("asked") for it in self.bin()))
+        self.assertEqual(self.back(items["2026-10-12_001"]["id"])["session"], "2026-10-12-b")
+        self.assertIn("2026-10-12_001.mp4", [v["file"] for v in db.load("2026-10-12-b")["videos"]])
+        self.assertEqual(db.batch("ba")["result"]["clips"], ["2026-10-12_001"])          # its batch counts it where it is
+        self.assertTrue((self.data / "videos" / "2026-10-12-b" / "2026-10-12_001.mp4").is_file())
+        # d goes the way no merge or rename follows: 003's way back is named by hand
+        db.delete_session("2026-10-12-d")
+        shutil.rmtree(self.data / "videos" / "2026-10-12-d")
+        r = self.cli("bin", "restore", items["2026-10-12_003"]["id"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("2026-10-12-d: no such session", r.stderr)
+        got = self.back(items["2026-10-12_003"]["id"], "--to", "2026-10-12-e")
+        self.assertEqual((got["session"], got["matches"]), ("2026-10-12-e", 0))   # e has no BTFL_c.bbl
+        self.assertTrue((self.data / "videos" / "2026-10-12-e" / "2026-10-12_003.mp4").is_file())
+        self.assertEqual(db.load("2026-10-12-e")["matches"], [])
+        db.attach("2026-10-12-f", "BTFL_f.bbl")                               # a session of a log alone: no folder yet
+        self.assertEqual(self.cli("session", "delete", "2026-10-12-b", "009").returncode, 0)
+        nine = next(it for it in self.bin() if it["name"] == "2026-10-12_009")
+        r = self.child("import sqlite3\nfrom acroscope.ingest import trash\nfrom acroscope.store import db\n"
+                       "def refuse(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\n"
+                       f"db.Db.unbin_clip = refuse\ntrash.bring_back({nine['id']!r}, '2026-10-12-f')")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue((self.data / nine["path"]).is_file())
+        self.assertFalse((self.data / "videos" / "2026-10-12-f").exists())   # the folder made for it goes with it
+        self.assertEqual(self.back(nine["id"], "--to", "2026-10-12-f")["session"], "2026-10-12-f")
+        self.assertTrue((self.data / "videos" / "2026-10-12-f" / "2026-10-12_009.mp4").is_file())
+
+    def test_a_clip_deleted_before_the_bin_comes_back_with_the_next_number(self):
+        """No row kept: the file and its original come back, the clip numbered next in its day. So does a kept one
+        whose number the day gave away meanwhile."""
+        S = "2026-10-12-old"
+        db = self.session(S, "2026-10-12_001.mp4", "2026-10-12_002.mp4")
+        t = self.data / "trash" / self.today / S
+        (t / "originals").mkdir(parents=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=2:s=160x120:r=30", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", str(t / "c0123456789.mp4")], check=True)
+        (t / "originals" / "c0123456789.mov").write_bytes(b"old original")
+        r = self.cli("session", "delete", S, "002")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (self.data / "videos" / S / "c9876543210.mp4").write_bytes(b"y")    # a later batch numbers its clip 002
+        db.upsert_video(S, "c9876543210.mp4", name="2026-10-12_002")
+        items = {it["file"]: it for it in self.bin()}
+        self.assertEqual((items["c0123456789.mp4"]["name"], items["c0123456789.mp4"]["moments"]), ("c0123456789", 0))
+        self.ask(items["c0123456789.mp4"]["id"])
+        r = self.cli("session", "rename", S, "2026-10-12-older")                # after the asking, before the turn: it follows
+        self.assertEqual(r.returncode, 0, r.stderr)
+        S = "2026-10-12-older"
+        got = self.back(items["c0123456789.mp4"]["id"])
+        self.assertEqual((got["session"], got["name"]), (S, "2026-10-12_003"))
+        v = next(v for v in db.load(S)["videos"] if v["file"] == "c0123456789.mp4")
+        self.assertEqual(v["original"], f"originals/{S}/c0123456789.mov")
+        self.assertEqual((self.data / v["original"]).read_bytes(), b"old original")
+        self.assertIsNone(v.get("original_until"))                            # how long it was kept is not known: kept
+        self.assertAlmostEqual(v["duration"], 2, delta=0.2)                    # probed, as the scan would
+        self.assertEqual(self.back(items["2026-10-12_002.mp4"]["id"])["name"], "2026-10-12_004")
+
+    def test_the_bin_says_why_and_for_how_long(self):
+        """A deleted clip, one too short to keep (with its batch, its length and where it comes back to), the days
+        each has left; a folder that is not a day, a link (to a file or a folder), and the deleted clips' originals,
+        are no items, nor a file whose name is no text. A clip put under short/ by hand is listed, and no batch takes it
+        back: its row says so."""
+        b = self.data / "inbox" / "ground"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "ground"}))
+        (b / ".done").write_text("")
+        r = self.cli("ingest", "ground")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        old = (datetime.now(timezone.utc) - timedelta(days=3)).date().isoformat()
+        (self.data / "trash" / old / "2026-10-08-x" / "originals").mkdir(parents=True)
+        (self.data / "trash" / old / "2026-10-08-x" / "2026-10-08_004.mp4").write_bytes(b"x")
+        (self.data / "trash" / old / "2026-10-08-x" / "originals" / "2026-10-08_004.mov").write_bytes(b"x")
+        (self.data / "trash" / "notes" / "2026-10-08-x").mkdir(parents=True)
+        (self.data / "trash" / "notes" / "2026-10-08-x" / "a.mp4").write_bytes(b"x")
+        (self.data / "trash" / old / "2026-10-08-x" / "why.txt").write_text("not a clip")
+        (self.data / "trash" / old / "2026-10-08-x" / "link.mp4").symlink_to(self.data / "trash" / old / "2026-10-08-x" / "2026-10-08_004.mp4")
+        late = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()   # housekeeping has not run yet
+        (self.data / "trash" / late / "2026-10-02-y").mkdir(parents=True)
+        (self.data / "trash" / late / "2026-10-02-y" / "2026-10-02_001.mp4").write_bytes(b"x")
+        (self.data / "trash" / old / "2026-10-08-x" / "short").mkdir()
+        (self.data / "trash" / old / "2026-10-08-x" / "short" / "stray.mov").write_bytes(b"x")     # no batch put it there
+        (self.root / "elsewhere" / "2026-10-07-z").mkdir(parents=True)
+        (self.root / "elsewhere" / "2026-10-07-z" / "2026-10-07_001.mp4").write_bytes(b"x")
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+        (self.data / "trash" / yesterday).symlink_to(self.root / "elsewhere")                   # a day that is a link
+        (self.data / "trash" / old / "2026-10-07-z").symlink_to(self.root / "elsewhere" / "2026-10-07-z")   # a session that is one
+        with open(os.fsencode(self.data / "trash" / old / "2026-10-08-x") + b"/\xff.mp4", "wb") as f:      # a name that is no text
+            f.write(b"x")
+        items = self.bin()
+        self.assertEqual([(it["kind"], it["name"], it["session"], it["left"]) for it in items],
+                         [("short", "VID0001.mov", "2026-10-11-ground", 7), ("short", "stray.mov", "2026-10-08-x", 4),
+                          ("deleted", "2026-10-08_004", "2026-10-08-x", 4), ("deleted", "2026-10-02_001", "2026-10-02-y", 0)])
+        self.assertEqual((items[0]["batch"], round(items[0]["length"])), ("ground", 3))
+        self.assertEqual((items[1]["batch"], items[1]["length"]), (None, None))
+        self.assertEqual(len({it["id"] for it in items}), 4)
+        said = self.cli("bin").stdout
+        self.assertRegex(said, r"VID0001\.mov .*too short.*3\.0 s.*7 days")
+        self.assertRegex(said, r"stray\.mov too short \(\? s\)")
+        self.ask(items[1]["id"])
+        r = self.cli("bin", "restore", items[1]["id"], "--now")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no batch noted it", r.stderr)
+        self.assertIn("no batch noted it", self.bin()[1]["error"])
+        self.assertTrue((self.data / items[1]["path"]).is_file())
+
+    def test_a_short_clip_comes_back_compressed_and_numbered(self):
+        """Like any clip of its batch, then: compressed, numbered next in its day, the original kept, its batch's
+        clip from then on; its session is made if the batch made none."""
+        b = self.data / "inbox" / "ground"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        raw = (b / "VID0001.mov").read_bytes()
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "ground"}))
+        (b / ".done").write_text("")
+        r = self.cli("ingest", "ground")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        S = "2026-10-11-ground"
+        db = Db(self.root / "t.db")
+        self.assertFalse(db.exists(S))
+        [it] = self.bin()
+        r = self.child("import json\nfrom acroscope import ingest\nfrom acroscope.ingest import trash\ncalls = []\n"
+                       "ingest._cli = lambda *a: calls.append(a) or 0\n"
+                       f"print(json.dumps([trash.bring_back({it['id']!r}), calls]))")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got, calls = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(calls, [])                                          # no log in its session: nothing to automatch
+        self.assertEqual((got["session"], got["name"], got["batch"]), (S, "2026-10-11_001", "ground"))
+        [v] = db.load(S)["videos"]
+        self.assertEqual((v["file"], v["name"], v["codec"]), (got["video"], "2026-10-11_001", "h264"))
+        self.assertAlmostEqual(v["duration"], 3, delta=0.5)
+        self.assertTrue((self.data / "videos" / S / v["file"]).is_file())
+        self.assertEqual((self.data / v["original"]).read_bytes(), raw)
+        self.assertTrue(v["original"].startswith(f"originals/{S}/") and v["original_until"])
+        record = {"clips": ["2026-10-11_001"], "logs": []}
+        self.assertEqual(db.batch("ground")["result"], record)
+        self.assertEqual(json.loads(db.c.execute("SELECT result FROM batches WHERE id = 'ground'").fetchone()["result"]), record)
+        self.assertEqual(self.bin(), [])
+        self.assertEqual(list((self.data / "trash").rglob("*.mov")), [])
+        self.assertFalse((self.data / "originals" / ".bin").exists() and any((self.data / "originals" / ".bin").iterdir()))
+        db.ask_back(it["path"])                                              # a late press on a page that had not caught up
+        b = self.data / "inbox" / "ground2"
+        b.mkdir()
+        make_short_clip(b / "VID0001.mov", 2)                                # the DVR's numbering again, the same day
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "ground"}))
+        (b / ".done").write_text("")
+        self.assertEqual(self.cli("ingest", "ground2").returncode, 0)
+        [new] = self.bin()
+        self.assertEqual((new["path"], new.get("asked")), (it["path"], None))     # the same place, asked back by nobody
+
+    def ground(self, *lengths: float) -> list[bytes]:
+        """An ingested batch of clips too short to keep (session 2026-10-11-ground, never made): their bytes."""
+        b = self.data / "inbox" / "ground"
+        b.mkdir(parents=True)
+        for i, n in enumerate(lengths, 1):
+            make_short_clip(b / f"VID000{i}.mov", n)
+        raw = [(b / f"VID000{i}.mov").read_bytes() for i in range(1, len(lengths) + 1)]
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "ground"}))
+        (b / ".done").write_text("")
+        r = self.cli("ingest", "ground")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return raw
+
+    def child(self, code: str):
+        return subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True)
+
+    def test_a_short_clip_is_numbered_after_its_day(self):
+        """After the clips of its day, and automatched like any clip of a session with a log."""
+        IngestTest.short_batch(self, "mixed", "mixed")
+        r = self.cli("ingest", "mixed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        db.attach("2026-10-11-mixed", "BTFL_x.bbl")
+        [it] = self.bin()
+        r = self.child("import json\nfrom acroscope import ingest\nfrom acroscope.ingest import trash\ncalls = []\n"
+                       "ingest._cli = lambda *a: calls.append(a) or 0\n"
+                       f"print(json.dumps([trash.bring_back({it['id']!r}), calls]))")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got, calls = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["name"], "2026-10-11_002")
+        self.assertEqual(calls, [["automatch", "2026-10-11-mixed", got["video"], "--write"]])
+        self.assertEqual(db.batch("mixed")["result"]["clips"], ["2026-10-11_001", "2026-10-11_002"])
+
+    def test_a_short_clip_goes_back_where_its_batch_went(self):
+        """Its batch's session merged into another since: the bin says the other, and it comes back there, or where that
+        one is renamed to while the clip is compressed."""
+        IngestTest.short_batch(self, "moved", "moved")
+        self.assertEqual(self.cli("ingest", "moved").returncode, 0)
+        (self.data / "videos" / "2026-10-11-big").mkdir()
+        (self.data / "videos" / "2026-10-11-big" / "2026-10-11_009.mp4").write_bytes(b"x")
+        self.assertEqual(self.cli("refresh", "2026-10-11-big", "--no-probe").returncode, 0)
+        r = self.cli("session", "merge", "2026-10-11-moved", "2026-10-11-big")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [it] = self.bin()
+        self.assertEqual((it["session"], it["path"].split("/")[2]), ("2026-10-11-big", "2026-10-11-moved"))
+        r = self.child("import json\nfrom acroscope.ingest import trash, encode\nfrom acroscope.store import edits\nreal = encode.compress\n"
+                       "def compress(*a, **k):\n    out = real(*a, **k)\n    edits.rename_session('2026-10-11-big', '2026-10-11-bigger')\n    return out\n"
+                       f"encode.compress = compress\nprint(json.dumps(trash.bring_back({it['id']!r})))")   # renamed while it is compressed
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["session"], "2026-10-11-bigger")
+        self.assertFalse(Db(self.root / "t.db").exists("2026-10-11-big"))
+        self.assertEqual(len(Db(self.root / "t.db").load("2026-10-11-bigger")["videos"]), 3)
+
+    def test_a_short_clip_that_fails_to_come_back_stays_in_the_bin(self):
+        """The encode fails, the move of the encode into videos/, or the record once its files are in place: the clip
+        is where it was, byte for byte, nothing is made (no session, no folder, no file, no original), and the bin says
+        why in its own words (no server path); asking again clears it, and it comes back where it is told. A folder
+        that was there before stays; an undo that fails leaves the next ones to run."""
+        [raw] = self.ground(3)
+        [it] = self.bin()
+        db = Db(self.root / "t.db")
+        fails = {
+            "the encode": ("from acroscope.ingest import encode\ndef compress(*a, **k):\n    raise RuntimeError('no room on the disk')\n"
+                           "encode.compress = compress", "RuntimeError: no room on the disk"),
+            "the move": ("import shutil\ndef move(a, b):\n    raise OSError(28, 'No space left on device', str(b))\nshutil.move = move",
+                         "OSError: No space left on device"),
+            "the record": ("import sqlite3\nfrom acroscope.store import db\ndef record(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\n"
+                           "db.Db.add_batch_clip = record", "OperationalError: database is locked"),
+        }
+        for what, (patch, error) in fails.items():
+            with self.subTest(what):
+                db.ask_back(it["path"])
+                r = self.child(f"from acroscope.ingest import trash\n{patch}\ntrash.bring_back({it['id']!r})")
+                self.assertNotEqual(r.returncode, 0)
+                [again] = self.bin()
+                self.assertEqual((again["id"], again["error"]), (it["id"], error))
+                self.assertEqual((self.data / it["path"]).read_bytes(), raw)
+                self.assertFalse(db.exists("2026-10-11-ground"))
+                self.assertEqual([p for p in (self.data / "originals").rglob("*") if p.is_file()], [])
+                self.assertEqual(list((self.data / "videos").iterdir()), [])         # no folder for the scan to make a session of
+        (self.data / "videos" / "2026-10-11-kept").mkdir()                   # there before: a failure leaves it
+        r = self.child(f"from acroscope.ingest import trash\n{fails['the record'][0]}\ntrash.bring_back({it['id']!r}, '2026-10-11-kept')")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(list((self.data / "videos").iterdir()), [self.data / "videos" / "2026-10-11-kept"])
+        r = self.child(f"from acroscope.ingest import trash\nfrom acroscope.ingest import encode\nimport subprocess\n"
+                       f"def compress(src, dst):\n    raise subprocess.CalledProcessError(1, ['ffmpeg', '-i', str(src), str(dst)])\n"
+                       f"encode.compress = compress\ntrash.bring_back({it['id']!r})")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.bin()[0]["error"], "ffmpeg failed on it (the server's log has more)")
+        self.assertIn(str(self.data), r.stderr)                              # the detail is in the log
+        for raised, said in (("subprocess.TimeoutExpired(['ffmpeg', '-i', str(src), str(dst)], 900)", "ffmpeg took too long on it (the server's log has more)"),
+                             ("RuntimeError(f'cannot write {dst}')", "RuntimeError: cannot write originals/.bin/")):
+            with self.subTest(said):
+                r = self.child(f"import subprocess\nfrom acroscope.ingest import trash, encode\ndef compress(src, dst):\n    raise {raised}\n"
+                               f"encode.compress = compress\ntrash.bring_back({it['id']!r})")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertTrue(self.bin()[0]["error"].startswith(said), self.bin()[0]["error"])
+                self.assertNotIn(str(self.root), self.bin()[0]["error"])
+        db.ask_back(it["path"])
+        r = self.child(f"from acroscope.ingest import trash, encode\nfrom acroscope.store import sessions\ndef compress(src, dst):\n"
+                       f"    sessions.store().ask_back({it['path']!r})\n    raise RuntimeError('the disk said no')\n"
+                       f"encode.compress = compress\ntrash.bring_back({it['id']!r})")      # asked again while it ran, then it failed
+        self.assertNotEqual(r.returncode, 0)
+        [again] = self.bin()
+        self.assertEqual((again.get("error"), bool(again.get("asked"))), (None, True))   # the asking stands: the next turn tries it
+        r = self.child("import pathlib, sqlite3\nfrom acroscope.ingest import trash\nfrom acroscope.store import db\n"
+                       "def record(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\ndb.Db.add_batch_clip = record\n"
+                       "real = pathlib.Path.unlink\ndef unlink(self, *a, **k):\n    if self.parent.parent.name == 'videos':\n"
+                       "        raise PermissionError(13, 'Permission denied')\n    return real(self, *a, **k)\npathlib.Path.unlink = unlink\n"
+                       f"trash.bring_back({it['id']!r})")                   # the record fails, and so does taking its encode away
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bin: could not undo a step: PermissionError", r.stderr)
+        self.assertEqual((self.data / it["path"]).read_bytes(), raw)          # the clip back in the bin all the same
+        self.assertEqual([p for p in (self.data / "originals").rglob("*") if p.is_file()], [])
+        shutil.rmtree(self.data / "videos" / "2026-10-11-ground")             # the encode that could not be taken away
+        db.ask_back(it["path"])
+        self.assertNotIn("error", self.bin()[0])
+        self.assertEqual(self.back(it["id"], "--to", "2026-10-11-picked")["session"], "2026-10-11-picked")
+        self.assertEqual([v["name"] for v in db.load("2026-10-11-picked")["videos"]], ["2026-10-11_001"])
+
+    def test_ingests_turn_brings_back_what_was_asked(self):
+        """The server's background brings in what was asked back, a deleted clip and one too short to keep alike, in
+        a child, before the batches (asked again without a session, the one asked for first stands); a child that
+        fails keeps its own reason, one that stops without one says so, and neither is tried again by itself, unless
+        it was asked again while it ran. A bin that cannot be read holds no batch back."""
+        self.ground(3, 2, 2, 2)
+        db = self.session("2026-10-11-del", "c0000000001.mp4")
+        db.tag("2026-10-11-del", "c0000000001.mp4", 1, 2, "a roll", ["roll"])
+        self.assertEqual(self.cli("session", "delete", "2026-10-11-del", "c0000000001").returncode, 0)
+        one, two, three, four, gone = sorted(self.bin(), key=lambda it: it["name"])      # VID000N.mov before c0000000001
+        self.assertEqual(self.ask(one["id"], "--to", "2026-10-11-elsewhere")["asked"], True)
+        self.ask(one["id"])                                                  # again, naming no session
+        self.assertEqual((self.ask(gone["id"])["asked"], (self.data / gone["path"]).is_file()), (True, True))   # asked: nothing moves yet
+        self.assertEqual(next(it for it in self.bin() if it["id"] == one["id"])["session"], "2026-10-11-elsewhere")
+        r = self.child("from acroscope.server import jobs\njobs.ingest_pending()")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([v["name"] for v in db.load("2026-10-11-elsewhere")["videos"]], ["2026-10-11_001"])
+        self.assertEqual([m["title"] for m in db.load("2026-10-11-del")["moments"]], ["a roll"])
+        self.assertEqual(sorted(it["name"] for it in self.bin()), ["VID0002.mov", "VID0003.mov", "VID0004.mov"])      # not asked: they stay
+        self.assertEqual(db.c.execute("SELECT COUNT(*) FROM bin").fetchone()[0], 0)
+        for it in (two, three, four):
+            db.ask_back(it["path"])
+        code = ("from acroscope.server import jobs\nfrom acroscope.store import sessions\n"
+                f"said = {{{two['id']!r}: lambda: sessions.store().bin_failed({two['path']!r}, 'RuntimeError: what the child said'),\n"
+                f"        {four['id']!r}: lambda: sessions.store().ask_back({four['path']!r})}}\n"     # asked again while it ran
+                "jobs._cli = lambda *a, **k: (said.pop(a[2], lambda: None)(), 9)[1]\n"
+                "jobs.bring_back_asked()\njobs.bring_back_asked()")
+        r = self.child(code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(l.split()[-1] for l in r.stdout.splitlines() if "bringing back" in l),
+                         ["VID0002.mov", "VID0003.mov", "VID0004.mov", "VID0004.mov"])    # once each, and again the one asked again
+        errors = {it["name"]: it.get("error") for it in self.bin()}
+        self.assertEqual(errors, {"VID0002.mov": "RuntimeError: what the child said", "VID0003.mov": "the run stopped before it was done",
+                                  "VID0004.mov": "the run stopped before it was done"})
+        later = self.data / "inbox" / "later"
+        later.mkdir()
+        make_short_clip(later / "VID0009.mov", 2)
+        (later / ".done").write_text("")
+        r = self.child("from acroscope.server import jobs\ndef asked():\n    raise PermissionError('trash/ cannot be read')\n"
+                       "jobs.trash.asked = asked\njobs.ingest_pending()")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("bin: PermissionError: trash/ cannot be read", r.stdout)
+        self.assertEqual(db.batch("later")["status"], "done")
+
+    def test_housekeeping_forgets_what_the_trash_let_go(self):
+        """The rows and previews of the clips housekeeping emptied go; those of the clips still in the bin stay (and
+        such a clip still comes back whole), as does a preview being made; a run's work folder left behind goes."""
+        S = "2026-10-12-hk"
+        db = self.session(S, "2026-10-12_001.mp4", "2026-10-12_002.mp4")
+        db.tag(S, "2026-10-12_002.mp4", 1, 2, "a roll", ["roll"])
+        self.assertEqual(self.cli("session", "delete", S, "001").returncode, 0)
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).date().isoformat()
+        (self.data / "trash" / self.today).rename(self.data / "trash" / old)
+        db.c.execute("UPDATE bin SET path = replace(path, ?, ?)", (self.today, old))
+        [went] = self.bin()
+        self.assertEqual(self.cli("session", "delete", S, "002").returncode, 0)
+        [stays] = [it for it in self.bin() if it["id"] != went["id"]]
+        px = self.root / "cache" / "bin"
+        px.mkdir(parents=True)
+        for name in (f"{went['id']}-1-1.mp4", f"{stays['id']}-1-1.mp4", f"{stays['id']}-1-2.mp4.part.mp4"):
+            (px / name).write_bytes(b"x")
+        r = self.child(f"from acroscope.ingest import trash\nprint(trash._preview_name(trash.find({stays['id']!r})))")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        current = r.stdout.strip()
+        (px / current).write_bytes(b"x")                                    # the copy of what is there now
+        work = self.data / "originals" / ".bin"
+        for name, age in (("c0000000aaa", 2 * 86400), ("c0000000bbb", 60)):
+            (work / name).mkdir(parents=True)
+            os.utime(work / name, (time.time() - age, time.time() - age))
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["trash_emptied"], [old])
+        self.assertEqual(list(db.bin_rows()), [stays["path"]])
+        self.assertEqual(sorted(p.name for p in px.iterdir()), sorted([current, f"{stays['id']}-1-2.mp4.part.mp4"]))
+        self.assertEqual([p.name for p in work.iterdir()], ["c0000000bbb"])
+        self.assertEqual(self.back(stays["id"])["moments"], 1)
 
 
 if __name__ == "__main__":
