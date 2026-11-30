@@ -953,6 +953,29 @@ ingest._place = place""",
                 self.assertFalse((self.data / "videos" / wrong).exists() or (self.data / "originals" / wrong).exists())
                 self.assertEqual(db.batch(batch)["session"], right)
 
+    def test_a_retry_after_a_new_date_names_the_rest_by_it(self):
+        """The first run failed half way and the pilot set the session's right date: the rest goes into the re-dated
+        session, numbered in its day."""
+        b = self.two_clip_batch("redate")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "x"}))
+        patch = """real = encode.compress
+n = [0]
+def compress(src, dst, pct=None):
+    n[0] += 1
+    if n[0] == 2:
+        raise RuntimeError("no room left")
+    return real(src, dst, pct)
+encode.compress = compress
+ingest._cli = lambda *a: 0"""
+        self.assertNotEqual(self.run_patched("redate", patch).returncode, 0)
+        r = self.cli("session", "date", "2026-10-11-x", "2026-10-12")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.cli("ingest", "redate")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual([v["name"] for v in db.load("2026-10-12-x")["videos"]], ["2026-10-11_001", "2026-10-12_001"])   # a new date renumbers nothing
+        self.assertEqual((db.batch("redate")["session"], db.batch("redate")["date"]), ("2026-10-12-x", "2026-10-12"))
+
     def test_a_log_after_its_clips_automatches_them(self):
         """2026-10-14 schammer: the clips came in one batch, the log in the next. Automatch ran on the first batch's
         clips with no log yet, and the second batch had no clips of its own, so nothing was matched. A batch that

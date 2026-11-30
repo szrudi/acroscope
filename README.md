@@ -69,8 +69,9 @@ clips), replacing the early matches except where they were changed by hand meanw
 `inbox/` with its error shown; a retry does not import a clip or a log twice, and keeps the failure it answers
 (`retried`, which the inbox shows); it files what is left under the session the batch is in by then (merged or
 renamed since: once a batch has a session, its sidecar no longer names it). The session comes with the first clip
-or log kept, its folders with the first clip: a batch of short clips makes none, nor does one whose clips failed. A
-batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be retried. A batch's record (the inbox, `acroscope inbox`, a device's status) is what it
+or log kept, its folders with the first clip: a batch of short clips makes none, nor does one whose clips all failed
+to encode. A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be
+retried. A batch's record (the inbox, `acroscope inbox`, a device's status) is what it
 brought over all its runs, as it stands now: its clips by their names in the session they are in now (a move, a merge
 or a rename takes them along, and the batch's session is where most of them are; with no clip left, its own while
 a log of it is attached there, else where most of its logs are), its logs still attached, and by the

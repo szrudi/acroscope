@@ -307,6 +307,14 @@ class BatchRecordTest(unittest.TestCase):
                 self.assertEqual(db.batch(bid)["session"], D)               # none there now: where most of them are
                 db.set_blackbox(C, [])
                 db.c.execute("DELETE FROM detached")
+        # out of its own session: where most of its logs are, each counted in every session it is attached to
+        db.set_batch("two", status="done", session="2026-11-29-own")
+        db.record_log("two", "BTFL_c.bbl", "2026-11-29-own", "BTFL_c.bbl")
+        db.record_log("two", "BTFL_d.bbl", "2026-11-29-own", "BTFL_d.bbl")
+        db.set_blackbox("2026-11-29-x", ["BTFL_c.bbl"])
+        db.set_blackbox("2026-11-29-y", ["BTFL_c.bbl", "BTFL_d.bbl"])
+        db.set_blackbox("2026-11-29-own", [])
+        self.assertEqual(db.batch("two")["session"], "2026-11-29-y")
 
 
 class DeviceTest(unittest.TestCase):
