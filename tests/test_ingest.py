@@ -1386,7 +1386,7 @@ class BinTest(_Scratch):
 
     def test_the_bin_says_why_and_for_how_long(self):
         """A deleted clip, one too short to keep (with its batch, its length and where it comes back to), the days
-        each has left; a folder that is not a day, a link (to a file or a folder), and the deleted clips' originals,
+        each has left ("1 day left", "last day") and its size; a folder that is not a day, a link (to a file or a folder), and the deleted clips' originals,
         are no items, nor a file whose name is no text. A clip put under short/ by hand is listed, and no batch takes it
         back: its row says so."""
         b = self.data / "inbox" / "ground"
@@ -1407,6 +1407,9 @@ class BinTest(_Scratch):
         late = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()   # housekeeping has not run yet
         (self.data / "trash" / late / "2026-10-02-y").mkdir(parents=True)
         (self.data / "trash" / late / "2026-10-02-y" / "2026-10-02_001.mp4").write_bytes(b"x")
+        six = (datetime.now(timezone.utc) - timedelta(days=6)).date().isoformat()     # its one day left
+        (self.data / "trash" / six / "2026-10-05-w").mkdir(parents=True)
+        (self.data / "trash" / six / "2026-10-05-w" / "2026-10-05_002.mp4").write_bytes(b"\0" * 2_500_000)
         (self.data / "trash" / old / "2026-10-08-x" / "short").mkdir()
         (self.data / "trash" / old / "2026-10-08-x" / "short" / "stray.mov").write_bytes(b"x")     # no batch put it there
         (self.root / "elsewhere" / "2026-10-07-z").mkdir(parents=True)
@@ -1419,13 +1422,17 @@ class BinTest(_Scratch):
         items = self.bin()
         self.assertEqual([(it["kind"], it["name"], it["session"], it["left"]) for it in items],
                          [("short", "VID0001.mov", "2026-10-11-ground", 7), ("short", "stray.mov", "2026-10-08-x", 4),
-                          ("deleted", "2026-10-08_004", "2026-10-08-x", 4), ("deleted", "2026-10-02_001", "2026-10-02-y", 0)])
+                          ("deleted", "2026-10-08_004", "2026-10-08-x", 4), ("deleted", "2026-10-05_002", "2026-10-05-w", 1),
+                          ("deleted", "2026-10-02_001", "2026-10-02-y", 0)])
         self.assertEqual((items[0]["batch"], round(items[0]["length"])), ("ground", 3))
         self.assertEqual((items[1]["batch"], items[1]["length"]), (None, None))
-        self.assertEqual(len({it["id"] for it in items}), 4)
+        self.assertEqual(len({it["id"] for it in items}), 5)
+        self.assertEqual([it["size"] for it in items], [(self.data / items[0]["path"]).stat().st_size, 1, 1, 2_500_000, 1])
         said = self.cli("bin").stdout
-        self.assertRegex(said, r"VID0001\.mov .*too short.*3\.0 s.*7 days")
-        self.assertRegex(said, r"stray\.mov too short \(\? s\)")
+        self.assertRegex(said, r"VID0001\.mov \(\d+ kB\) too short.*3\.0 s.*7 days left")
+        self.assertRegex(said, r"stray\.mov \(1 kB\) too short \(\? s\)")
+        self.assertRegex(said, r"2026-10-05_002 \(2\.5 MB\) deleted.* 1 day left\n")
+        self.assertRegex(said, r"2026-10-02_001 \(1 kB\) deleted.* last day\n")
         self.ask(items[1]["id"])
         r = self.cli("bin", "restore", items[1]["id"], "--now")
         self.assertNotEqual(r.returncode, 0)
