@@ -1534,7 +1534,7 @@ class BinTest(_Scratch):
         """The encode fails, the move of the encode into videos/, or the record once its files are in place: the clip
         is where it was, byte for byte, nothing is made (no session, no folder, no file, no original), and the bin says
         why in its own words (no server path); asking again clears it, and it comes back where it is told. A folder
-        that was there before stays."""
+        that was there before stays; an undo that fails leaves the next ones to run."""
         [raw] = self.ground(3)
         [it] = self.bin()
         db = Db(self.root / "t.db")
@@ -1582,6 +1582,16 @@ class BinTest(_Scratch):
         self.assertNotEqual(r.returncode, 0)
         [again] = self.bin()
         self.assertEqual((again.get("error"), bool(again.get("asked"))), (None, True))   # the asking stands: the next turn tries it
+        r = self.child("import pathlib, sqlite3\nfrom acroscope.ingest import trash\nfrom acroscope.store import db\n"
+                       "def record(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\ndb.Db.add_batch_clip = record\n"
+                       "real = pathlib.Path.unlink\ndef unlink(self, *a, **k):\n    if self.parent.parent.name == 'videos':\n"
+                       "        raise PermissionError(13, 'Permission denied')\n    return real(self, *a, **k)\npathlib.Path.unlink = unlink\n"
+                       f"trash.bring_back({it['id']!r})")                   # the record fails, and so does taking its encode away
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bin: could not undo a step: PermissionError", r.stderr)
+        self.assertEqual((self.data / it["path"]).read_bytes(), raw)          # the clip back in the bin all the same
+        self.assertEqual([p for p in (self.data / "originals").rglob("*") if p.is_file()], [])
+        shutil.rmtree(self.data / "videos" / "2026-10-11-ground")             # the encode that could not be taken away
         db.ask_back(it["path"])
         self.assertNotIn("error", self.bin()[0])
         self.assertEqual(self.back(it["id"], "--to", "2026-10-11-picked")["session"], "2026-10-11-picked")
