@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS shares (
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
   last_seen_at TEXT, revoked_at TEXT);
+-- the Bin: a clip in trash/ (`path`, under the data dir) and how it comes back. A deleted clip's row, matches and
+-- moments as they were (`clip`, JSON) and the session it goes back to; a clip too short to keep, once asked back
+-- (`asked_at`; ingest's turn brings it in, `error` when that failed)
+CREATE TABLE IF NOT EXISTS bin (
+  path TEXT PRIMARY KEY, session TEXT, clip TEXT, binned_at TEXT, asked_at TEXT, error TEXT);
 """
 
 # The tag vocabulary a new database starts with: categories with a colour, tags with the colour the player used
@@ -400,16 +405,100 @@ class Db:
             self._touch(session)
         return out
 
-    def delete_clip(self, session: str, video: str) -> dict:
-        """A clip's row with its matches and moments (the file is the caller's): {video, matches, moments}."""
-        if not self.c.execute("SELECT 1 FROM videos WHERE session = ? AND file = ?", (session, video)).fetchone():
-            raise ValueError(f"{session}: no clip {video}")
-        n_m = self.c.execute("DELETE FROM matches WHERE session = ? AND video = ?", (session, video)).rowcount
-        n_t = self.c.execute("DELETE FROM moments WHERE session = ? AND video = ?", (session, video)).rowcount
-        self.c.execute("UPDATE shares SET moment = NULL WHERE session = ? AND video = ?", (session, video))   # the shares stay: the record
-        self.c.execute("DELETE FROM videos WHERE session = ? AND file = ?", (session, video))
+    def delete_clip(self, session: str, video: str, trash: str | None = None, original: str | None = None) -> dict:
+        """A clip's row with its matches and moments (the file is the caller's): {video, matches, moments}. With
+        `trash`, where its file went (and `original`, where its original did), the Bin keeps the three as they were,
+        so the clip can come back whole."""
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.c.execute("SELECT * FROM videos WHERE session = ? AND file = ?", (session, video)).fetchone()
+            if not row:
+                raise ValueError(f"{session}: no clip {video}")
+            if trash:
+                keep = {"row": dict(row),
+                        "matches": [dict(r) for r in self.c.execute("SELECT * FROM matches WHERE session = ? AND video = ?", (session, video))],
+                        "moments": [dict(r) for r in self.c.execute("SELECT * FROM moments WHERE session = ? AND video = ? ORDER BY start", (session, video))],
+                        "original": original}
+                self.c.execute("INSERT OR REPLACE INTO bin (path, session, clip, binned_at) VALUES (?, ?, ?, ?)",
+                               (trash, session, json.dumps(keep), now()))
+            n_m = self.c.execute("DELETE FROM matches WHERE session = ? AND video = ?", (session, video)).rowcount
+            n_t = self.c.execute("DELETE FROM moments WHERE session = ? AND video = ?", (session, video)).rowcount
+            self.c.execute("UPDATE shares SET moment = NULL WHERE session = ? AND video = ?", (session, video))   # the shares stay: the record
+            self.c.execute("DELETE FROM videos WHERE session = ? AND file = ?", (session, video))
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
         self._touch(session)
         return {"video": video, "matches": n_m, "moments": n_t}
+
+    # ---- the Bin ----------------------------------------------------------------------------------------------
+
+    def bin_rows(self) -> dict[str, dict]:
+        """{path: {session, clip (parsed), binned_at, asked_at, error}} for every clip the Bin has a row of."""
+        out = {}
+        for r in self.c.execute("SELECT * FROM bin"):
+            out[r["path"]] = {**dict(r), "clip": json.loads(r["clip"]) if r["clip"] else None}
+        return out
+
+    def short_note(self, path: str) -> dict | None:
+        """The batch's note of a clip too short to keep, by where it went in trash/: {batch, source, session, length}."""
+        r = self.c.execute("SELECT batch, source, session, length FROM batch_clips WHERE trash = ?", (path,)).fetchone()
+        return dict(r) if r else None
+
+    def unbin_clip(self, path: str, session: str, name: str, original: str | None, original_until: str | None) -> dict:
+        """A deleted clip back into `session` from the Bin's row of it: the row (named `name`, its original at
+        `original`), its matches and moments as they were (a moment id `session` uses by now gets the next free
+        one), its batch's note pointed at it; the Bin's row goes. Without a row (a clip deleted before the Bin kept
+        them) the clip comes back bare. {video, name, matches, moments}"""
+        file = Path(path).name
+        self.ensure_session(session)
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            if self.c.execute("SELECT 1 FROM videos WHERE session = ? AND file = ?", (session, file)).fetchone():
+                raise ValueError(f"{session}: has a clip {file} already")
+            r = self.c.execute("SELECT clip FROM bin WHERE path = ?", (path,)).fetchone()
+            keep = json.loads(r["clip"]) if r and r["clip"] else {}
+            row = {**keep.get("row", {}), "session": session, "file": file, "name": name, "original": original,
+                   "original_until": original_until if original else None, "missing_since": None}
+            cols = [c["name"] for c in self.c.execute("PRAGMA table_info(videos)") if c["name"] in row]
+            self.c.execute(f"INSERT INTO videos ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[c] for c in cols])
+            matched = 0
+            for m in keep.get("matches", []):            # a log taken out of the session since takes its matches along
+                matched += self.c.execute("INSERT OR IGNORE INTO matches (session, video, bbl, arm, offset, note) SELECT ?, ?, ?, ?, ?, ? "
+                                          "WHERE EXISTS (SELECT 1 FROM blackbox WHERE session = ? AND file = ?)",
+                                          (session, file, m["bbl"], m["arm"], m["offset"], m["note"], session, m["bbl"])).rowcount
+            for m in keep.get("moments", []):
+                mid = m["id"] if not self.c.execute("SELECT 1 FROM moments WHERE session = ? AND id = ?", (session, m["id"])).fetchone() else self.next_id(session)
+                self.c.execute("INSERT INTO moments (session, id, video, start, end, title, tags, note, metrics, created_at, updated_at) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (session, mid, file, m["start"], m["end"], m["title"], m["tags"],
+                                                                         m["note"], m["metrics"], m["created_at"], now()))
+            self.c.execute("UPDATE batch_clips SET session = ? WHERE file = ?", (session, file))
+            self.c.execute("DELETE FROM bin WHERE path = ?", (path,))
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
+        self._touch(session)
+        return {"video": file, "name": name, "matches": matched, "moments": len(keep.get("moments", []))}
+
+    def ask_back(self, path: str, session: str | None = None) -> None:
+        """A clip too short to keep, asked back (into `session`, else where its batch is by then): ingest's turn
+        brings it in. Asking again clears the failure of the try before."""
+        self.c.execute("INSERT INTO bin (path, session, asked_at) VALUES (?, ?, ?) ON CONFLICT (path) DO UPDATE SET "
+                       "session = COALESCE(excluded.session, bin.session), asked_at = excluded.asked_at, error = NULL",
+                       (path, session, now()))
+
+    def bin_failed(self, path: str, error: str, first: bool = False) -> None:
+        """A clip asked back did not come: why (with `first`, only when no reason is noted yet)."""
+        self.c.execute(f"UPDATE bin SET error = {'COALESCE(error, ?)' if first else '?'} WHERE path = ?", (error, path))
+
+    def forget_bin(self, paths: list[str]) -> None:
+        self.c.executemany("DELETE FROM bin WHERE path = ?", [(p,) for p in paths])
+
+    def rehome_bin(self, session: str, into: str) -> None:
+        """The deleted clips of a session merged into another come back into the other."""
+        self.c.execute("UPDATE bin SET session = ? WHERE session = ?", (into, session))
 
     # ---- editing sessions -------------------------------------------------------------------------------------
 
@@ -424,7 +513,7 @@ class Db:
         try:
             self.c.execute("INSERT INTO sessions (name, date, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                            (new, new[:10], row["note"], row["created_at"], now()))
-            for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares"):
+            for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares", "bin"):
                 self.c.execute(f"UPDATE {t} SET session = ? WHERE session = ?", (new, old))
             self.c.execute("UPDATE videos SET original = replace(original, ?, ?) WHERE session = ? AND original LIKE ?",
                            (f"originals/{old}/", f"originals/{new}/", new, f"originals/{old}/%"))   # the folder moves too

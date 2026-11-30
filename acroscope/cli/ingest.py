@@ -3,7 +3,7 @@
 import sys
 
 from .. import ingest
-from ..ingest import recut
+from ..ingest import recut, trash
 from ..store import sessions
 from .common import _session, out
 
@@ -64,6 +64,29 @@ def cmd_devices(a):
         print(f"  {d['id']:12} {state:18} {d['name']}  (since {d['created_at'][:10]}, {seen})")
 
 
+def cmd_bin(a):
+    if a.action == "restore":
+        if not a.item:
+            sys.exit("bin restore <id> [--to <session>]")
+        if sessions.remote():
+            sys.exit("bin restore runs where the data is: on the server (unset ACROSCOPE_URL there)")
+        return out(trash.bring_back(a.item, a.to, log=lambda m: print(m, file=sys.stderr)))
+    rows = trash.items()
+    if a.json:
+        return out(rows)
+    if not rows:
+        return print("the bin is empty")
+    for it in rows:
+        if it["kind"] == "short":
+            length = '?' if it['length'] is None else f"{it['length']:.1f}"
+            why = f"too short ({length} s), batch {it['batch']}"
+        else:
+            why = f"deleted, with {it['moments']} moments and {it['matches']} matches"
+        left = "last day" if not it["left"] else f"{it['left']} days left"
+        state = f"  ERROR {it['error']}" if it.get("error") else "  (asked back)" if it.get("asked") else ""
+        print(f"  {it['id']}  {it['name']} {why} -> {it['session']}  {left}{state}")
+
+
 def cmd_recut(a):
     out(recut.recut(_session(a.session), a.clip, log=lambda m: print(m, file=sys.stderr)))
 
@@ -73,6 +96,10 @@ def add(sp) -> None:
     p = sp.add_parser("inbox", help="the batches in inbox/ and their status"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_inbox)
     p = sp.add_parser("ingest", help="consume inbox batches now (all pending ones, or the named ones); the server does this on its own")
     p.add_argument("batches", nargs="*"); p.set_defaults(f=cmd_ingest)
+    p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> brings one back")
+    p.add_argument("action", nargs="?", choices=["restore"]); p.add_argument("item", nargs="?")
+    p.add_argument("--to", help="the session a clip comes back into (else the one it went from, or its batch's)")
+    p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_bin)
     p = sp.add_parser("recut", help="compress a clip again from its kept original (a cut that took real footage); its moments and matches move with it")
     p.add_argument("session"); p.add_argument("clip"); p.set_defaults(f=cmd_recut)
     p = sp.add_parser("devices", help="the devices that may upload through the drop: list them, add <name> (prints its token, once), revoke <id>")

@@ -75,6 +75,7 @@ class PlayerTest(unittest.TestCase):
                 "2026-10-16-zero": ["2026-10-16_001.mp4", "2026-10-16_002.mp4"],
                 "2026-10-16-quick": ["2026-10-16_001.mp4", "2026-10-16_002.mp4", "2026-10-16_003.mp4"],
                 "2026-10-16-two": ["2026-10-16_001.mp4", "2026-10-16_002.mp4"],
+                "2026-10-17-bin": ["2026-10-17_001.mp4", "2026-10-17_002.mp4"],
                 "2026-10-04-share": [],                                          # a real clip, made below: sharing renders it
                 "2026-10-04-sugg": ["2026-10-04_002.mp4"]}                      # a scripted arm with two attempts: suggestions
     SHARE = "2026-10-04-share"
@@ -1142,7 +1143,62 @@ class PlayerTest(unittest.TestCase):
         page.click("[data-rm='2026-10-12_002.mp4']")
         page.wait_for_function("() => S.videos.length === 1")
         self.assertEqual(page.locator(".clip").count(), 1)
-        self.assertEqual([p.name for p in (self.data / "trash").rglob("*.mp4")], ["2026-10-12_002.mp4"])
+        self.assertEqual([p.name for p in (self.data / "trash").glob("*/2026-10-12-del/*.mp4")], ["2026-10-12_002.mp4"])
+
+    # ---- the bin tab ---------------------------------------------------------------------------------------------
+
+    def test_the_bin_says_why_and_brings_a_clip_back(self):
+        """A deleted clip and one too short to keep, each with why it is there and the days it has left; the deleted
+        one comes back at once with its moment, the short one is asked back and says so until the server's turn."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        S, today = "2026-10-17-bin", datetime.now(timezone.utc).date().isoformat()
+        self.api.tag(S, "2026-10-17_002.mp4", 1, 2, "a roll", ["roll"])
+        self.api.delete_clip(S, "002")
+        short = self.data / "trash" / today / S / "short" / "VID0003.mov"
+        short.parent.mkdir(parents=True)
+        short.write_bytes(b"x")
+        db = Db(self.root / "t.db")
+        db.set_batch("20261017-120000-bin", status="done", session=S)
+        db.add_batch_clip("20261017-120000-bin", "VID0003.mov", "", S, trash=str(short.relative_to(self.data)), length=3.04)
+        page = self.open(S)
+        page.click("aside .tab[data-tab=bin]")
+        page.wait_for_function("() => document.querySelectorAll('#bin .batch').length >= 2")
+        rows = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#bin .batch')].map(e => [e.querySelector('.id').textContent, e.innerText]))")
+        self.assertIn(f"deleted {today}, with 1 moment", rows["2026-10-17_002"])
+        self.assertIn(f"→ {S} · 7 days left", rows["2026-10-17_002"])
+        self.assertIn("too short to keep (3.0 s)", rows["VID0003.mov"])
+        self.assertIn(f"({len(rows)})", page.inner_text("aside .tab[data-tab=bin]"))
+        page.click("#bin .batch:has(.id:text-is('2026-10-17_002')) [data-play]")
+        src = page.get_attribute("#bin .batch:has(.id:text-is('2026-10-17_002')) video", "src")
+        self.assertRegex(src, r"^/api/bin/[0-9a-f]{10}/play$")
+        page.click("#bin .batch:has(.id:text-is('2026-10-17_002')) [data-back]")
+        page.wait_for_function("() => S.videos.length === 2 && S.moments.length === 1")
+        self.assertEqual(page.locator(".clip").count(), 2)
+        self.assertEqual(self.api.load(S)["moments"][0]["title"], "a roll")
+        page.wait_for_function("() => !document.querySelector('#bin .batch .id') || ![...document.querySelectorAll('#bin .batch .id')].some(e => e.textContent === '2026-10-17_002')")
+        page.click("#bin .batch:has(.id:text-is('VID0003.mov')) [data-back]")
+        page.wait_for_function("() => /coming back/.test(document.querySelector('#bin').innerText)")
+        self.assertEqual(page.locator("#bin .batch:has(.id:text-is('VID0003.mov')) [data-back]").count(), 0)
+        self.assertTrue(db.bin_rows()[str(short.relative_to(self.data))]["asked_at"])
+        short.unlink()                                                     # the server's turn took it: the page says where it went
+        page.evaluate("renderBin()")
+        page.wait_for_function(f"() => document.getElementById('status').textContent === 'VID0003.mov is back in {S}'")
+
+    def test_the_phone_tab_bar_holds_the_bin(self):
+        """Six tabs at the phone's width: each label inside its tab, none pushed off the screen, and a gap between
+        one label and the next (without one, "moments" and "suggested" read as one word)."""
+        page = self.open("2026-10-13-phone", PHONE)
+        r = page.evaluate("""() => [...document.querySelectorAll('#mtabs span')].map(e => {
+          const b = e.getBoundingClientRect(), rg = document.createRange(); rg.selectNodeContents(e); const t = rg.getBoundingClientRect();
+          return {t: e.textContent, fits: e.scrollWidth <= e.clientWidth, right: b.right, inner: innerWidth, l: t.left, r: t.right}; })""")
+        self.assertEqual([x["t"] for x in r], ["clips", "moments", "suggested", "logs", "inbox", "bin"])
+        for x in r:
+            self.assertTrue(x["fits"] and x["right"] <= x["inner"] + 0.5, x)
+        for a, b in zip(r, r[1:]):
+            self.assertGreaterEqual(b["l"] - a["r"], 8, (a["t"], b["t"]))
+        page.click("#mtabs [data-mtab=bin]")
+        self.assertTrue(page.is_visible("#bin"))
 
 
     # ---- the logs tab: automatch, move, remove -------------------------------------------------------------------
