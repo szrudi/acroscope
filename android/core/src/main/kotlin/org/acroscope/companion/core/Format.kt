@@ -31,7 +31,10 @@ object Format {
         "failed" -> "failed: ${s.error ?: "no reason given"}"
         "done" -> {
             val what = listOfNotNull(if (s.clips.isNotEmpty()) count(s.clips.size, "clip") else null, if (s.logs.isNotEmpty()) count(s.logs.size, "log") else null).joinToString(", ")
-            if (what.isEmpty()) "done" else "done: $what" + (s.session?.takeIf { it != filed }?.let { " in $it" } ?: "")
+            val since = listOfNotNull(if (s.gone.isNotEmpty()) count(s.gone.size, "clip") + " deleted since" else null,
+                if (s.short.isNotEmpty()) count(s.short.size, "clip") + " too short (in the server's trash)" else null).joinToString(", ")
+            val here = if (what.isEmpty()) null else what + (s.session?.takeIf { it != filed }?.let { " in $it" } ?: "")
+            listOfNotNull(here, since.ifEmpty { null }).joinToString("; ").let { if (it.isEmpty()) "done" else "done: $it" }
         }
         else -> s.status
     }

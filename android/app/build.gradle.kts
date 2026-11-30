@@ -13,8 +13,8 @@ android {
         applicationId = "org.acroscope.companion"
         minSdk = 33
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.14"
+        versionCode = 17
+        versionName = "0.3.15"
     }
     signingConfigs {
         // the debug key, in the repo on purpose: a debug build from any machine or from CI then updates the one on

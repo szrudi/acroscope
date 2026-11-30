@@ -66,7 +66,9 @@ What it does now (0.3):
   batch is deleted when the server reports it done, not when the upload ends: the server is looked in on
   afterwards, also with the app closed. A failed batch can be tried again on the server from here. The section
   with the server shows the five newest batches, and older ones only while the server has not finished them (failed,
-  or still on them); the rest are behind **Show N more…**.
+  or still on them); the rest are behind **Show N more…**. A finished batch says what became of it since, each time
+  the server is asked: the session its clips are in now (merged or moved on the server), and how many were deleted
+  there since or were too short to keep (under 8.5 s, in the server's trash).
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
   screen; what went wrong stays until the next try.

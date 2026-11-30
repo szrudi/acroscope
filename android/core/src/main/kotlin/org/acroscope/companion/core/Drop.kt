@@ -116,7 +116,8 @@ class DropClient(
     private fun status(what: String, o: JsonObject): ServerStatus = read(what) {
         val result = o["result"] as? JsonObject
         fun names(key: String) = (result?.get(key) as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList()
-        ServerStatus(o["status"]!!.jsonPrimitive.content, o["session"]?.jsonPrimitive?.contentOrNull, o["error"]?.jsonPrimitive?.contentOrNull, names("clips"), names("logs"))
+        ServerStatus(o["status"]!!.jsonPrimitive.content, o["session"]?.jsonPrimitive?.contentOrNull, o["error"]?.jsonPrimitive?.contentOrNull,
+            names("clips"), names("logs"), names("gone"), names("short"))
     }
 
     private fun path(batch: String) = "/drop/batches/$batch"

@@ -191,11 +191,11 @@ class DropClientTest {
     fun `a batch's status is read with what it became`() {
         respond = { x, _ ->
             x.answer(200, body = """[{"id": "$b", "status": "done", "session": "2026-12-12-whoop-race", "error": null, "progress": null,
-                "result": {"clips": ["2026-12-12_001", "2026-12-12_002"], "logs": ["x.bbl"]}, "clips": 2, "logs": 1},
+                "result": {"clips": ["2026-12-12_001", "2026-12-12_002"], "logs": ["x.bbl"], "gone": ["VID00004.mov"], "short": ["VID00005.mov"]}, "clips": 2, "logs": 1},
                 {"id": "20261212-100000-zz99zz", "status": "failed", "session": null, "error": "ValueError: VID00003.mov: moov atom not found", "result": null, "clips": 1, "logs": 0}]""")
         }
         assertEquals(mapOf(
-            b to ServerStatus("done", "2026-12-12-whoop-race", null, listOf("2026-12-12_001", "2026-12-12_002"), listOf("x.bbl")),
+            b to ServerStatus("done", "2026-12-12-whoop-race", null, listOf("2026-12-12_001", "2026-12-12_002"), listOf("x.bbl"), listOf("VID00004.mov"), listOf("VID00005.mov")),
             "20261212-100000-zz99zz" to ServerStatus("failed", null, "ValueError: VID00003.mov: moov atom not found"),
         ), client.batches())
     }
