@@ -146,6 +146,7 @@ def merge_sessions(session: str, into: str) -> dict:
     if s.get("note"):
         t = sessions.load(into).get("note", "")
         sessions.store().set_note(into, (t + "\n" + s["note"]).strip())
+    sessions.store().rehome_batches(session, into)
     sessions.store().delete_session(session)
     for d in (VIDEOS_DIR / session, VIDEOS_DIR.parent / "originals" / session):
         if d.is_dir() and not any(d.iterdir()):

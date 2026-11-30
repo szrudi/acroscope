@@ -55,7 +55,7 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
-  `error` from ingest is told without its folders, `drop._public`). The
+  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) not at all, `drop._public`). The
   server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a

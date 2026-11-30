@@ -318,7 +318,7 @@ def _public(b: dict) -> dict:
     """A batch as its device is told of it: not who handed it in, and what went wrong without where. Ingest keeps the
     system's own words for a failure and the inbox shows them whole; they name the folders the server keeps things
     in. Those come out, the file's own name stays, and it is kept short."""
-    told = {k: v for k, v in b.items() if k != "device"}
+    told = {k: v for k, v in b.items() if k not in ("device", "retried")}      # a failure a retry answered: the inbox's
     if told.get("error"):
         said = _QUOTED.sub(lambda m: m[0][0] + (m[1] if m[1] is not None else m[2]) + m[0][0], str(told["error"]))
         for root in sorted({str(DATA_DIR), str(CACHE_DIR)}, key=len, reverse=True):     # by name: a space may be in one
@@ -389,7 +389,7 @@ def retry(device: str, batch: str) -> dict:
         raise FileNotFoundError(f"{batch}: no such batch")
     if row["status"] != "failed":
         raise Conflict(f"{batch} is {row['status']}: only a failed batch is tried again")
-    db.set_batch(batch, status="pending", error=None)
+    db.retry_batch(batch)
     return _status(batch)
 
 

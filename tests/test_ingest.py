@@ -32,6 +32,12 @@ def make_clip(path: Path, middle: str = "static") -> None:
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
+def make_short_clip(path: Path, seconds: float) -> None:
+    """`seconds` of colour bars in a .mov like the Cobra's: what the DVR records when it starts and stops on the ground."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=d={seconds}:s=160x120:r=30",
+                    "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", str(path)], check=True)
+
+
 def make_breakup_clip(path: Path) -> None:
     """A signal that breaks up all through a flight: 2 s of bars and 6 s of static, seven times, then 2 s of bars.
     compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original."""
@@ -354,13 +360,16 @@ class IngestTest(_Scratch):
         self.assertEqual(list((self.data / "videos").glob("*/*")), [])
         self.assertEqual(db.batch_clips("b3"), {})
         make_clip(b / "VID0001.mov")                                 # the laptop pushes a good copy
-        db.set_batch("b3", status="pending", error=None)             # what POST /api/inbox/b3/retry does
+        said = db.batch("b3")["error"]
+        db.retry_batch("b3")                                         # what POST /api/inbox/b3/retry does
         self.assertEqual([b["id"] for b in json.loads(self.cli("inbox", "--json").stdout) if b["status"] == "pending"], ["b3"])
+        self.assertEqual((db.batch("b3")["error"], db.batch("b3")["retried"]), (None, said))   # the failure it answers, kept
         r = self.cli("ingest")                                       # no batch named: the pending ones
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(json.loads(r.stdout)["clips"]), 2)
         self.assertEqual(sorted(db.batch_clips("b3")), ["VID0001.mov", "VID0002.mov"])
         self.assertFalse(b.exists())
+        self.assertEqual(db.batch("b3")["retried"], said)             # still there once the batch is done
 
     def test_recut_from_the_original(self):
         """A clip cut by the old detector (dusk taken for static, 2026-10-14 schammer 018 and 022) is compressed again
@@ -704,9 +713,121 @@ db.Db.add_batch_clip = add"""
         self.assertFalse((b / "VID0001.mov").exists())                   # in
         make_clip(b / "VID0002.mov")                                     # the laptop pushes a good copy, and a new manifest
         (b / ".done").write_text(json.dumps({"files": dict(sizes, **{"VID0002.mov": (b / "VID0002.mov").stat().st_size})}))
-        r = self.cli("ingest", "man")
+        failed = Db(self.root / "t.db").batch("man")["error"]
+        r = self.cli("ingest", "man")                                     # run again by hand: no retry asked for
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_consistent(self.root / "t.db", "man", 2)
+        db = Db(self.root / "t.db")
+        self.assertEqual(len(db.batch("man")["result"]["clips"]), 2)       # the first run's clip and the second's
+        self.assertEqual(db.batch("man")["retried"], failed)
+        self.assertIn("tried again after: " + failed, self.cli("inbox").stdout)
+
+    def test_a_retry_with_nothing_left_to_do_keeps_what_the_batch_brought(self):
+        """The run brings every clip in and dies before it can say it is done; the retry finds nothing to do. The
+        batch's record is still every clip it brought, not the none the retry brought (it said 0 clips)."""
+        b = self.two_clip_batch("late2")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "late"}))
+        r = self.run_patched("late2", "ingest._cli = lambda *a: 0\ndef tidy(work):\n    os._exit(9)\ningest._tidy = tidy")
+        self.assertEqual(r.returncode, 9, r.stderr)
+        r = self.cli("ingest", "late2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.batch("late2")["result"], {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": []})
+        stored = json.loads(db.c.execute("SELECT result FROM batches WHERE id = 'late2'").fetchone()[0])
+        self.assertEqual(stored["clips"], ["2026-10-11_001", "2026-10-11_002"])     # what the run writes down, too
+        self.assertEqual(json.loads(self.cli("inbox", "--json").stdout)[0]["clips"], 2)
+
+    def test_the_record_follows_its_clips(self):
+        """Filed under the wrong name, merged into the right one, then a clip deleted: the batch says where its
+        clips and its log are now and which went, whoever asks (the inbox, the CLI, the device that sent it)."""
+        b = self.two_clip_batch("wrong")
+        (b / "BTFL_wrong.bbl").write_bytes(b"x")
+        side = json.dumps({"date": "2026-10-11", "session": "wrong"})
+        (b / "import.json").write_text(side)
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        r = self.run_patched("wrong", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.batch("wrong")["session"], "2026-10-11-wrong")
+        r = self.cli("session", "merge", "2026-10-11-wrong", "2026-10-11-right")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = db.batch("wrong")
+        self.assertEqual((b["session"], b["result"]),
+                         ("2026-10-11-right", {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": ["BTFL_wrong.bbl"]}))
+        r = self.cli("session", "delete", "2026-10-11-right", "002")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(db.batch("wrong")["result"],
+                         {"clips": ["2026-10-11_001"], "logs": ["BTFL_wrong.bbl"], "gone": ["VID0002.mov"]})
+        row = next(x for x in json.loads(self.cli("inbox", "--json").stdout) if x["id"] == "wrong")
+        self.assertEqual((row["session"], row["clips"], row["logs"]), ("2026-10-11-right", 1, 1))
+        self.assertIn("1 deleted", self.cli("inbox").stdout)
+        r = self.cli("session", "delete", "2026-10-11-right", "001")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db.ensure_session("2026-10-11-other", "2026-10-11")
+        db.move_log("2026-10-11-right", "BTFL_wrong.bbl", "2026-10-11-other")
+        self.assertEqual(db.batch("wrong")["session"], "2026-10-11-other")    # the log is all it has left there
+        r = self.cli("detach", "2026-10-11-other", "BTFL_wrong.bbl")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = db.batch("wrong")                                             # nothing left: where the merge put it
+        self.assertEqual((b["session"], b["result"]), ("2026-10-11-right", {"clips": [], "logs": [], "gone": ["VID0001.mov", "VID0002.mov"]}))
+        self.assertEqual([x["id"] for x in db.batches()], ["wrong"])        # every batch, in its order, as before
+
+    def test_a_batch_is_where_most_of_it_is_and_keeps_the_logs_noted_before(self):
+        """A batch whose clips went two ways is filed where most of them are; a batch from before its run noted its
+        logs keeps the ones the run wrote down while they are still attached."""
+        db = Db(self.root / "t.db")
+        db.set_batch("split", status="done", session="2026-10-11-a", result={"clips": [], "logs": ["BTFL_old.bbl"]})
+        for i in (1, 2, 3):
+            db.record_ingested("split", f"VID000{i}.mov", "2026-10-11-a", f"c000000000{i}.mp4", f"2026-10-11_00{i}", 10.0, "h264")
+        db.attach("2026-10-11-a", "BTFL_old.bbl")
+        db.move_clip("2026-10-11-a", "c0000000001.mp4", "2026-10-11-b")
+        b = db.batch("split")
+        self.assertEqual((b["session"], b["result"]), ("2026-10-11-a", {"clips": ["2026-10-11_001", "2026-10-11_002", "2026-10-11_003"], "logs": ["BTFL_old.bbl"]}))
+        db.detach("2026-10-11-a", "BTFL_old.bbl")
+        db.move_clip("2026-10-11-a", "c0000000002.mp4", "2026-10-11-b")
+        b = db.batch("split")
+        self.assertEqual((b["session"], b["result"]["logs"]), ("2026-10-11-b", []))
+
+    def test_a_clip_under_eight_and_a_half_seconds_goes_to_the_trash(self):
+        """A few seconds the DVR recorded on the ground (Rudi deleted such clips by hand after each upload): not
+        compressed, not numbered, its file into trash/<today>/<session>/short/ for the trash's days, and the
+        batch says which went there. The clips around it are numbered as if it had not been there."""
+        b = self.data / "inbox" / "short"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 4)
+        make_clip(b / "VID0002.mov")
+        make_short_clip(b / "VID0003.mov", 8)
+        make_short_clip(b / "VID0004.mov", 8.5)                              # not under: kept
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "short"}))
+        sizes = {f.name: f.stat().st_size for f in b.iterdir()}
+        (b / ".done").write_text(json.dumps({"files": sizes}))
+        r = self.run_patched("short", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        S = "2026-10-11-short"
+        db = Db(self.root / "t.db")
+        self.assertEqual([v["name"] for v in db.load(S)["videos"]], ["2026-10-11_001", "2026-10-11_002"])
+        today = datetime.now(timezone.utc).date().isoformat()
+        binned = self.data / "trash" / today / S / "short"
+        self.assertEqual({p.name: p.stat().st_size for p in binned.iterdir()}, {n: sizes[n] for n in ("VID0001.mov", "VID0003.mov")})
+        self.assertEqual(len(list((self.data / "originals" / S).iterdir())), 2)
+        self.assertEqual(db.batch("short")["result"],
+                         {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [], "short": ["VID0001.mov", "VID0003.mov"]})
+        self.assertFalse(b.exists())
+        notes = db.c.execute("SELECT source, file, trash, length FROM batch_clips WHERE batch = 'short' AND file = '' ORDER BY source").fetchall()
+        self.assertEqual([(n["source"], n["trash"]) for n in notes],
+                         [(n, f"trash/{today}/{S}/short/{n}") for n in ("VID0001.mov", "VID0003.mov")])
+        self.assertEqual([round(n["length"]) for n in notes], [4, 8])
+        self.assertIn("2 too short", self.cli("inbox").stdout)
+        # the same name from another card the same day does not overwrite the first
+        b2 = self.data / "inbox" / "short2"
+        b2.mkdir()
+        make_short_clip(b2 / "VID0001.mov", 3)
+        (b2 / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "short"}))
+        (b2 / ".done").write_text("")
+        r = self.run_patched("short2", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in binned.iterdir()), ["VID0001-2.mov", "VID0001.mov", "VID0003.mov"])
+        self.assertEqual(db.batch("short2")["result"], {"clips": [], "logs": [], "short": ["VID0001.mov"]})
 
 
     def test_a_log_after_its_clips_automatches_them(self):
@@ -856,7 +977,7 @@ encode.compress = compress"""
         c2 = [v["file"] for v in sorted(db.load(S)["videos"], key=lambda v: v["name"])][1]
         self.assertEqual(self.calls()[-1], ["automatch", S, c2, "--write"])
         self.assertEqual(db.batches()[-1]["status"], "done")
-        self.assertEqual(db.batches()[-1]["result"], {"clips": ["2026-10-11_002"], "logs": [LOG]})
+        self.assertEqual(db.batches()[-1]["result"], {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [LOG]})   # both runs'
         self.assertFalse(b.exists())
 
 

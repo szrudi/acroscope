@@ -43,9 +43,14 @@ CREATE TABLE IF NOT EXISTS moments (
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, status TEXT NOT NULL, session TEXT, date TEXT, started_at TEXT, finished_at TEXT,
   error TEXT, progress TEXT, result TEXT,
-  device TEXT);   -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
+  device TEXT,    -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
+  retried TEXT);  -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
+-- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
+-- with the id it got and the session it is in (a move takes the row along), a log by its name in blackbox/, and a
+-- clip too short to keep with no id (file ''), where it went in trash/ and its length
 CREATE TABLE IF NOT EXISTS batch_clips (
   batch TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, source TEXT NOT NULL, file TEXT NOT NULL, session TEXT NOT NULL,
+  trash TEXT, length REAL,
   PRIMARY KEY (batch, source));
 CREATE TABLE IF NOT EXISTS tag_categories (name TEXT PRIMARY KEY, color TEXT NOT NULL, pos INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tags (
@@ -123,9 +128,13 @@ class Db:
             if col not in have:
                 self.c.execute(f"ALTER TABLE videos ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batches)")}
-        for col in ("result", "device"):
+        for col in ("result", "device", "retried"):
             if col not in have:
                 self.c.execute(f"ALTER TABLE batches ADD COLUMN {col} TEXT")
+        have = {r["name"] for r in self.c.execute("PRAGMA table_info(batch_clips)")}
+        for col, decl in (("trash", "TEXT"), ("length", "REAL")):
+            if col not in have:
+                self.c.execute(f"ALTER TABLE batch_clips ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(shares)")}
         for col, decl in (("sticks", "INTEGER"), ("audio", "INTEGER"), ("poster", "REAL")):
             if col not in have:
@@ -463,11 +472,54 @@ class Db:
         return b
 
     def batches(self) -> list[dict]:
-        return [self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")]
+        return self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")])
 
     def batch(self, batch: str) -> dict | None:
         r = self.c.execute("SELECT * FROM batches WHERE id = ?", (batch,)).fetchone()
-        return self._batch(r) if r else None
+        return self._records([self._batch(r)], batch)[0] if r else None
+
+    def _records(self, batches: list[dict], only: str | None = None) -> list[dict]:
+        """A batch's result as it stands now, from what its runs noted (every run's: a retry with nothing left
+        to do does not hide what the run before it brought): its clips by their names where they are now (a move,
+        a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`) and the
+        ones too short to keep (`short`), both by the names they came in under; and the session most of them are
+        in now. A batch with no notes keeps the result its run wrote."""
+        where, args = ("WHERE bc.batch = ?", (only,)) if only else ("", ())
+        notes: dict[str, list] = {}
+        for r in self.c.execute(
+                "SELECT bc.batch, bc.source, bc.file, bc.trash, v.session AS at, v.name FROM batch_clips bc "
+                f"LEFT JOIN videos v ON v.session = bc.session AND v.file = bc.file {where} ORDER BY v.name, bc.source", args):
+            notes.setdefault(r["batch"], []).append(r)
+        if not notes:
+            return batches
+        attached: dict[str, list[str]] = {}                  # a log is found by its file name: it is unique in blackbox/
+        for r in self.c.execute("SELECT session, file FROM blackbox ORDER BY session"):
+            attached.setdefault(r["file"], []).append(r["session"])
+        for b in batches:
+            rows = notes.get(b["id"])
+            if not rows:
+                continue
+            clips, logs, gone, short, at = [], [], [], [], []
+            for r in rows:
+                if r["trash"]:
+                    short.append(r["source"])
+                elif r["source"].lower().endswith(".bbl"):
+                    if r["file"] in attached:
+                        logs.append(r["file"])
+                        at += attached[r["file"]][:1]
+                elif r["at"]:
+                    clips.append(r["name"] or r["file"])
+                    at.append(r["at"])
+                else:
+                    gone.append(r["source"])
+            for f in (b["result"] or {}).get("logs", []):     # a log its run attached before logs were noted
+                if f in attached and f not in logs:
+                    logs.append(f)
+                    at += attached[f][:1]
+            b["result"] = {"clips": clips, "logs": logs, **({"gone": gone} if gone else {}), **({"short": short} if short else {})}
+            if at:
+                b["session"] = max(dict.fromkeys(at), key=at.count)      # the most, the first of a tie
+        return batches
 
     def set_batch(self, batch: str, **fields) -> None:
         allowed = {"status", "session", "date", "started_at", "finished_at", "error", "progress", "result", "device"}
@@ -479,8 +531,23 @@ class Db:
     def batch_clips(self, batch: str) -> dict:
         return {r["source"]: r["file"] for r in self.c.execute("SELECT source, file FROM batch_clips WHERE batch = ?", (batch,))}
 
-    def add_batch_clip(self, batch: str, source: str, file: str, session: str) -> None:
-        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session) VALUES (?, ?, ?, ?)", (batch, source, file, session))
+    def add_batch_clip(self, batch: str, source: str, file: str, session: str, trash: str | None = None, length: float | None = None) -> None:
+        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session, trash, length) VALUES (?, ?, ?, ?, ?, ?)",
+                       (batch, source, file, session, trash, length))
+
+    def run_batch(self, batch: str, started_at: str) -> None:
+        """A run of the batch begins: the failure a run before it left is kept as the one this run answers."""
+        self.set_batch(batch)
+        self.c.execute("UPDATE batches SET status = 'running', started_at = ?, retried = COALESCE(error, retried), error = NULL "
+                       "WHERE id = ?", (started_at, batch))
+
+    def retry_batch(self, batch: str) -> None:
+        """A failed batch back to pending, its failure kept as the one the retry answers (the inbox shows it)."""
+        self.c.execute("UPDATE batches SET status = 'pending', retried = COALESCE(error, retried), error = NULL WHERE id = ?", (batch,))
+
+    def rehome_batches(self, session: str, into: str) -> None:
+        """The batches filed under a session merged into another: theirs is the other now."""
+        self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (into, session))
 
     def record_log(self, batch: str, source: str, session: str, bbl: str) -> None:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the

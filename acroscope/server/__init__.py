@@ -451,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "import"]:
                 return self._json(sessions.import_json(self._body().get("session")))
             if parts[:2] == ["api", "inbox"] and len(parts) == 4 and parts[3] == "retry":
-                sessions.store().set_batch(parts[2], status="pending", error=None)
+                sessions.store().retry_batch(parts[2])
                 return self._json({"ok": True})
             if parts == ["api", "devices"]:                             # pair a device: its token is in this answer only
                 b = self._body()

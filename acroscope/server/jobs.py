@@ -45,11 +45,13 @@ def _background(key: str, fn):
     threading.Thread(target=run, name=key, daemon=True).start()
 
 
-def _cli(*args: str):
+def _cli(*args: str, said: bool = False):
     """Run an acroscope CLI command in a child process. Decoding is pure Python and would hold the GIL for
-    30 s per file inside this server; a child process keeps requests responsive and uses another core."""
+    30 s per file inside this server; a child process keeps requests responsive and uses another core. With
+    `said`, what the child says on stderr goes into the server's log."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
-    subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
+                   stderr=None if said else subprocess.DEVNULL, env=env)
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -187,7 +189,7 @@ def ingest_pending() -> None:
     """One batch at a time, in a child process (ffmpeg, the decoder and the OSD reader live there)."""
     for b in ingest.pending():
         print(f"ingest {b}", flush=True)
-        _cli("ingest", b)
+        _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last
 
 
 def background_scans():
