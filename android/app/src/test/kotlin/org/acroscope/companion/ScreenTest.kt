@@ -228,6 +228,13 @@ class ScreenTest {
     }
 
     @Test
+    fun `the end of the screen names the version of the app on the phone`() {
+        show()
+        assertTrue(Regex("""\d+\.\d+\.\d+(-debug)?""").matches(BuildConfig.VERSION_NAME), BuildConfig.VERSION_NAME)
+        assertEquals("version ${BuildConfig.VERSION_NAME}", text("version").removeSurrounding("[", "]"))
+    }
+
+    @Test
     fun `a card is allowed once, then says what it holds, and start collects it`() {
         w.locked()
         show()

@@ -95,6 +95,7 @@ What it does now (0.3):
   (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
+- **The version** is the last line of the screen (`version 0.3.15-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 

@@ -34,6 +34,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true                               // BuildConfig.VERSION_NAME: the screen names the version
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

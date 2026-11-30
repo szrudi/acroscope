@@ -235,6 +235,10 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         TextButton({ g.session.askServer() }, Modifier.testTag("check")) { Text("Check now") }
                     }
                 }
+                // which build is on the phone, for a check after an install or a report of something odd
+                item(key = "version") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { Dim("version ${BuildConfig.VERSION_NAME}", Modifier.testTag("version")) }
+                }
             }
         }
         linked?.let { code ->
