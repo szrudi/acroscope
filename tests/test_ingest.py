@@ -772,10 +772,13 @@ db.Db.add_batch_clip = add"""
         self.assertEqual((b["session"], b["result"]), ("2026-10-11-right", {"clips": [], "logs": [], "gone": ["VID0001.mov", "VID0002.mov"]}))
         self.assertEqual([x["id"] for x in db.batches()], ["wrong"])        # every batch, in its order, as before
 
-    def test_a_batch_is_where_most_of_it_is_and_keeps_the_logs_noted_before(self):
+    def test_a_batch_is_where_most_of_it_is_and_keeps_what_was_written_before_the_notes(self):
         """A batch whose clips went two ways is filed where most of them are; a batch from before its run noted its
-        logs keeps the ones the run wrote down while they are still attached."""
+        logs keeps the ones the run wrote down while they are still attached, and one with no notes at all (from
+        before them) keeps the result its run wrote."""
         db = Db(self.root / "t.db")
+        db.set_batch("old", status="done", session="2026-10-10-x", result={"clips": ["2026-10-10_001"], "logs": ["BTFL_x.bbl"]})
+        self.assertEqual(db.batch("old")["result"], {"clips": ["2026-10-10_001"], "logs": ["BTFL_x.bbl"]})
         db.set_batch("split", status="done", session="2026-10-11-a", result={"clips": [], "logs": ["BTFL_old.bbl"]})
         for i in (1, 2, 3):
             db.record_ingested("split", f"VID000{i}.mov", "2026-10-11-a", f"c000000000{i}.mp4", f"2026-10-11_00{i}", 10.0, "h264")
@@ -787,6 +790,7 @@ db.Db.add_batch_clip = add"""
         db.move_clip("2026-10-11-a", "c0000000002.mp4", "2026-10-11-b")
         b = db.batch("split")
         self.assertEqual((b["session"], b["result"]["logs"]), ("2026-10-11-b", []))
+        self.assertEqual({x["id"]: x["result"] for x in db.batches()}["old"], {"clips": ["2026-10-10_001"], "logs": ["BTFL_x.bbl"]})
 
     def test_a_clip_under_eight_and_a_half_seconds_goes_to_the_trash(self):
         """A few seconds the DVR recorded on the ground (Rudi deleted such clips by hand after each upload): not
