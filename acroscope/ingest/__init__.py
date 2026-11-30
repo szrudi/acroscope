@@ -152,13 +152,18 @@ def process_batch(batch: str, log=print) -> dict:
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
         intake.check_sizes(d, man, set(done_clips) | set(staged))
         date, session = batch_date_session(d, sc)
-        db.ensure_session(session, date)
-        db.set_batch(batch, session=session, date=date)
+        session = db.file_batch(batch, session, date)
+
+        def into() -> None:
+            """The session and its folders come with the first clip kept (a log's note makes the session too): a
+            batch of short clips makes none, nor does a retry with nothing left."""
+            db.ensure_session(session)                                # dated by its name, as a log's note dates it
+            (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
+            (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
+
         entries = intake.batch_entries(d)
         inbox = {f.name for f in entries if intake.CLIP_RE.match(f.name)}
         logs = [f for f in entries if f.name.lower().endswith(".bbl")]
-        (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
-        (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
@@ -176,7 +181,10 @@ def process_batch(batch: str, log=print) -> dict:
         recorded = {v["file"]: v for v in db.load(session)["videos"]}
         for source, file in done_clips.items():
             if source in staged and file in recorded:
+                into()
                 _place(staged.pop(source), work / "out" / file, VIDEOS_DIR / session / file, DATA_DIR / recorded[file]["original"])
+            elif source in staged and not file:                         # noted as too short, not in the trash yet
+                _short(batch, source, staged.pop(source), session, db, log)
         shutil.rmtree(work / "out", ignore_errors=True)                  # half an encode from a run that died
         (work / "out").mkdir(parents=True)
         todo = sorted((inbox | set(staged)) - set(done_clips))
@@ -189,6 +197,7 @@ def process_batch(batch: str, log=print) -> dict:
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
             if _short(batch, source, taken, session, db, log):
                 continue
+            into()
             cid, name = new_id(), names.pop(0)
             prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
             db.set_batch(batch, progress=prog)
@@ -260,14 +269,10 @@ def process_batch(batch: str, log=print) -> dict:
                 f.unlink()
         if not any(d.iterdir()):
             d.rmdir()
-        # what the batch brought, over every run: a retry with nothing left to do still names the clips
-        names = {v["file"]: v.get("name") for v in db.load(session)["videos"]}
-        notes = db.batch_clips(batch)
-        brought = [f for src, f in notes.items() if f and not src.lower().endswith(".bbl")]
-        short = sorted(src for src, f in notes.items() if not f)
-        result = {"clips": sorted(names.get(c, c) for c in brought), "logs": attached, **({"short": short} if short else {})}
+        # what the batch brought, over every run, as the record reads it: a retry with nothing left to do still names the clips
+        result = db.batch(batch)["result"] or {"clips": [], "logs": []}
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
-        return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": short}
+        return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
         _tidy(work)
         db.set_batch(batch, status="failed", finished_at=now().isoformat(), error=f"{type(e).__name__}: {e}")
@@ -276,7 +281,8 @@ def process_batch(batch: str, log=print) -> dict:
 
 def _short(batch: str, source: str, taken: Path, session: str, db, log) -> bool:
     """A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ under the name it came in with (a
-    second one by that name beside it), noted as the batch's with where it went, so a retry passes it by. One
+    second one by that name beside it), noted as the batch's with where it goes, so a retry passes it by. The note
+    first, as a clip's row comes before its files: a retry finds a noted clip still staged and moves it then. One
     ffprobe cannot read is not short: the encode says what is wrong with it."""
     try:
         length = video.probe(taken)["duration"]
@@ -285,9 +291,9 @@ def _short(batch: str, source: str, taken: Path, session: str, db, log) -> bool:
     if length >= SHORT_CLIP:
         return False
     dst = _unique(DATA_DIR / "trash" / now().date().isoformat() / session / "short" / source)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    os.rename(taken, dst)                         # into the trash first: a crash before the note loses the note, not the file
     db.add_batch_clip(batch, source, "", session, trash=str(dst.relative_to(DATA_DIR)), length=length)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(taken, dst)
     log(f"{batch}: {source}: {length:.1f} s, under {SHORT_CLIP} s: into {dst.relative_to(DATA_DIR)}")
     return True
 

@@ -632,3 +632,15 @@ class JobTest(unittest.TestCase):
                     break
                 time.sleep(0.01)
         self.assertEqual(len(calls), 2)
+
+    def test_what_the_ingest_child_says_goes_into_the_servers_log(self):
+        """Ingest's child writes each clip as it goes and a failure whole on stderr, into the server's log (a retry
+        once wiped the only other copy of a failure); the other children stay quiet there."""
+        from unittest import mock
+        from acroscope.server import jobs
+        heard = []
+        with mock.patch.object(jobs.subprocess, "run", lambda cmd, **k: heard.append((cmd[3:], k["stderr"]))), \
+             mock.patch.object(jobs.ingest, "pending", lambda: ["20261011-120000-b"]):
+            jobs.ingest_pending()
+            jobs._cli("automatch", "2026-10-11-x")
+        self.assertEqual(heard, [(["ingest", "20261011-120000-b"], None), (["automatch", "2026-10-11-x"], subprocess.DEVNULL)])
