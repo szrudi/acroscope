@@ -117,18 +117,23 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
     private fun broken(b: Batch, i: Item): String? =
         if (File(store.dir(b.id), i.name).length() != i.size) "${i.name} of ${b.session} is not on the phone as it was collected" else null
 
-    /** Ask the server how the committed batches are doing; a batch it reports done loses its copy on the phone. */
+    /** Ask the server how the committed batches are doing; a batch it reports done loses its copy on the phone. A
+     *  batch done before hears what became of it since (moved, merged, a clip deleted): the same one request. */
     fun refresh() {
         val pairing = store.now.settings.pairing ?: return
         follow(drop(pairing))
     }
 
     private fun follow(server: Drop) {
-        val waiting = store.now.batches.filter { it.stage == Stage.COMMITTED }
-        if (waiting.isEmpty()) return
+        val asked = store.now.batches.filter { it.stage == Stage.COMMITTED || it.stage == Stage.DONE }
+        if (asked.isEmpty()) return
         val said = server.batches()
-        for (b in waiting) {
+        for (b in asked) {
             val status = said[b.id] ?: continue                                  // not this server's: leave it, files and all
+            if (b.stage == Stage.DONE) {                                         // done stays done; what it says of it now
+                if (status.status == "done" && status != b.server) store.updateBatch(b.id) { it.copy(server = status) }
+                continue
+            }
             if (status.status == "done") store.dir(b.id).deleteRecursively()
             store.updateBatch(b.id) { it.copy(stage = if (status.status == "done") Stage.DONE else Stage.COMMITTED, server = status) }
         }

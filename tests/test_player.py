@@ -220,6 +220,37 @@ class PlayerTest(unittest.TestCase):
                         self.assertGreater(r["height"], 20)
                         self.assertAlmostEqual(r["bottom"], r["inner"], delta=1)
 
+    def test_the_inbox_says_what_became_of_a_batch_since(self):
+        """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab
+        says them, the clips by the names they came in under."""
+        from acroscope.store.db import Db
+        db, b = Db(self.root / "t.db"), "20261013-120000-inbx"
+        db.set_batch(b, status="failed", error="OSError: what the first run said")
+        db.retry_batch(b)
+        db.add_batch_clip(b, "VID0001.mov", "c0000000009.mp4", "2026-10-13-phone")
+        db.add_batch_clip(b, "VID0002.mov", "", "2026-10-13-phone", trash="trash/2026-10-13/2026-10-13-phone/short/VID0002.mov", length=3.0)
+        db.set_batch(b, status="done", session="2026-10-13-phone", result={"clips": ["2026-10-13_009"], "logs": []})
+        gone, short = "20261013-130000-gone", "20261013-140000-shrt"          # one of each on its own
+        db.set_batch(gone, status="done", session="2026-10-13-phone")
+        for i in (1, 2):
+            db.add_batch_clip(gone, f"VID000{i}.mov", f"c000000001{i}.mp4", "2026-10-13-phone")
+        db.set_batch(short, status="done", session="2026-10-13-phone")
+        db.add_batch_clip(short, "VID0007.mov", "", "2026-10-13-phone", trash="trash/2026-10-13/2026-10-13-phone/short/VID0007.mov", length=2.0)
+        page = self.open("2026-10-13-phone")
+        rows = page.evaluate("""async () => { await renderInbox();
+          return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.innerText])); }""")
+        row = rows[b]
+        self.assertRegex(row, r"(?<!\d)0 clips")                             # not 10
+        self.assertIn("1 deleted since: VID0001.mov", row)
+        self.assertIn("1 too short to keep: VID0002.mov", row)
+        self.assertIn("tried again after: OSError: what the first run said", row)
+        self.assertNotIn("retry", row)                                    # done: nothing to try again
+        self.assertIn("2 deleted since: VID0001.mov, VID0002.mov", rows[gone])
+        self.assertNotIn("too short", rows[gone])
+        self.assertIn("1 too short to keep: VID0007.mov", rows[short])
+        self.assertNotIn("deleted", rows[short])
+        self.assertNotIn("tried again", rows[short])
+
     def test_no_empty_row_between_the_controls_and_the_pane(self):
         """The readout under the controls is empty until the video reports a time: it takes no room then (it left
         ~32 px of nothing between the buttons and the list); once it reads, it is there."""

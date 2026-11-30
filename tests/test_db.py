@@ -159,6 +159,163 @@ class MigrateTest(unittest.TestCase):
             self.assertEqual(db2.batches()[0]["result"], {"clips": [], "logs": []})
             self.assertEqual(db2.batches()[0]["device"], "d1")
 
+    def test_a_database_from_before_the_short_clips_and_the_kept_failure_opens(self):
+        """The live database has neither `batches.retried` nor `batch_clips.trash`/`length`: a reopen adds them, and a
+        retry and a short clip's note then take them (the record reads `trash` on every inbox listing)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.set_batch("b1", status="failed", error="OSError: the first run")
+            db.c.execute("ALTER TABLE batches DROP COLUMN retried")
+            for col in ("trash", "length"):
+                db.c.execute(f"ALTER TABLE batch_clips DROP COLUMN {col}")
+            db2 = Db(Path(tmp) / "t.db")
+            self.assertTrue(db2.retry_batch("b1"))
+            db2.add_batch_clip("b1", "VID0001.mov", "", "2026-10-11-s", trash="trash/2026-10-11/2026-10-11-s/short/VID0001.mov", length=4.0)
+            b = db2.batches()[0]
+            self.assertEqual((b["status"], b["retried"], b["result"]), ("pending", "OSError: the first run", {"clips": [], "logs": [], "short": ["VID0001.mov"]}))
+            row = db2.c.execute("SELECT trash, length FROM batch_clips").fetchone()
+            self.assertEqual((row["trash"], row["length"]), ("trash/2026-10-11/2026-10-11-s/short/VID0001.mov", 4.0))
+
+
+class BatchRunTest(unittest.TestCase):
+    """A batch's runs: the failure a retry or a run by hand answers is kept, a retry is only for a failed batch."""
+    def test_each_run_keeps_the_failure_it_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            row = lambda: {k: v for k, v in db.batch("b").items() if k in ("status", "started_at", "error", "retried")}
+            db.run_batch("b", "T1")                                         # pushed straight into inbox/: no row before its run
+            self.assertEqual(row(), {"status": "running", "started_at": "T1", "error": None, "retried": None})
+            db.set_batch("b", status="failed", error="e1")
+            self.assertTrue(db.retry_batch("b"))
+            self.assertEqual(row(), {"status": "pending", "started_at": "T1", "error": None, "retried": "e1"})
+            self.assertFalse(db.retry_batch("b"))                          # pending already: a second press changes nothing
+            self.assertEqual(row()["retried"], "e1")
+            db.run_batch("b", "T2")
+            self.assertEqual(row(), {"status": "running", "started_at": "T2", "error": None, "retried": "e1"})
+            db.set_batch("b", status="failed", error="e2")
+            db.run_batch("b", "T3")                                         # by hand, failed again: this failure is the one answered
+            self.assertEqual(row(), {"status": "running", "started_at": "T3", "error": None, "retried": "e2"})
+            db.set_batch("b", status="done")
+            self.assertFalse(db.retry_batch("b"))                          # a stale page's button: done stays done
+            self.assertFalse(db.retry_batch("nothing"))
+            self.assertEqual(row()["status"], "done")
+
+    def test_a_run_the_server_lost_is_failed_and_can_be_tried_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.run_batch("lost", "T1")
+            db.set_batch("lost", progress={"clip": "2026-10-11_002", "step": "compress"})
+            db.set_batch("done", status="done")
+            db.set_batch("waits", status="pending")
+            self.assertEqual(db.fail_interrupted("Interrupted"), ["lost"])
+            self.assertEqual({b["id"]: (b["status"], b["error"], b["progress"]) for b in db.batches()},
+                             {"lost": ("failed", "Interrupted", None), "done": ("done", None, None), "waits": ("pending", None, None)})
+            self.assertTrue(db.retry_batch("lost"))
+            self.assertEqual(db.fail_interrupted("Interrupted"), [])
+
+    def test_a_run_files_the_batch_under_the_session_it_has_and_dates_it_by_that(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.run_batch("b", "T1")
+            self.assertEqual(db.file_batch("b", "2026-10-11-wrong"), "2026-10-11-wrong")
+            db.ensure_session("2026-10-11-wrong")                         # a clip of it came in
+            db.rename_session("2026-10-11-wrong", "2026-10-12-right")
+            self.assertEqual(db.file_batch("b", "2026-10-11-wrong"), "2026-10-12-right")
+            self.assertEqual((db.batch("b")["session"], db.batch("b")["date"]), ("2026-10-12-right", "2026-10-12"))
+
+
+class BatchRecordTest(unittest.TestCase):
+    """What a batch brought, read as it stands now (`Db._records`), on the shapes the ingest tests do not make."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Db(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_log_counts_for_the_batchs_own_session_and_clips_decide(self):
+        """The scan gives a day's logs to every session of that day with none of its own, so a log is attached in
+        several sessions: it counts for the batch's own while it is there, and the clips decide before the logs."""
+        db, P, C, A = self.db, "2026-11-29-park", "2026-11-29-cinema", "2026-11-29-aaa"
+        L1, L2 = "BTFL_BLACKBOX_LOG_Q_20261129_150000_X.bbl", "BTFL_BLACKBOX_LOG_Q_20261129_160000_X.bbl"
+        db.set_batch("clips", status="done", session=P)
+        db.record_log("clips", L1, P, L1)
+        db.record_ingested("clips", "VID0001.mov", P, "c0000000001.mp4", "2026-11-29_001", 30.0, "h264")
+        db.set_batch("logs", status="done", session=P)                     # a log of its own after its clips
+        db.record_log("logs", L2, P, L2)
+        for s in (C, A):                                                    # first by name, before park
+            db.set_blackbox(s, [L1, L2])
+        self.assertEqual({b["id"]: b["session"] for b in db.batches()}, {"clips": P, "logs": P})
+        db.move_clip(P, "c0000000001.mp4", C)
+        self.assertEqual(db.batch("clips")["session"], C)                  # its one clip is there now; its log stays in park
+        db.detach(P, L2)
+        db.detach(A, L2)
+        self.assertEqual(db.batch("logs")["session"], C)                   # out of its own: where it is still attached
+
+    def test_a_tie_goes_to_the_first_clip_and_logs_are_known_whatever_their_case_or_new_name(self):
+        db, A, B = self.db, "2026-11-29-a", "2026-11-29-b"
+        db.set_batch("t", status="done", session=A)
+        db.record_ingested("t", "VID0001.mov", A, "c0000000001.mp4", "2026-11-29_001", 30.0, "h264")
+        db.record_ingested("t", "VID0002.mov", A, "c0000000002.mp4", "2026-11-29_002", 30.0, "h264")
+        db.record_log("t", "LOUD.BBL", B, "LOUD.BBL")                      # a card that shouts
+        db.record_log("t", "BTFL_x.bbl", B, "BTFL_x-2.bbl")               # a log by that name was there: renamed on arrival
+        db.move_clip(A, "c0000000001.mp4", B)
+        b = db.batch("t")
+        self.assertEqual((b["session"], b["result"]), (B, {"clips": ["2026-11-29_001", "2026-11-29_002"], "logs": ["BTFL_x-2.bbl", "LOUD.BBL"]}))
+        db.move_clip(A, "c0000000002.mp4", "2026-11-29-c")
+        db.move_clip(B, "c0000000001.mp4", "2026-11-29-c")
+        db.rename_session("2026-11-29-c", "2026-11-29-d")
+        self.assertEqual(db.batch("t")["session"], "2026-11-29-d")         # a rename takes them along
+        db.move_clip("2026-11-29-d", "c0000000002.mp4", "2026-11-29-e")
+        self.assertEqual(db.batch("t")["session"], "2026-11-29-d")         # one clip each way: the first's, though both logs are in b
+
+    def test_a_merged_batchs_log_counts_where_the_merge_put_it(self):
+        """The note still names the session the log came into; merged away, the batch's own is the merge's."""
+        db, P, Z, L = self.db, "2026-11-29-park", "2026-11-29-zoo", "BTFL_BLACKBOX_LOG_Q_20261129_160000_X.bbl"
+        db.set_batch("logs", status="done", session=P)
+        db.record_log("logs", L, P, L)
+        db.set_blackbox("2026-11-29-aaa", [L])                              # the scan gave it to another session of the day
+        db.ensure_session(Z)
+        db.attach(Z, L)                                                     # what a merge does: the logs into the other session,
+        db.rehome_batches(P, Z)                                             # the batches along, the session gone
+        db.delete_session(P)
+        self.assertEqual(db.batch("logs")["session"], Z)
+
+    def test_with_no_clip_left_a_batch_is_where_its_logs_are_one_written_before_the_notes_too(self):
+        db, A, B = self.db, "2026-11-29-a", "2026-11-29-b"
+        db.set_batch("old", status="done", session=A, result={"clips": ["2026-11-29_001"], "logs": ["BTFL_old.bbl"]})
+        db.record_ingested("old", "VID0001.mov", A, "c0000000001.mp4", "2026-11-29_001", 30.0, "h264")
+        db.set_blackbox(B, ["BTFL_old.bbl"])                                # attached in b alone, by hand
+        self.assertEqual(db.batch("old")["session"], A)                    # the clip decides
+        db.delete_clip(A, "c0000000001.mp4")
+        b = db.batch("old")
+        self.assertEqual((b["session"], b["result"]), (B, {"clips": [], "logs": ["BTFL_old.bbl"], "gone": ["VID0001.mov"]}))
+
+    def test_with_no_clip_left_a_batch_stays_in_its_own_session_while_a_log_of_it_is_there(self):
+        """Whatever its logs are called: one of two in its own session is enough, though the other session has both."""
+        db, C, D = self.db, "2026-11-29-c", "2026-11-29-d"
+        for first, second in (("BTFL_a.bbl", "BTFL_b.bbl"), ("BTFL_b.bbl", "BTFL_a.bbl")):
+            with self.subTest(first):
+                bid = f"logs-{first}"
+                db.set_batch(bid, status="done", session=C)
+                db.record_log(bid, first, C, first)
+                db.record_log(bid, second, C, second)
+                db.set_blackbox(D, ["BTFL_a.bbl", "BTFL_b.bbl"])
+                db.detach(C, second)
+                self.assertEqual(db.batch(bid)["session"], C)
+                db.detach(C, first)
+                self.assertEqual(db.batch(bid)["session"], D)               # none there now: where most of them are
+                db.set_blackbox(C, [])
+                db.c.execute("DELETE FROM detached")
+        # out of its own session: where most of its logs are, each counted in every session it is attached to
+        db.set_batch("two", status="done", session="2026-11-29-own")
+        db.record_log("two", "BTFL_c.bbl", "2026-11-29-own", "BTFL_c.bbl")
+        db.record_log("two", "BTFL_d.bbl", "2026-11-29-own", "BTFL_d.bbl")
+        db.set_blackbox("2026-11-29-x", ["BTFL_c.bbl"])
+        db.set_blackbox("2026-11-29-y", ["BTFL_c.bbl", "BTFL_d.bbl"])
+        db.set_blackbox("2026-11-29-own", [])
+        self.assertEqual(db.batch("two")["session"], "2026-11-29-y")
+
 
 class DeviceTest(unittest.TestCase):
     """The devices that may upload through the drop (#75)."""

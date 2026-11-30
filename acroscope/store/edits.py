@@ -94,11 +94,12 @@ def _move_clip(session: str, v: dict, to: str) -> None:
         src.rename(dst)
     if v.get("original"):
         o = DATA_DIR / v["original"]
+        no = DATA_DIR / "originals" / to / o.name
         if o.exists():
-            no = DATA_DIR / "originals" / to / o.name
             no.parent.mkdir(parents=True, exist_ok=True)
             o.rename(no)
-            sessions.store().set_video_fields(session, file, original=str(no.relative_to(DATA_DIR)))
+        # its place in the new session either way: an original ingest has not put in place yet goes there on the retry
+        sessions.store().set_video_fields(session, file, original=str(no.relative_to(DATA_DIR)))
     sessions.store().move_clip(session, file, to)
 
 
@@ -146,6 +147,7 @@ def merge_sessions(session: str, into: str) -> dict:
     if s.get("note"):
         t = sessions.load(into).get("note", "")
         sessions.store().set_note(into, (t + "\n" + s["note"]).strip())
+    sessions.store().rehome_batches(session, into)
     sessions.store().delete_session(session)
     for d in (VIDEOS_DIR / session, VIDEOS_DIR.parent / "originals" / session):
         if d.is_dir() and not any(d.iterdir()):

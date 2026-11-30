@@ -632,3 +632,32 @@ class JobTest(unittest.TestCase):
                     break
                 time.sleep(0.01)
         self.assertEqual(len(calls), 2)
+
+    def test_what_the_ingest_child_says_goes_into_the_servers_log(self):
+        """Ingest's child writes each clip as it goes and a failure whole on stderr, into the server's log (a retry
+        once wiped the only other copy of a failure); the other children stay quiet there."""
+        from unittest import mock
+        from acroscope.server import jobs
+        heard = []
+        with mock.patch.object(jobs.subprocess, "run", lambda cmd, **k: heard.append((cmd[3:], k["stderr"]))), \
+             mock.patch.object(jobs.ingest, "pending", lambda: ["20261011-120000-b"]):
+            jobs.ingest_pending()
+            jobs._cli("automatch", "2026-10-11-x")
+        self.assertEqual(heard, [(["ingest", "20261011-120000-b"], None), (["automatch", "2026-10-11-x"], subprocess.DEVNULL)])
+
+    def test_a_run_the_last_server_left_running_is_failed_at_start(self):
+        """A redeploy during an ingest takes its child along: the batch said "running" for good, with no error and
+        so no retry. At the next start it is failed, saying why, and either retry takes it."""
+        from unittest import mock
+        from acroscope.server import jobs
+        from acroscope.store.db import Db
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.ensure_session("2026-10-11-x")                               # not a first start: nothing to import
+            db.run_batch("lost", "T1")
+            db.set_batch("kept", status="done")
+            with mock.patch.object(jobs.sessions, "store", lambda: db), mock.patch.object(jobs.sessions, "remote", lambda: False):
+                jobs.first_start()
+            self.assertEqual({b["id"]: (b["status"], b["error"]) for b in db.batches()},
+                             {"lost": ("failed", "Interrupted: the server stopped during the run"), "kept": ("done", None)})
+            self.assertTrue(db.retry_batch("lost"))

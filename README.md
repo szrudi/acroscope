@@ -44,6 +44,9 @@ drop/<device>/<batch>/                       what a paired device has sent of a 
 originals/<session>/<id>.mov                 the originals, kept 90 days after the compressed clip verified
 originals/.ingest/<batch>/                   a batch's clips taken out of the inbox and their encodes, until each is in place
                                              (what a crashed ingest left there, the retry finishes)
+trash/<date>/<session>/                      deleted clips (the clip and its original) and, under short/, the clips ingest
+                                             found too short to keep, by the names they came in under; a day's folder
+                                             goes after 7 days
 state/acroscope-<date>.db                    nightly copies of the database (seven kept)
 shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
                                              server serves this folder on a domain of its own, never acroscope itself
@@ -51,7 +54,9 @@ shares/<token>/index.html, clip.mp4          a moment published on a secret link
 
 **Ingest** (`acroscope/ingest/`, the server runs it on complete batches, one at a time): the date and session from
 the sidecar (else the import time; `<date>-unsorted` when unnamed); the logs first, moved to `blackbox/`, attached to
-the session and decoded beside the encodes (a clip that fails no longer keeps its log out); the clips numbered `<date>_NNN` continuing the
+the session and decoded beside the encodes (a clip that fails no longer keeps its log out); a clip shorter than 8.5 s
+(the DVR started and stopped on the ground) neither compressed nor numbered but put into `trash/<today>/<session>/short/`
+as it came; the other clips numbered `<date>_NNN` continuing the
 day's sequence over all its sessions in card order, each compressed (no-signal runs of 5 s or more cut with 1 s of
 padding: static is a flat frame that changes like noise, while a flat still picture such as dusk or a grey sky is
 kept; libx264 crf 23, keyframe every 0.5 s) and verified against the kept stretches, re-timed when the OSD's arm
@@ -61,7 +66,16 @@ DVR stall is not a fast clock, and a clip whose OSD cannot be read stays as it i
 place when the session has a log (its arms to see while the next one compresses), then automatch over the new clips
 planned whole (and, when the batch brought a log, the session's clips without a match: a log may come after its
 clips), replacing the early matches except where they were changed by hand meanwhile. A failed batch stays in
-`inbox/` with its error shown; a retry does not import a clip or a log twice.
+`inbox/` with its error shown; a retry does not import a clip or a log twice, and keeps the failure it answers
+(`retried`, which the inbox shows); it files what is left under the session the batch is in by then (merged or
+renamed since: once a batch has a session, its sidecar no longer names it). The session comes with the first clip
+or log kept, its folders with the first clip: a batch of short clips makes none, nor does one whose clips all failed
+to encode. A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be
+retried. A batch's record (the inbox, `acroscope inbox`, a device's status) is what it
+brought over all its runs, as it stands now: its clips by their names in the session they are in now (a move, a merge
+or a rename takes them along, and the batch's session is where most of them are; with no clip left, its own while
+a log of it is attached there, else where most of its logs are), its logs still attached, and by the
+names they came in under, the clips deleted since (`gone`) and the ones too short to keep (`short`).
 
 **The drop** (`acroscope/ingest/drop.py`, its routes in `acroscope/server/drop.py`): the inbox's second door, for a
 device that has no rsync, such as a phone with the companion app (#75). The device is paired once (`acroscope devices
@@ -103,7 +117,8 @@ and the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB), and a device reac
 on what is staged (a committed batch leaves it, and one device can hold all of it); what a device can put on the disk
 in all is bounded by the room kept free. Nothing is
 read back or listed through this door; a device hears about its own batches (status, what went wrong without the
-server's folders in it, what they became) and
+server's folders in it, what they became as it stands now: `result` holds the `clips` and `logs` there now, and the
+`gone` and `short` clips by the names the device sent) and
 the recent event names. A piece whose sender goes silent is let go after a minute, or as soon as the device is back with the
 next piece for that file (it starts where the file ends: the old sender is stopped and the new one goes on from
 there); a sender that breaks off in a piece is no error, what came is kept. A staged batch nothing was
@@ -204,7 +219,7 @@ acroscope import-json [session]                  one-off: the pre-database sessi
 acroscope session rename|date|move|merge|delete  rename a session (the date is its first ten characters), change its date,
                                                  move a clip to another session, merge one session into another, delete
                                                  a clip (the file into trash/<date>/ for 7 days, its rows gone)
-acroscope inbox                                  the batches in inbox/ and their status
+acroscope inbox                                  the batches in inbox/ and their status, what became of them since
 acroscope ingest [batch...]                      consume batches now (the server does it on its own)
 acroscope recut <session> <clip>                 compress a clip again from its kept original (a cut that took real
                                                  footage, or a mis-stamped frame rate); moments and matches move with

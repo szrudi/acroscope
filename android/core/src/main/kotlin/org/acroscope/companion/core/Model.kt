@@ -28,7 +28,9 @@ data class Item(
 @Serializable
 enum class Stage { PENDING, COMMITTED, DONE }
 
-/** What the server last said about a batch it was handed (`GET /drop/batches`). */
+/** What the server last said about a batch it was handed (`GET /drop/batches`): once done, as it stands now, so
+ *  `session` is where most of its clips are (moved or merged since), and `gone` (deleted since) and `short` (too
+ *  short to keep, in the server's trash) are clips by the names the phone sent. */
 @Serializable
 data class ServerStatus(
     val status: String,
@@ -36,6 +38,8 @@ data class ServerStatus(
     val error: String? = null,
     val clips: List<String> = emptyList(),
     val logs: List<String> = emptyList(),
+    val gone: List<String> = emptyList(),
+    val short: List<String> = emptyList(),
 )
 
 @Serializable

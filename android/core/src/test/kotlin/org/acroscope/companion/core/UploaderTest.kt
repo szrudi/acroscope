@@ -219,7 +219,32 @@ class UploaderTest {
         assertEquals(2, done.items.size)                                         // what it held is still told
         drop.calls.clear()
         uploader.refresh()
-        assertEquals(emptyList(), drop.calls)                                    // nothing left to ask about
+        assertEquals(listOf("batches"), drop.calls)                              // done: what became of it since, nothing else
+        assertEquals(Stage.DONE, store.now.batch(a)!!.stage)
+    }
+
+    @Test
+    fun `a batch done before hears what became of it since`() {
+        paired()
+        batch(a, "", "VID00001.mov" to 10, "VID00002.mov" to 10, "VID00003.mov" to 10)
+        uploader.run()
+        drop.statuses[a] = ServerStatus("done", "2026-11-29-unsorted", null, listOf("2026-11-29_001", "2026-11-29_002", "2026-11-29_003"))
+        uploader.refresh()
+        assertFalse(store.dir(a).exists())
+        // merged into the right session on the server, one clip deleted there
+        val now = ServerStatus("done", "2026-11-29-racegow", null, listOf("2026-11-29_001", "2026-11-29_003"), gone = listOf("VID00002.mov"))
+        drop.statuses[a] = now
+        uploader.refresh()
+        assertEquals(Stage.DONE to now, store.now.batch(a)!!.stage to store.now.batch(a)!!.server)
+        assertEquals(3, store.now.batch(a)!!.items.size)                         // what it held is still told
+        for (other in listOf("pending", "running", "failed")) {                  // a server that says something else of it (run again by hand): done stays done
+            drop.statuses[a] = ServerStatus(other, error = if (other == "failed") "OSError: no room" else null)
+            uploader.refresh()
+            assertEquals(Stage.DONE to now, store.now.batch(a)!!.stage to store.now.batch(a)!!.server, other)
+        }
+        drop.statuses.remove(a)                                                   // nor does one that has forgotten it change it
+        uploader.refresh()
+        assertEquals(now, store.now.batch(a)!!.server)
     }
 
     @Test

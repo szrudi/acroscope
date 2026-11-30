@@ -876,6 +876,25 @@ class StatusTest(_Drop):
         r = drop.retry(DEV, B)
         self.assertEqual((r["id"], r["status"], r["error"]), (B, "pending", None))
         self.assertEqual(ingest.pending(), [B])
+        self.assertEqual(self.db.batch(B)["retried"], "boom")               # the failure it answered, kept for the inbox
+        self.assertNotIn("retried", r)                                       # the system's words, never the device's
+
+    def test_a_device_is_told_where_its_clips_are_now(self):
+        """The batch's record follows its clips: one moved to another session, one deleted, one too short to keep.
+        The device is told by the names it sent, never where the server keeps them."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        S = "2026-10-11-wrong"
+        for src, f, n in (("VID00001.mov", "c0000000001.mp4", "2026-10-11_001"), ("VID00002.mov", "c0000000002.mp4", "2026-10-11_002")):
+            self.db.record_ingested(B, src, S, f, n, 30.0, "h264")
+        self.db.add_batch_clip(B, "VID00003.mov", "", S, trash=f"trash/2026-10-11/{S}/short/VID00003.mov", length=4.0)
+        self.db.set_batch(B, status="done", session=S, result={"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": []})
+        self.db.move_clip(S, "c0000000001.mp4", "2026-10-11-right")
+        self.db.delete_clip(S, "c0000000002.mp4")
+        told = drop.batches_of(DEV)[0]
+        self.assertEqual((told["session"], told["result"]),
+                         ("2026-10-11-right", {"clips": ["2026-10-11_001"], "logs": [], "gone": ["VID00002.mov"], "short": ["VID00003.mov"]}))
+        self.assertNotIn("trash", json.dumps(told))
 
     def test_recent_events(self):
         """What the last sessions were called, newest first, each once: the names a device offers for the next."""

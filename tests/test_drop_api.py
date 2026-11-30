@@ -484,6 +484,17 @@ class DropApiTest(unittest.TestCase):
         status, out = self.c.json("POST", f"/drop/batches/{b}/retry")
         self.assertEqual((status, out["id"], out["status"], out["error"]), (200, b, "pending", None))
         self.assertEqual(self.db.batch(b)["status"], "pending")
+        self.assertNotIn("retried", out)
+        # the player's retry keeps the failure it answers too, and the inbox shows it
+        self.db.set_batch(b, status="failed", error="ValueError: VID00001.mov: still no video stream")
+        self.assertEqual(self.api("POST", f"/api/inbox/{b}/retry")[0], 200)
+        row = {x["id"]: x for x in self.api("GET", "/api/inbox")[1]}[b]
+        self.assertEqual((row["status"], row["error"], row["retried"]), ("pending", None, "ValueError: VID00001.mov: still no video stream"))
+        status, out = self.api("POST", f"/api/inbox/{b}/retry")                # a stale page's button: pending already
+        self.assertEqual((status, out), (409, {"error": "only a failed batch is tried again"}))
+        self.assertEqual(self.api("POST", "/api/inbox/20261011-000000-none/retry")[0], 409)
+        row = {x["id"]: x for x in self.api("GET", "/api/inbox")[1]}[b]
+        self.assertEqual((row["status"], row["retried"]), ("pending", "ValueError: VID00001.mov: still no video stream"))
 
     def test_recent_events(self):
         for name in ("2026-10-11-park", "2026-10-12-home", "2026-10-13-park", "2026-10-14-unsorted"):
