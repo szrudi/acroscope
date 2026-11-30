@@ -44,7 +44,8 @@ drop/<device>/<batch>/                       what a paired device has sent of a 
 originals/<session>/<id>.mov                 the originals, kept 90 days after the compressed clip verified
 originals/.ingest/<batch>/                   a batch's clips taken out of the inbox and their encodes, until each is in place
                                              (what a crashed ingest left there, the retry finishes)
-originals/.bin/<id>/                         the encode of a clip being brought back out of the bin, until it is in place
+originals/.bin/<run>/                        the encode of a clip being brought back out of the bin, until it is in place
+                                             (one a run that died left, housekeeping clears after a day)
 trash/<date>/<session>/                      deleted clips (the clip and its original) and, under short/, the clips ingest
                                              found too short to keep, by the names they came in under; a day's folder
                                              goes after 7 days, and until then the bin brings a clip back (see *The Bin*)
@@ -78,22 +79,24 @@ or a rename takes them along, and the batch's session is where most of them are;
 a log of it is attached there, else where most of its logs are), its logs still attached, and by the
 names they came in under, the clips deleted since (`gone`) and the ones too short to keep (`short`).
 
-**The Bin** (`acroscope/ingest/trash.py`; the player's bin tab, `acroscope bin`): every clip in `trash/`, the newest
-first, with why it is there (deleted, with how many moments and matches; too short to keep, with its length and its
-batch), the session it comes back to and the days it has left. A clip is named by an id made from its place in
-`trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the player gets an H.264
-copy made once in the cache). **Bring back** returns a deleted clip at once as it went: its file and original back
-in place, its name, fields, matches and moments as they were (the database keeps them while the clip is in the bin;
-a moment id the session gave away meanwhile gets the next free one, and a match on a log the session no longer has
-stays out); a rename or a merge since takes its way back along, and a session gone otherwise is named by hand. A
-clip deleted before the bin kept its rows comes back bare, numbered next in its day, as does a kept one whose
-number the day gave away. A clip too short to keep comes back the way its batch would have brought it: compressed,
-numbered next in its day (not between the clips flown around it), its original kept, its batch's clip from then on,
-into the session its batch is in (made if the batch made none). The server does that in ingest's turn, one at a time
-with the batches, so a number cannot be taken twice: the request only asks, and the bin says "coming back" until
-then; a failure is shown on it and it waits to be asked again. Its files go into place before it is recorded, so a
-run that dies in between leaves a clip the scan finds, never a record with no file; a failure before that leaves
-it in the bin as it was. Housekeeping forgets the rows of what the trash let go.
+**The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
+`trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with
+its length and its batch), the session it comes back to and the days it has left. A clip is named by an id made from
+its place in `trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the page gets
+an H.264 copy, made once in the cache for the file at that place). **Bring back** asks a clip back, and the server
+brings it in on its own turn, the one that runs the batches (`acroscope bin restore --now` in a child, before the
+batches): a batch picks its numbers when it starts and records them as it goes, so a clip numbered beside it could
+take one of them. Until then the bin says "coming back"; a failure is said on it in the bin's own words (the server's
+log has the detail), and it waits to be asked again. A deleted clip comes back as it went: its file and original back
+in place, its name, fields, matches, moments and their shares as they were (the database keeps them while the clip is
+in the bin; a moment id the session gave away meanwhile gets the next free one, and a match on a log the session no
+longer has stays out); a rename or a merge since takes its way back along, and a session gone otherwise is named when
+it is asked back. A clip deleted before the bin kept its rows comes back bare, numbered next in its day (its original
+kept with no end date: how long it was to stay is not known), as does a kept one whose number the day gave away. A
+clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its day (not
+between the clips flown around it), its original kept, its batch's clip from then on, into the session its batch is
+in (made if the batch made none). Either way it is all or nothing: a failure on the way puts back what moved and
+leaves the clip in the bin as it was. Housekeeping forgets the rows and the copies of what the trash let go.
 
 **The drop** (`acroscope/ingest/drop.py`, its routes in `acroscope/server/drop.py`): the inbox's second door, for a
 device that has no rsync, such as a phone with the companion app (#75). The device is paired once (`acroscope devices
@@ -240,8 +243,8 @@ acroscope session rename|date|move|merge|delete  rename a session (the date is i
                                                  a clip (the file into trash/<date>/ for 7 days, its rows kept by the bin)
 acroscope inbox                                  the batches in inbox/ and their status, what became of them since
 acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, or too short to keep), why, where they go
-                                                 back and the days left; `restore` brings one back now (a short one is
-                                                 compressed and numbered then)
+                                                 back and the days left; `restore` asks one back, and the server brings
+                                                 it in on its next turn (`--now`: here and now, what that turn runs)
 acroscope ingest [batch...]                      consume batches now (the server does it on its own)
 acroscope recut <session> <clip>                 compress a clip again from its kept original (a cut that took real
                                                  footage, or a mis-stamped frame rate); moments and matches move with
@@ -315,9 +318,8 @@ DELETE /api/session/<s>/clip?video=     the clip into trash/<date>/<s>/, its mat
 GET  /api/inbox                         batches and their status    POST /api/inbox/<batch>/retry
 GET  /api/bin                           the clips in trash/ by id: kind, why, session, days left, asked/error
 GET  /api/bin/<id>/play                 the clip as the browser plays it (an H.264 copy of one that is not)
-POST /api/bin/<id>/restore              {to?}: a deleted clip back now ({video, name, session, matches, moments}; its
-                                        session gone and no `to`: 409 with `session: true`); one too short to keep
-                                        asked back for ingest's turn ({asked: true, ...})
+POST /api/bin/<id>/restore              {to?}: a clip asked back for the server's turn ({asked: true, ...}); a deleted
+                                        one whose session is gone, with no `to`: 409 with `session: true`
 GET  /api/devices                       the devices paired for the drop (never a token), and the drop's own address
                                         when it has one                                       DELETE /api/devices/<id>   revoke one
 POST /api/devices                       {name}: a new device with its token, in this answer only
@@ -537,10 +539,11 @@ checklist.
 ## Configuration page
 
 `/config` (the ⚙ in the player's header) is where the pilot sets what the log cannot say, over the shipped tricks,
-in five tabs: **tags** (the tag manager, moved here from the player), **shares** (what is published on a secret link,
+in six tabs: **tags** (the tag manager, moved here from the player), **shares** (what is published on a secret link,
 see *Sharing a trick*), **detection** (the tricks and the parameters that judge them, below), **osd** (the OSD profiles,
-checked on a frame of a clip, see *OSD profiles*) and **devices** (what may upload through the drop: pair one and read
-its code, once; revoke one; see *The drop*).
+checked on a frame of a clip, see *OSD profiles*), **devices** (what may upload through the drop: pair one and read
+its code, once; revoke one; see *The drop*) and **bin** (the clips in the server's trash: ▶ plays one, **bring back**
+asks it back; see *The Bin*).
 
 Detection reads summary first, for all quads or for one: the quads seen in the logs by their header name are chips at
 the top, each with the count of its overrides. With *all quads* chosen a change applies to every quad; with a quad
@@ -568,8 +571,8 @@ the moments, the suggested untagged events (hollow), the arm coverage and the th
 throttle, tilt and vbat at the playhead. Over the picture, where a log covers it, the virtual sticks show the log's
 sticks (Mode 2: throttle and yaw left, pitch and roll right), each dragging its last 0.8 s behind it.
 
-Beside the clips and the logs, the **inbox** tab shows the batches and what became of them, and the **bin** tab what
-is in `trash/` (see *The Bin*): ▶ plays a clip there, **bring back** returns it.
+Beside the clips and the logs, the **inbox** tab shows the batches and what became of them. A clip deleted with 🗑
+waits in the configuration page's **bin** for 7 days (see *The Bin*).
 
 Chrome on Linux has no HEVC decoder: clips before the H.264 switch need `acroscope transcode <session>` (proxies in
 the cache; `--replace` rewrites the files in the data dir).

@@ -67,9 +67,11 @@ def cmd_devices(a):
 def cmd_bin(a):
     if a.action == "restore":
         if not a.item:
-            sys.exit("bin restore <id> [--to <session>]")
+            sys.exit("bin restore <id> [--to <session>] [--now]")
+        if not a.now:
+            return out(trash.ask_back(a.item, a.to))
         if sessions.remote():
-            sys.exit("bin restore runs where the data is: on the server (unset ACROSCOPE_URL there)")
+            sys.exit("bin restore --now runs where the data is, in the server's own turn (without --now it asks)")
         return out(trash.bring_back(a.item, a.to, log=lambda m: print(m, file=sys.stderr)))
     rows = trash.items()
     if a.json:
@@ -96,9 +98,12 @@ def add(sp) -> None:
     p = sp.add_parser("inbox", help="the batches in inbox/ and their status"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_inbox)
     p = sp.add_parser("ingest", help="consume inbox batches now (all pending ones, or the named ones); the server does this on its own")
     p.add_argument("batches", nargs="*"); p.set_defaults(f=cmd_ingest)
-    p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> brings one back")
+    p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> asks one back, "
+                                  "and the server brings it in on its next turn")
     p.add_argument("action", nargs="?", choices=["restore"]); p.add_argument("item", nargs="?")
     p.add_argument("--to", help="the session a clip comes back into (else the one it went from, or its batch's)")
+    p.add_argument("--now", action="store_true", help="bring it back here and now: what the server's turn runs (beside a batch "
+                                                       "being ingested it could take a number the batch is about to)")
     p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_bin)
     p = sp.add_parser("recut", help="compress a clip again from its kept original (a cut that took real footage); its moments and matches move with it")
     p.add_argument("session"); p.add_argument("clip"); p.set_defaults(f=cmd_recut)

@@ -337,7 +337,10 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "bin"]:                                 # the clips in trash/: why, for how long
                 return self._json(trash.items())
             if parts[:2] == ["api", "bin"] and len(parts) == 4 and parts[3] == "play":   # by id, never a path
-                return self._file(trash.preview(trash.find(parts[2])), "video/mp4")
+                try:
+                    return self._file(trash.preview(trash.find(parts[2])), "video/mp4")
+                except trash.PreviewFailed as e:
+                    return self._json({"error": str(e)}, 500)
             if parts == ["api", "devices"]:                             # what may upload through the drop; never a token
                 return self._json({"devices": sessions.store().devices(), "url": DROP_URL or None})
             if parts[:2] == ["api", "cli"] and len(parts) == 3:
@@ -455,13 +458,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(jobs.run_cli(args))
             if parts == ["api", "import"]:
                 return self._json(sessions.import_json(self._body().get("session")))
-            if parts[:2] == ["api", "bin"] and len(parts) == 4 and parts[3] == "restore":
-                to = self._body().get("to") or None
-                if trash.find(parts[2])["kind"] == "short":            # compressed in ingest's turn: asked, not done here
-                    return self._json(trash.ask_back(parts[2], to))
+            if parts[:2] == ["api", "bin"] and len(parts) == 4 and parts[3] == "restore":   # asked: the server's turn brings it in
+                b = self._body()
+                if not isinstance(b, dict) or not isinstance(b.get("to"), (str, type(None))):
+                    return self._json({"error": "a clip is asked back with {to}: the session it comes back into, by name, or none"}, 400)
                 try:
-                    with _lock:
-                        return self._json(trash.bring_back(parts[2], to))
+                    return self._json(trash.ask_back(parts[2], b.get("to") or None))
                 except trash.NoSession as e:                           # the page asks where it goes, and sends that
                     return self._json({"error": str(e), "session": True}, 409)
             if parts[:2] == ["api", "inbox"] and len(parts) == 4 and parts[3] == "retry":

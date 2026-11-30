@@ -40,7 +40,6 @@
   .arm .c .flag { color:var(--dim) }
   .batch { padding:8px 12px; border-bottom:1px solid var(--line); font-size:12px }
   .batch .id { font-weight:600 } .batch .st { color:var(--dim) } .batch .st.failed { color:var(--bad) } .batch .st.done { color:var(--ok) }
-  .batch .acts { display:flex; align-items:center; gap:6px; margin-top:4px } .batch video { width:100%; max-height:40vh; margin-top:6px; background:#000 }
   .batch .err { color:var(--bad); white-space:pre-wrap } .batch .pg { height:4px; background:#0f1115; border-radius:2px; margin-top:4px } .batch .pg i { display:block; height:4px; background:var(--acc2); border-radius:2px }
   .clip .mv { float:right; opacity:0; font-size:11px } .clip .mv + .mv { margin-right:4px } .clip:hover .mv { opacity:.8 }
   header button.small { padding:2px 6px }
@@ -140,7 +139,6 @@
   body.phone { overflow:hidden; width:100vw; max-width:100vw; position:fixed; inset:0; height:auto }   /* the page never scrolls; the panes do. inset:0 alone sizes it to what is visible (the browser's bar, the installed app's system bars); 100dvh ran under the installed app's navigation bar and hid the tab bar */
   body.phone.hide-head header { display:none }   /* scrolled down in a pane: the header goes; scrolling up brings it back */
   body.phone .mtabs { padding-bottom:env(safe-area-inset-bottom) }
-  body.phone .mtabs span { flex:1 1 auto; padding:10px 4px }   /* six labels: each its own width and a share of what is left, so two never touch */
   body.phone main { display:flex; flex-direction:column; min-height:0; min-width:0; max-width:100vw; overflow-x:hidden; grid-row:2 }   /* row 2 also with the header hidden: in row 1 (auto) a short pane left the tab bar mid-screen */
   body.phone .mtabs { margin-top:auto }   /* the tab bar at the bottom however little the pane holds */
   body.phone main > *, body.phone .center > * { min-width:0; max-width:100% }
@@ -151,7 +149,7 @@
   body.phone aside, body.phone .right { display:none; border:0; flex:1; min-height:0; overflow:hidden }
   body.phone aside .tabs, body.phone .right h2 { display:none }
   body.phone #paneMoments h2 { display:flex; padding:4px 12px; cursor:default } body.phone #paneMoments h2::before { display:none }   /* the phone keeps the 'all clips' switch (the tab bar names the pane) */
-  body.phone[data-tab=clips] aside, body.phone[data-tab=logs] aside, body.phone[data-tab=inbox] aside, body.phone[data-tab=bin] aside { display:flex }
+  body.phone[data-tab=clips] aside, body.phone[data-tab=logs] aside, body.phone[data-tab=inbox] aside { display:flex }
   body.phone[data-tab=moments] .right, body.phone[data-tab=sugg] .right { display:flex }
   body.phone .pane { display:none } body.phone[data-tab=moments] #paneMoments, body.phone[data-tab=sugg] #paneSugg { display:flex; flex:1 }
   body.phone .pane .list { display:block }
@@ -177,17 +175,16 @@
   <h1><img src="/static/brand/icon.svg" alt="" style="height:22px;vertical-align:-5px;margin-right:6px" onerror="this.remove()">acroscope</h1>
   <select id="session"></select>
   <span class="hbtns"><button class="small" id="renameSession" title="rename this session (YYYY-MM-DD-name; the date is the first ten characters), or merge it into another by giving that one's name">✎</button>
-  <a class="btn" id="toConfig" href="/config" title="configuration: tags, shares, detection, OSD, devices">⚙</a></span>
+  <a class="btn" id="toConfig" href="/config" title="configuration: tags, shares, detection, OSD, devices, the bin">⚙</a></span>
   <span id="status" style="color:var(--dim)"></span>
   <span class="keys"><kbd>space</kbd> play <kbd>←</kbd><kbd>→</kbd> 2 s <kbd>,</kbd><kbd>.</kbd> frame <kbd>i</kbd><kbd>o</kbd> in/out <kbd>t</kbd> tag <kbd>n</kbd><kbd>p</kbd> next/prev <kbd>l</kbd> loop</span>
 </header>
 <main>
   <aside>
-    <div class="tabs"><span class="tab on" data-tab="clips">clips</span><span class="tab" data-tab="logs">logs</span><span class="tab" data-tab="inbox">inbox <span id="inboxCount"></span></span><span class="tab" data-tab="bin">bin <span id="binCount"></span></span></div>
+    <div class="tabs"><span class="tab on" data-tab="clips">clips</span><span class="tab" data-tab="logs">logs</span><span class="tab" data-tab="inbox">inbox <span id="inboxCount"></span></span></div>
     <div class="pane-body" id="clips"></div>
     <div class="pane-body" id="logs" style="display:none"></div>
     <div class="pane-body" id="inbox" style="display:none"></div>
-    <div class="pane-body" id="bin" style="display:none"></div>
   </aside>
   <section class="center">
     <div class="vwrap"><video id="v" controls preload="metadata"></video><canvas id="sticks"></canvas><i class="swipe-hint" data-side="prev">‹</i><i class="swipe-hint" data-side="next">›</i></div>
@@ -242,7 +239,7 @@
       <div class="list" id="sugg"></div>
     </div>
   </div>
-  <div class="mtabs" id="mtabs"><span data-mtab="clips">clips</span><span data-mtab="moments">moments</span><span data-mtab="sugg">suggested</span><span data-mtab="logs">logs</span><span data-mtab="inbox">inbox</span><span data-mtab="bin">bin</span></div>
+  <div class="mtabs" id="mtabs"><span data-mtab="clips">clips</span><span data-mtab="moments">moments</span><span data-mtab="sugg">suggested</span><span data-mtab="logs">logs</span><span data-mtab="inbox">inbox</span></div>
 </main>
 <div id="askbox"><span class="l" id="askLabel"></span><input id="askInput"><button class="primary" id="askOk">ok</button><button id="askCancel">cancel</button></div>
 <script>
@@ -341,7 +338,7 @@ function renderClips() {
     const n = S.moments.filter(m => m.video === x.file).length;
     const arms = ms.length ? ms.map(m => `<b>arm ${m.arm}</b> +${m.offset}s`).join(', ') : 'no log';
     const warn = x.missing_since ? ` <span class="warn">file missing since ${x.missing_since.slice(0, 10)}</span>` : (x.codec === 'hevc' && !canHevc) ? ' <span class="warn">H.265: this browser may not play it</span>' : '';
-    return `<div class="clip ${clip === x.file ? 'on' : ''} ${x.missing_since ? 'gone' : ''}" data-f="${esc(x.file)}" title="${esc(x.name || x.file)}"><span class="n">${esc(clipNum(x.file))}<button class="small mv" data-mv="${esc(x.file)}" title="move this clip to another session">⇄</button><button class="small mv" data-rm="${esc(x.file)}" title="delete this clip (into the bin for 7 days)">🗑</button></span><span class="d">${x.duration ? fmt(x.duration) : '?'}${n ? ` <span class="cnt">●${n}</span>` : ''}</span><span class="arms">${arms}${warn}</span>${x.timescale ? `<span class="arms" title="the DVR stamped the wrong frame rate; the clip was slowed to run with the OSD clock, and its sound, stamped as wrongly, dropped">re-timed ×${x.timescale.toFixed(2)} · no sound</span>` : ''}${x.note ? `<span class="arms">${esc(x.note)}</span>` : ''}</div>`;
+    return `<div class="clip ${clip === x.file ? 'on' : ''} ${x.missing_since ? 'gone' : ''}" data-f="${esc(x.file)}" title="${esc(x.name || x.file)}"><span class="n">${esc(clipNum(x.file))}<button class="small mv" data-mv="${esc(x.file)}" title="move this clip to another session">⇄</button><button class="small mv" data-rm="${esc(x.file)}" title="delete this clip (into the bin for 7 days: ⚙, bin)">🗑</button></span><span class="d">${x.duration ? fmt(x.duration) : '?'}${n ? ` <span class="cnt">●${n}</span>` : ''}</span><span class="arms">${arms}${warn}</span>${x.timescale ? `<span class="arms" title="the DVR stamped the wrong frame rate; the clip was slowed to run with the OSD clock, and its sound, stamped as wrongly, dropped">re-timed ×${x.timescale.toFixed(2)} · no sound</span>` : ''}${x.note ? `<span class="arms">${esc(x.note)}</span>` : ''}</div>`;
   }).join('') || '<div class="empty">no clips</div>';
   swipeHints();
   document.querySelectorAll('.clip').forEach(el => el.onclick = e => { if (e.target.dataset.mv) return moveClip(e.target.dataset.mv); if (e.target.dataset.rm) return deleteClip(e.target.dataset.rm); loadClip(el.dataset.f); });
@@ -378,11 +375,12 @@ async function moveClip(file) {
   await init(); $('#session').value = S.session; await loadSession(S.session, clip === file ? null : clip);
 }
 // a clip that is not worth keeping (a no-signal recording): the server moves the file into trash/<date>/ for 7 days
-// (housekeeping empties it after that) with its matches and moments kept beside it: the bin tab brings it back whole
+// (housekeeping empties it after that) with its matches and moments kept beside it: the bin on the configuration page
+// brings it back whole
 async function deleteClip(file) {
   const n = S.moments.filter(m => m.video === file).length, a = S.matches.filter(m => m.video === file).length;
   const what = [n && `${n} moment${n === 1 ? '' : 's'}`, a && `${a} match${a === 1 ? '' : 'es'}`].filter(Boolean).join(' and ');
-  if (!confirm(`Delete ${clipName(file)}?${what ? `\n\nIts ${what} go with it.` : ''}\n\nIt waits in the bin for 7 days, and comes back from there${what ? ' with them' : ''}.`)) return;
+  if (!confirm(`Delete ${clipName(file)}?${what ? `\n\nIts ${what} go with it.` : ''}\n\nIt waits in the bin for 7 days (⚙, bin), and comes back from there${what ? ' with them' : ''}.`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/clip?video=${encodeURIComponent(file)}`, {method: 'DELETE'});
   if (r.error) { alert(r.error); return; }
   flash(`${clipName(file)} deleted`);
@@ -412,53 +410,6 @@ async function renderInbox() {
 }
 setInterval(() => { if ($('#inbox').style.display !== 'none') renderInbox(); }, 10000);
 renderInbox();
-
-// ---- the bin tab: the clips in trash/ on the server (deleted here, or too short to keep), why each is there and
-// the days it has left; ▶ plays one, "bring back" returns it: a deleted clip at once, with its moments and matches,
-// one too short to keep compressed and numbered by the server on ingest's next turn (it says "coming back" until then)
-let binAsked = new Map();   // id -> the item, for those coming back: one gone from the list since is back
-async function renderBin() {
-  const items = asList(await api('/api/bin'));
-  $('#binCount').textContent = items.length ? `(${items.length})` : '';
-  const here = new Set(items.map(it => it.id));
-  for (const [id, it] of binAsked) if (!here.has(id)) { await backIn(it.session); flash(`${it.name} is back in ${it.session}`); }   // after: a refresh rewrites the status
-  binAsked = new Map(items.filter(it => it.asked && !it.error).map(it => [it.id, it]));
-  $('#bin').innerHTML = items.map(it => {
-    const why = it.kind === 'short' ? `too short to keep${it.length != null ? ` (${it.length.toFixed(1)} s)` : ''}`
-      : `deleted ${it.day}` + (it.moments || it.matches ? `, with ${[it.moments && `${it.moments} moment${it.moments === 1 ? '' : 's'}`, it.matches && `${it.matches} match${it.matches === 1 ? '' : 'es'}`].filter(Boolean).join(' and ')}` : '');
-    const left = it.left ? `${it.left} day${it.left === 1 ? '' : 's'} left` : 'last day';
-    const coming = it.asked && !it.error;
-    return `<div class="batch" data-bin="${esc(it.id)}"><span class="id">${esc(it.name)}</span> <span class="st">${esc(why)}</span>` +
-      `<div class="st">→ ${esc(it.session)} · ${left}</div>` + (it.error ? `<div class="err">${esc(it.error)}</div>` : '') +
-      `<div class="acts"><button class="small" data-play="${esc(it.id)}">▶ play</button>` +
-      (coming ? '<span class="st">coming back…</span>' : `<button class="small" data-back="${esc(it.id)}">bring back</button>`) + `</div></div>`;
-  }).join('') || '<div class="empty">the bin is empty: a clip deleted here waits in it for 7 days, and so does one too short to keep</div>';
-  $('#bin').querySelectorAll('[data-play]').forEach(el => el.onclick = () => playBin(el.dataset.play));
-  $('#bin').querySelectorAll('[data-back]').forEach(el => el.onclick = () => bringBack(items.find(it => it.id === el.dataset.back)));
-}
-function playBin(id) {
-  const row = $('#bin').querySelector(`.batch[data-bin="${id}"]`), was = row.querySelector('video');
-  if (was) { was.remove(); return; }
-  v.pause();
-  row.insertAdjacentHTML('beforeend', `<video controls autoplay playsinline src="/api/bin/${encodeURIComponent(id)}/play"></video>`);
-}
-async function bringBack(it, to) {
-  const r = await api(`/api/bin/${encodeURIComponent(it.id)}/restore`, {method: 'POST', body: JSON.stringify(to ? {to} : {})});
-  if (r.session === true) {                    // its session is gone: the pilot names where it goes
-    const s = await ask(`${it.name} comes back into session`, S ? S.session : '');
-    return s ? bringBack(it, s) : undefined;
-  }
-  if (r.error) { alert(r.error); return; }
-  if (r.asked) flash(`${it.name}: the server compresses it on its next turn`);
-  else { await backIn(r.session); flash(`${r.name} is back in ${r.session}`); }
-  renderBin();
-}
-async function backIn(session) {               // the session a clip came back into, shown as it is now
-  if (![...$('#session').options].some(o => o.value === session)) return init();   // made for it: into the list
-  if (S && S.session === session) await refreshSession();
-}
-setInterval(() => { if (($('#bin').style.display !== 'none' || binAsked.size) && !$('#bin video')) renderBin(); }, 10000);   // not over a clip playing
-renderBin();
 
 // ---- the logs tab: every log of the session by power cycle, each arm with the clip that covers it, or without one;
 // at the top, automatch for the session's clips without a match (all its logs at once); on each log: download the
@@ -567,9 +518,8 @@ async function removeLog(b) {
 }
 document.querySelectorAll('aside .tab').forEach(tb => tb.onclick = () => {
   document.querySelectorAll('aside .tab').forEach(x => x.classList.toggle('on', x === tb));
-  for (const t of ['clips', 'logs', 'inbox', 'bin']) $('#' + t).style.display = tb.dataset.tab === t ? '' : 'none';
+  for (const t of ['clips', 'logs', 'inbox']) $('#' + t).style.display = tb.dataset.tab === t ? '' : 'none';
   if (tb.dataset.tab === 'inbox') renderInbox();
-  if (tb.dataset.tab === 'bin') renderBin();
   localStorage.setItem('acro.tab', tb.dataset.tab);
 });
 { const t = localStorage.getItem('acro.tab'); if (t && t !== 'clips') document.querySelector(`aside .tab[data-tab=${t}]`)?.click(); }
@@ -985,9 +935,8 @@ function showMTab(t) {
   document.body.dataset.tab = t;
   document.querySelectorAll('#mtabs span').forEach(x => x.classList.toggle('on', x.dataset.mtab === t));
   // the desktop panes inside aside are shown by the aside tabs; on the phone the body's tab drives them
-  for (const p of ['clips', 'logs', 'inbox', 'bin']) $('#' + p).style.display = (phoneQuery.matches ? t === p : $('#' + p).style.display !== 'none') ? '' : 'none';
+  for (const p of ['clips', 'logs', 'inbox']) $('#' + p).style.display = (phoneQuery.matches ? t === p : $('#' + p).style.display !== 'none') ? '' : 'none';
   if (t === 'inbox') renderInbox();
-  if (t === 'bin') renderBin();
   localStorage.setItem('acro.mtab', t);
 }
 document.querySelectorAll('#mtabs span').forEach(x => x.onclick = () => showMTab(x.dataset.mtab));

@@ -72,6 +72,8 @@
   .shrow .what { min-width:0 } .shrow .what b { font-weight:500 } .shrow .what .dim { display:block; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
   .shrow .act { display:flex; gap:6px; align-items:center; white-space:nowrap }
   body.phone .shrow { grid-template-columns:72px minmax(0, 1fr) } body.phone .shrow .act { grid-column:2 }
+  .shrow .st.coming { color:var(--acc2) } .shrow .st.failed { color:var(--bad) } .shrow .what .bad { display:block; font-size:12px; white-space:pre-wrap }
+  .binit video { display:block; width:100%; max-width:720px; max-height:50vh; background:#000; margin:4px 0 10px }
   .pair { border:1px solid var(--acc); border-radius:8px; padding:8px 12px; margin:8px 0 12px } .pair input { flex:1; min-width:0; font:12px ui-monospace, monospace }
   #dvName { flex:1; min-width:0; max-width:320px }
   .list .m { padding:4px 0; border-bottom:1px solid var(--line); font-size:13px } .list .m .t { color:var(--dim); font-variant-numeric:tabular-nums; margin-right:8px }
@@ -97,7 +99,7 @@
   <span id="status"></span>
   <a class="btn" href="/" id="toPlayer">← player</a>
 </header>
-<div class="tabs" id="tabs"><span data-tab="tags">tags</span><span data-tab="shares">shares</span><span data-tab="detection">detection</span><span data-tab="osd">osd</span><span data-tab="devices">devices</span></div>
+<div class="tabs" id="tabs"><span data-tab="tags">tags</span><span data-tab="shares">shares</span><span data-tab="detection">detection</span><span data-tab="osd">osd</span><span data-tab="devices">devices</span><span data-tab="bin">bin</span></div>
 <main>
   <div id="err"></div>
   <section data-panel="tags" id="tagsPanel"></section>
@@ -105,10 +107,12 @@
   <section data-panel="detection" id="detectionPanel"></section>
   <section data-panel="osd" id="osdPanel"></section>
   <section data-panel="devices" id="devicesPanel"></section>
+  <section data-panel="bin" id="binPanel"></section>
 </main>
 <script>
 // The configuration page (#45): tags, shares, detection (the tricks and the parameters that judge them, for all quads or
-// one, the checks, the tricks file and the raw layer), the OSD profiles, and the devices that upload through the drop.
+// one, the checks, the tricks file and the raw layer), the OSD profiles, the devices that upload through the drop, and
+// the bin (the clips in the server's trash, brought back from there).
 // Everything the pilot sets goes to the server as the whole layer document (POST /api/tricks/layer), shaped like
 // the tricks file's tables; the server checks it as it checks a file and refuses a bad one with the place named.
 const $ = s => document.querySelector(s);
@@ -742,17 +746,79 @@ function renderDevices() {
   load();
 }
 
+// ---- the bin: the clips in trash/ on the server, deleted in the player or too short to keep when they came in, each
+// with why it is there and the days it has left. ▶ plays one under its row; "bring back" asks it back, and the server
+// brings it in on its next turn (a deleted clip with its moments and matches, one too short to keep compressed and
+// numbered as its batch would have). While one is coming back the tab looks again every 10 s, never over a clip
+// being watched.
+let binAsked = new Map();                             // id -> the item, for those coming back: one gone from the list since is back
+let binSeq = 0;                                       // a slower answer never draws over a newer one
+function renderBin() {
+  const box = $('#binPanel');
+  if (!$('#binList')) box.innerHTML = `<h2>bin</h2><p class="hint">clips deleted in the player, and those too short to keep when they came in, wait here for 7 days; housekeeping empties them after that. Bring one back and the server returns it on its next turn: a deleted clip with its moments and matches, one too short to keep compressed and numbered like the rest of its batch.</p><div id="binList"></div>`;
+  loadBin();
+}
+async function loadBin(poll) {
+  const open = $('#binList video');
+  if (poll && open && !open.paused && !open.ended) return;
+  const seq = ++binSeq;
+  const items = await api('/api/bin');
+  if (seq !== binSeq || !$('#binList')) return;
+  if (!Array.isArray(items)) { err(items.error || 'the bin could not be read'); return; }
+  const here = new Set(items.map(it => it.id));
+  const back = [...binAsked.values()].filter(it => !here.has(it.id));
+  binAsked = new Map(items.filter(it => it.asked && !it.error).map(it => [it.id, it]));
+  if (back.length) status(back.map(it => `${it.name} is back in ${it.session}`).join(' · '));
+  const watching = open && open.closest('[data-bin]')?.dataset.bin;
+  const n = (k, w) => `${k} ${w}${k === 1 ? '' : (w === 'match' ? 'es' : 's')}`;
+  $('#binList').innerHTML = items.map(it => {
+    const coming = it.asked && !it.error;
+    const st = coming ? ['coming', 'coming back'] : it.error ? ['failed', 'not back'] : it.kind === 'short' ? ['', 'too short'] : ['', 'deleted'];
+    const why = it.kind === 'short' ? `too short to keep${it.length != null ? ` (${it.length.toFixed(1)} s)` : ''}${it.batch ? `, from batch ${esc(it.batch)}` : ''}`
+      : `deleted ${esc(it.day)}` + (it.moments || it.matches ? `, with ${[it.moments && n(it.moments, 'moment'), it.matches && n(it.matches, 'match')].filter(Boolean).join(' and ')}` : '');
+    const left = it.left ? `${n(it.left, 'day')} left` : 'last day';
+    return `<div class="binit" data-bin="${esc(it.id)}"><div class="shrow"><span class="st ${st[0]}">${st[1]}</span>` +
+      `<span class="what"><b>${esc(it.name)}</b><span class="dim">${why}</span><span class="dim">→ ${esc(it.session)} · ${left}</span>` +
+      (it.error ? `<span class="bad">${esc(it.error)}</span>` : '') + `</span>` +
+      `<span class="act"><button class="small" data-play="${esc(it.id)}" title="play it here">▶</button>` +
+      (coming ? '' : `<button class="small" data-back="${esc(it.id)}">bring back</button>`) + `</span></div></div>`;
+  }).join('') || '<p class="hint">the bin is empty</p>';
+  const row = watching && $(`#binList [data-bin="${watching}"]`);
+  if (row) row.append(open);                           // a clip paused or played to its end stays where it was
+  $('#binList').querySelectorAll('[data-play]').forEach(b => b.onclick = () => playBin(b.dataset.play));
+  $('#binList').querySelectorAll('[data-back]').forEach(b => b.onclick = () => bringBack(items.find(it => it.id === b.dataset.back)));
+  renders++;
+}
+function playBin(id) {
+  const row = $(`#binList [data-bin="${id}"]`), was = row.querySelector('video');
+  document.querySelectorAll('#binList video').forEach(v => v.remove());     // one at a time
+  if (!was) row.insertAdjacentHTML('beforeend', `<video controls autoplay playsinline src="/api/bin/${encodeURIComponent(id)}/play"></video>`);
+}
+async function bringBack(it, to) {
+  err('');
+  const r = await api(`/api/bin/${encodeURIComponent(it.id)}/restore`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(to ? {to} : {})});
+  if (r.session === true) {                            // its session is gone: the pilot names one there is
+    const s = prompt(`${r.error}\n\nThe session ${it.name} comes back into (one there is):`, to || '');
+    return s && s.trim() ? bringBack(it, s.trim()) : undefined;
+  }
+  if (r.error) { err(r.error); return; }
+  status(`${it.name} comes back on the server's next turn`);
+  await loadBin();
+}
+setInterval(() => { if (tab === 'bin' && binAsked.size && document.visibilityState === 'visible') loadBin(true); }, 10000);
+
 // ---- tabs
 let renders = 0;                                      // counts the redraws, for the tests to wait on
-const TABS = ['tags', 'shares', 'detection', 'osd', 'devices'];
+const TABS = ['tags', 'shares', 'detection', 'osd', 'devices', 'bin'];
 function render() {
   if (!D) return;
   renders++;
   status(`${D.tricks.filter(t => t.enabled).length}/${D.tricks.length} tricks on · ${D.skill ? 'skill ' + D.skill : 'default parameters'}`);
-  ({tags: renderTags, shares: renderShares, detection: renderDetection, osd: renderOsd, devices: renderDevices})[tab]();
+  ({tags: renderTags, shares: renderShares, detection: renderDetection, osd: renderOsd, devices: renderDevices, bin: renderBin})[tab]();
 }
 function show(t) {
   tab = t;
+  if (t !== 'bin') document.querySelectorAll('#binList video').forEach(v => v.pause());   // a clip playing in the bin stops when its tab goes
   document.querySelectorAll('#tabs span').forEach(x => x.classList.toggle('on', x.dataset.tab === t));
   document.querySelectorAll('section[data-panel]').forEach(s => s.classList.toggle('on', s.dataset.panel === t));
   try { localStorage.setItem('acro.cfgtab', t); } catch {}

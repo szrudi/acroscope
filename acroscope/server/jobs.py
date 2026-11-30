@@ -79,6 +79,8 @@ def _check_proxied(args: list[str]) -> None:
         raise ValueError("tricks export/import read and write a file on the client: not through the server")
     if args[0] == "osd-profile" and getattr(ns, "what", None) != "read":
         raise ValueError("osd-profile: only `read` runs here (a profile is made from a dump and a font on the client)")
+    if args[0] == "bin" and getattr(ns, "now", False):
+        raise ValueError("bin restore --now runs in the server's own turn, not for a client: without --now it asks the clip back")
 
 
 def run_cli(args: list[str], timeout: float = 1800) -> dict:
@@ -198,13 +200,13 @@ BIN_STOPPED = "the run stopped before it was done"
 
 
 def bring_back_asked() -> None:
-    """The clips asked back out of the Bin, one at a time in a child, in ingest's turn: each takes the next number
-    of its day, so it must not run beside a batch. A child that ends without saying why (killed) leaves that said,
-    and the clip waits to be asked again rather than being tried over and over."""
+    """The clips asked back out of the Bin, one at a time in a child, in ingest's turn: one may take the next number
+    of its day, so none runs beside a batch. A child that ends without saying why (killed) leaves that said, and the
+    clip waits to be asked again rather than being tried over and over; one asked again while it ran is tried again."""
     for it in trash.asked():
         print(f"bin: bringing back {it['name']}", flush=True)
-        if _cli("bin", "restore", it["id"], said=True):
-            sessions.store().bin_failed(it["path"], BIN_STOPPED, first=True)
+        if _cli("bin", "restore", it["id"], "--now", said=True):
+            sessions.store().bin_failed(it["path"], BIN_STOPPED, first=True, asked=it["asked"])
 
 
 def ingest_pending() -> None:

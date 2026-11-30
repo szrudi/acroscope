@@ -15,7 +15,7 @@ def purge(session: str, vid: str | None = None, days: float = 0) -> list[dict]:
 
 # ---- editing sessions (folders and rows move together) -------------------------------------------------------------
 
-SESSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(-[A-Za-z0-9_-]+)?$")
+SESSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(-[A-Za-z0-9_-]+)?\Z")      # ASCII digits, and no newline after it
 
 
 def _mounted() -> None:
@@ -115,17 +115,23 @@ def delete_clip(session: str, vid: str) -> dict:
     if v is None:
         raise ValueError(f"{session}: no clip {vid}")
     trash = DATA_DIR / "trash" / now()[:10] / session
-    went = {}
-    for kind, src in [("clip", VIDEOS_DIR / session / file)] + ([("original", DATA_DIR / v["original"])] if v.get("original") else []):
-        if src.is_file():
-            t = trash / ("originals" if kind == "original" else "") / src.name
-            if t.exists():
-                raise ValueError(f"{t} exists")
-            t.parent.mkdir(parents=True, exist_ok=True)
-            src.rename(t)
-            went[kind] = str(t.relative_to(DATA_DIR))
-    # the Bin keeps the row of a clip whose file it has (one already missing has nothing to come back with)
-    out = sessions.store().delete_clip(session, file, trash=went.get("clip"), original=went.get("original") if "clip" in went else None)
+    went, moved = {}, []
+    try:
+        for kind, src in [("clip", VIDEOS_DIR / session / file)] + ([("original", DATA_DIR / v["original"])] if v.get("original") else []):
+            if src.is_file():
+                t = trash / ("originals" if kind == "original" else "") / src.name
+                if t.exists():
+                    raise ValueError(f"{session}: the bin has a {src.name} from today already")
+                t.parent.mkdir(parents=True, exist_ok=True)
+                src.rename(t)
+                moved.append((t, src))
+                went[kind] = str(t.relative_to(DATA_DIR))
+        # the Bin keeps the row of a clip whose file it has (one already missing has nothing to come back with)
+        out = sessions.store().delete_clip(session, file, trash=went.get("clip"), original=went.get("original") if "clip" in went else None)
+    except BaseException:
+        for t, src in reversed(moved):                    # all or nothing: the files back where they were, with their row
+            t.rename(src)
+        raise
     return {**out, "trash": went.get("clip") or went.get("original")}
 
 

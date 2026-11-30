@@ -2,18 +2,24 @@
 
 trash/<day>/<session>/ holds the clips deleted that day (the player's 🗑, `session <s> delete`; their originals in
 originals/ beside them) and, under short/, the clips ingest found too short to keep (`SHORT_CLIP`); housekeeping
-empties a day's folder after TRASH_DAYS. A deleted clip comes back as it went: the database keeps its row, matches
-and moments while it is in the Bin (`bin` table), and the session it goes back to follows a rename or a merge. A
-clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its day,
-its original kept, the batch's clip from then on. The server does that in ingest's turn (`jobs.bring_back_asked`),
-one at a time with the batches, so a number cannot be taken twice; `acroscope bin restore` does it at once.
+empties a day's folder after TRASH_DAYS. A deleted clip comes back as it went: the database keeps its row, matches,
+moments and shares while it is in the Bin (`bin` table), and the session it goes back to follows a rename or a
+merge. A clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its
+day, its original kept, the batch's clip from then on.
+
+A clip is asked back (`ask_back`: the configuration page, `acroscope bin restore`), and the server brings it in on
+its own turn (`jobs.bring_back_asked`: `bin restore --now` in a child, one clip at a time), the turn that runs the
+batches: a batch picks its numbers when it starts and records them as it goes, so a clip numbered beside it could
+take one of them.
 
 An item is named by an id made from its place in trash/: the CLI and the API never take a path.
 """
 import hashlib
 import os
 import shutil
+import subprocess
 import threading
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -28,6 +34,10 @@ class NoSession(ValueError):
     """The session a deleted clip goes back to is gone (and no rename or merge says where): name one."""
 
 
+class PreviewFailed(Exception):
+    """The copy a browser plays could not be made (the server's log says why)."""
+
+
 def _id(path: str) -> str:
     return hashlib.sha1(path.encode()).hexdigest()[:10]
 
@@ -40,18 +50,27 @@ def _day(name: str) -> date | None:
 
 
 def _files() -> list[tuple[Path, str]]:
-    """(file, kind) for every clip in trash/<day>/<session>/ ("deleted") and in its short/ ("short")."""
+    """(file, kind) for every clip in trash/<day>/<session>/ ("deleted") and in its short/ ("short"). A link, to a file
+    or a folder, is none of them, nor a name that is no text."""
     root = DATA_DIR / "trash"
     out = []
     for d in sorted(root.iterdir()) if root.is_dir() else []:
-        if not (d.is_dir() and _day(d.name)):
+        if d.is_symlink() or not (d.is_dir() and _day(d.name)):
             continue                                       # not one of the trash's days
-        for s in sorted(p for p in d.iterdir() if p.is_dir()):
+        for s in sorted(p for p in d.iterdir() if p.is_dir() and not p.is_symlink()):
             for sub, kind in ((s, "deleted"), (s / "short", "short")):
-                for f in sorted(sub.iterdir()) if sub.is_dir() else []:
-                    if f.is_file() and not f.is_symlink() and f.suffix.lower() in sessions.VIDEO_EXT:
+                for f in sorted(sub.iterdir()) if sub.is_dir() and not sub.is_symlink() else []:
+                    if f.is_file() and not f.is_symlink() and f.suffix.lower() in sessions.VIDEO_EXT and _text(f):
                         out.append((f, kind))
     return out
+
+
+def _text(f: Path) -> bool:
+    try:
+        str(f).encode()
+        return True
+    except UnicodeEncodeError:                             # put there by hand, from a disk that spoke another charset
+        return False
 
 
 def items() -> list[dict]:
@@ -93,32 +112,56 @@ def find(item: str) -> dict:
 
 
 def asked() -> list[dict]:
-    """The clips asked back that ingest's turn has not brought in yet (one that failed waits to be asked again)."""
+    """The clips asked back that the server's turn has not brought in yet (one that failed waits to be asked again)."""
     return [it for it in items() if it.get("asked") and not it.get("error")]
 
 
 def ask_back(item: str, to: str | None = None) -> dict:
-    """A clip too short to keep, asked back (into `to`, else where its batch is then): the server brings it in on
-    ingest's turn (a deleted clip needs none: bring_back)."""
+    """A clip asked back (into `to`, else where it goes): the server's turn brings it in. A deleted clip goes into a
+    session there is (NoSession: name one); one too short to keep makes its session when there is none."""
     it = find(item)
     if to:
         _check(to)
-    sessions.store().ask_back(it["path"], to)
+    if it["kind"] == "deleted":
+        _there(to or it["session"], it)
+    sessions.store().ask_back(it["path"], to or None)
     return {**find(item), "asked": True}
 
 
 def bring_back(item: str, to: str | None = None, log=print) -> dict:
-    """An item back where it goes (or into `to`): {video, name, session, ...}."""
+    """An item back where it goes (or into `to`), here and now: what the server's turn runs for a clip asked back.
+    A failure is said on its row in the Bin's own words (the exception, with its detail, goes on to the log).
+    {video, name, session, ...}"""
     it = find(item)
-    if to:
-        _check(to)
-    return _deleted(it, to) if it["kind"] == "deleted" else _short(it, to, log)
+    try:
+        if to:
+            _check(to)
+        return _deleted(it, to) if it["kind"] == "deleted" else _short(it, to, log)
+    except Exception as e:
+        sessions.store().bin_failed(it["path"], _said(e))
+        raise
+
+
+def _said(e: Exception) -> str:
+    """A failure as the Bin's row says it: its own words, or the system's without the server's paths."""
+    if isinstance(e, subprocess.CalledProcessError):
+        cmd = e.cmd if isinstance(e.cmd, str) else str((e.cmd or ["a program"])[0])
+        return f"{Path(cmd.split()[0]).name} failed on it (the server's log has more)"
+    if isinstance(e, OSError):
+        return f"{type(e).__name__}: {e.strerror or 'a file could not be moved'}"
+    return str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
 
 
 def _check(session: str) -> None:
     sessions._check_name(session)
-    if not edits.SESSION_RE.match(session):
-        raise ValueError(f"{session}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+    if not edits.SESSION_RE.match(session) or not _day(session[:10]):
+        raise ValueError(f"{session!r}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+
+
+def _there(session: str, it: dict) -> None:
+    db = sessions.store()
+    if not (db.exists(session) or (VIDEOS_DIR / session).is_dir()):
+        raise NoSession(f"{session}: no such session (merged or renamed away by hand?): name the one {it['name']} comes back into")
 
 
 def _name(session: str, want: str | None) -> str:
@@ -137,8 +180,7 @@ def _deleted(it: dict, to: str | None) -> dict:
     src = DATA_DIR / it["path"]
     keep = (db.bin_rows().get(it["path"]) or {}).get("clip") or {}
     session = to or it["session"]
-    if not (db.exists(session) or (VIDEOS_DIR / session).is_dir()):
-        raise NoSession(f"{session}: no such session (merged or renamed away by hand?): name the one {it['name']} comes back into")
+    _there(session, it)
     dst = VIDEOS_DIR / session / src.name
     if dst.exists():
         raise ValueError(f"{session}: has a clip {src.name} already")
@@ -148,8 +190,9 @@ def _deleted(it: dict, to: str | None) -> dict:
     if orig and orig.exists():
         raise ValueError(f"{session}: has an original {orig.name} already")
     name = _name(session, keep.get("row", {}).get("name") or src.stem)
-    # its retention as it was (none: kept, an encode that did not verify); one deleted before the Bin kept rows: anew
-    until = keep["row"].get("original_until") if keep else (ingest.now() + timedelta(days=ingest.ORIGINAL_DAYS)).isoformat()
+    # its retention as it was (none: kept, an encode that did not verify); one deleted before the Bin kept rows: not
+    # known, so kept
+    until = keep["row"].get("original_until") if keep else None
     moved = []
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -164,6 +207,7 @@ def _deleted(it: dict, to: str | None) -> dict:
         for now_at, back in reversed(moved):              # all or nothing: the files back in the Bin
             os.rename(now_at, back)
         raise
+    _forget_previews(it["id"])
     if not keep:
         sessions.refresh(session)                          # a bare clip: probed as the scan would
     return {**out, "session": session}
@@ -172,51 +216,49 @@ def _deleted(it: dict, to: str | None) -> dict:
 def _short(it: dict, to: str | None, log) -> dict:
     db = sessions.store()
     note = db.short_note(it["path"])
-    if not note:                                          # put there by hand: said on its row, as a failure is
-        why = f"{it['name']}: no batch noted it, so no batch takes it back"
-        db.bin_failed(it["path"], why)
-        raise ValueError(why)
+    if not note:                                          # put there by hand
+        raise ValueError(f"{it['name']}: no batch noted it, so no batch takes it back")
     session = to or it["session"]
     src = DATA_DIR / it["path"]
-    work = ingest.ORIGINALS_DIR / ".bin" / it["id"]
-    shutil.rmtree(work, ignore_errors=True)               # half an encode from a run that died
-    work.mkdir(parents=True)
     cid = ingest.new_id()
+    work = ingest.ORIGINALS_DIR / ".bin" / cid             # this run's own (housekeeping clears one a run that died left)
+    work.mkdir(parents=True)
     part = work / f"{cid}.mp4"
     try:
+        res = encode.compress(src, part)
+        k = clock.fix_clock(part, res["kept"], lambda m: log(f"{it['name']}: {m}"))
+        k = None if k in (None, 1.0) else k
+        duration = video.probe(part)["duration"] if k else res["duration"]
+        if os.geteuid() == 0:
+            os.chown(part, 0, 0)
+        name = ingest.next_numbers(session[:10], 1)[0]
+        dst = VIDEOS_DIR / session / f"{cid}.mp4"
+        orig = ingest.ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}"
+        made = [d for d in (dst.parent, orig.parent) if not d.exists()]
+        undo = []
+        # the clip out of the Bin first (a second run finds nothing to take), then the files in place, then the
+        # record: a failure on the way puts back what moved and leaves it in the Bin byte for byte
         try:
-            res = encode.compress(src, part)
-            k = clock.fix_clock(part, res["kept"], lambda m: log(f"{it['name']}: {m}"))
-            k = None if k in (None, 1.0) else k
-            duration = video.probe(part)["duration"] if k else res["duration"]
-            if os.geteuid() == 0:
-                os.chown(part, 0, 0)
-            name = ingest.next_numbers(session[:10], 1)[0]
-            dst = VIDEOS_DIR / session / f"{cid}.mp4"
-            orig = ingest.ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}"
-            # the files first, then the record: a run that dies in between leaves a clip the scan finds, never one
-            # with no file, and the bytes are never out of sight
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            orig.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(part, dst)
+            for d in made:
+                d.mkdir(parents=True, exist_ok=True)
             os.rename(src, orig)
-            try:
-                db.record_ingested(note["batch"], note["source"], session, dst.name, name, duration, res["codec"],
-                                   cuts=res["kept"], timescale=k, original=str(orig.relative_to(DATA_DIR)),
-                                   original_until=(ingest.now() + timedelta(days=ingest.ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
-            except BaseException:
-                os.rename(orig, src)
-                dst.unlink()
-                for d in (dst.parent, orig.parent):      # folders made for it alone go too: the scan would make a session of one
-                    if not any(d.iterdir()):
-                        d.rmdir()
-                raise
-        except Exception as e:
-            db.bin_failed(it["path"], f"{type(e).__name__}: {e}")
+            undo.append(lambda: os.rename(orig, src))
+            shutil.move(part, dst)
+            undo.append(dst.unlink)
+            db.record_ingested(note["batch"], note["source"], session, dst.name, name, duration, res["codec"],
+                               cuts=res["kept"], timescale=k, original=str(orig.relative_to(DATA_DIR)),
+                               original_until=(ingest.now() + timedelta(days=ingest.ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
+        except BaseException:
+            for u in reversed(undo):
+                u()
+            for d in made:                                # folders made for it alone go too: the scan would make a session of one
+                if d.is_dir() and not any(d.iterdir()):
+                    d.rmdir()
             raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
     db.forget_bin([it["path"]])
+    _forget_previews(it["id"])
     if not k:
         osd.carry_reading(part, dst)        # the reading was taken on the encode: automatch reuses it there
     log(f"{it['name']}: back as {name} in {session}")
@@ -226,30 +268,67 @@ def _short(it: dict, to: str | None, log) -> dict:
     return {"video": dst.name, "name": name, "session": session, "batch": note["batch"]}
 
 
-_previews = threading.Lock()      # a browser asks for a clip twice at once: one copy made, not two into one file
+_locks: dict[str, threading.Lock] = {}  # a browser asks for a clip twice at once: one copy made, not two into one file
+_locks_guard = threading.Lock()
+
+
+def _preview_name(it: dict) -> str:
+    """The copy's name: the item's id and the file's size and time, so a clip filed later at the same place (the DVR
+    numbers from 1 again once the card is freed) gets a copy of its own."""
+    st = (DATA_DIR / it["path"]).stat()
+    return f"{it['id']}-{st.st_size}-{st.st_mtime_ns}.mp4"
 
 
 def preview(it: dict) -> Path:
     """A file the browser plays: the clip when it is H.264 already, else an H.264 copy in the cache (made once)."""
     src = DATA_DIR / it["path"]
-    if (video.probe(src) or {}).get("codec") == "h264":
-        return src
-    px = CACHE_DIR / "bin" / f"{it['id']}.mp4"
-    with _previews:
-        if not px.exists():
-            video.transcode(src, px)
-    return px
+    try:
+        if (video.probe(src) or {}).get("codec") == "h264":
+            return src
+        px = CACHE_DIR / "bin" / _preview_name(it)
+        with _locks_guard:
+            lock = _locks.setdefault(it["id"], threading.Lock())
+        with lock:
+            if not px.exists():
+                video.transcode(src, px)
+        return px
+    except Exception as e:  # noqa: BLE001  (ffprobe or ffmpeg refused it, the file went meanwhile)
+        print(f"bin: the preview of {it['path']}: {type(e).__name__}: {e}", flush=True)
+        raise PreviewFailed("the preview could not be made (the server's log has more)") from None
+
+
+def _forget_previews(item: str) -> None:
+    for px in (CACHE_DIR / "bin").glob(f"{item}-*.mp4") if (CACHE_DIR / "bin").is_dir() else []:
+        if not px.name.endswith(".part.mp4"):
+            px.unlink(missing_ok=True)
+
+
+DAY = 86400
 
 
 def tidy(log=print) -> list[str]:
-    """After housekeeping emptied the trash's old days: the Bin's rows and previews of clips no longer there."""
+    """After housekeeping emptied the trash's old days: the Bin's rows and previews of the clips no longer there,
+    and the work folders of runs that died. The rows are read before the trash, so a clip deleted meanwhile keeps its
+    row (its file is listed, its row was not)."""
+    rows = sessions.store().bin_rows()
     have = {str(f.relative_to(DATA_DIR)) for f, _ in _files()}
-    gone = [p for p in sessions.store().bin_rows() if p not in have]
+    gone = [p for p in rows if p not in have]
     sessions.store().forget_bin(gone)
-    ids = {_id(p) for p in have}
-    for px in (CACHE_DIR / "bin").glob("*.mp4") if (CACHE_DIR / "bin").is_dir() else []:
-        if px.stem not in ids:
-            px.unlink()
+    keep = set()
+    for p in have:
+        try:
+            keep.add(_preview_name({"id": _id(p), "path": p}))
+        except FileNotFoundError:
+            pass
+    now = time.time()
+    for px in (CACHE_DIR / "bin").iterdir() if (CACHE_DIR / "bin").is_dir() else []:
+        if px.name.endswith(".part.mp4") and now - px.stat().st_mtime < DAY:
+            continue                                       # a copy being made
+        if px.name not in keep:
+            px.unlink(missing_ok=True)
+    for w in (ingest.ORIGINALS_DIR / ".bin").iterdir() if (ingest.ORIGINALS_DIR / ".bin").is_dir() else []:
+        if now - w.stat().st_mtime > DAY:
+            shutil.rmtree(w, ignore_errors=True)
     for p in gone:
         log(f"bin: {p} gone with the trash")
     return gone
