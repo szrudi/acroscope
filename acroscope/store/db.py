@@ -706,8 +706,7 @@ class Db:
         nor its session when it made one."""
         self.c.execute("BEGIN IMMEDIATE")
         try:
-            self.ensure_session(session)
-            self.upsert_video(session, file, duration, codec, name=name)
+            self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session)
             self.c.execute("COMMIT")

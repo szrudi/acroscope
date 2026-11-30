@@ -930,9 +930,17 @@ class ConfigPageTest(unittest.TestCase):
         self.assertIn("COMING BACK", page.inner_text(row("2026-10-17_002")).upper())
         self.assertEqual(page.locator(f"{row('2026-10-17_002')} [data-back]").count(), 0)
         self.assertFalse((root / "data" / "videos" / B / "2026-10-17_002.mp4").exists())   # asked: nothing moves until the turn
+        page.evaluate("""() => { window._fetch = window.fetch; window.fetch = (u, o) => String(u).endsWith('/api/bin')
+          ? Promise.resolve(new Response(JSON.stringify({error: 'the bin could not be read'}), {status: 500})) : window._fetch(u, o); }""")
+        page.evaluate("loadBin()")                                         # a look that fails: nothing in it is taken for back
+        self.assertEqual(page.text_content("#err.on"), "the bin could not be read")
+        self.assertIn("COMING BACK", page.inner_text(row("2026-10-17_002")).upper())
+        self.assertNotIn("is back", page.text_content("#status"))
+        page.evaluate("() => { window.fetch = window._fetch; }")
         turn()
         page.evaluate("loadBin()")
         page.wait_for_function(f"() => document.getElementById('status').textContent === '2026-10-17_002 is back in {B}'")
+        self.assertFalse(page.is_visible("#err"))                          # the next look that works takes the banner down
         self.assertEqual(page.locator("#binList [data-bin]").count(), 2)
         self.assertEqual([m["title"] for m in self.api.load(B)["moments"]], ["a roll"])
         page.once("dialog", lambda d: d.accept(OTHER))                     # its session is gone: the page asks where it goes

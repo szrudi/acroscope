@@ -753,6 +753,7 @@ function renderDevices() {
 // being watched.
 let binAsked = new Map();                             // id -> the item, for those coming back: one gone from the list since is back
 let binSeq = 0;                                       // a slower answer never draws over a newer one
+let binErr = null;                                    // what a failed look said, taken down by the next that works
 function renderBin() {
   const box = $('#binPanel');
   if (!$('#binList')) box.innerHTML = `<h2>bin</h2><p class="hint">clips deleted in the player, and those too short to keep when they came in, wait here for 7 days; housekeeping empties them after that. Bring one back and the server returns it on its next turn: a deleted clip with its moments and matches, one too short to keep compressed and numbered like the rest of its batch.</p><div id="binList"></div>`;
@@ -764,7 +765,9 @@ async function loadBin(poll) {
   const seq = ++binSeq;
   const items = await api('/api/bin');
   if (seq !== binSeq || !$('#binList')) return;
-  if (!Array.isArray(items)) { err(items.error || 'the bin could not be read'); return; }
+  if (!Array.isArray(items)) { err(binErr = items.error || 'the bin could not be read'); return; }   // nothing taken for gone
+  if (binErr && $('#err').textContent === binErr) err('');
+  binErr = null;
   const here = new Set(items.map(it => it.id));
   const back = [...binAsked.values()].filter(it => !here.has(it.id));
   binAsked = new Map(items.filter(it => it.asked && !it.error).map(it => [it.id, it]));
