@@ -181,13 +181,14 @@ class ConfigPageTest(unittest.TestCase):
         self.assertEqual(p.get_attribute("section.on", "data-panel"), "detection")
         tags = self.open("/config#tags")
         self.assertEqual(tags.get_attribute("section.on", "data-panel"), "tags")
-        # from the player: the header's gear, and the tag bar's button, both to this page
+        # from the player: the header's gear (the tag bar has no button of its own: a new tag is typed into a moment's
+        # +tag box, and its category and colour are given here)
         player = self.browser.new_context(**DESKTOP).new_page()
         self.addCleanup(player.context.close)
         player.goto(f"{self.url}/?session={S}")
         player.wait_for_function("() => typeof S !== 'undefined' && S && S.session === " + repr(S))
         self.assertEqual(player.get_attribute("#toConfig", "href"), "/config")
-        self.assertEqual(player.get_attribute("#tagbar a.mgr", "href"), "/config#tags")
+        self.assertIsNone(player.query_selector("#tagbar a"))
         self.assertIsNone(player.query_selector("#tagmgr"))                 # the manager left the player
 
     def test_phone_layout(self):

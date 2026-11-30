@@ -90,7 +90,7 @@
   .tagbar { display:flex; flex-wrap:wrap; gap:4px 6px; align-items:center; min-height:22px }
   .cat { color:var(--dim); text-transform:uppercase; letter-spacing:.5px; font-size:11px; margin-left:10px; cursor:pointer; user-select:none }
   .cat:first-child { margin-left:0 } .cat.on { color:var(--fg) }
-  .tagbar .mgr { margin-left:auto }
+  .tagbar:empty { display:none }   /* a session with no tagged moment: no blank band under the strip */
   .right h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0; padding:10px 12px 6px; display:flex; align-items:center; gap:8px }
   .right h2 label { font-weight:400; text-transform:none; letter-spacing:0; margin-left:auto; cursor:pointer }
   /* each pane takes its content height, shrinks (and scrolls) when the two together overflow, never grows into a gap */
@@ -155,7 +155,7 @@
   body.phone .pane .list { display:block }
   body.phone { grid-template-rows:auto 1fr }   /* the header may wrap; the viewport unit above keeps the tab bar on screen under the browser's bar */
   body.phone header { height:auto; min-height:44px; flex-wrap:wrap; padding:6px 10px; gap:8px } body.phone header select { flex:1; min-width:0; font-size:16px }
-  body.phone .tagbar .mgr { margin-left:0 } body.phone .tagbar .cat { margin-left:4px }   /* no push to the right edge: in a wrapping row that is a row of its own */
+  body.phone .tagbar .cat { margin-left:4px }
   body.phone video { max-height:34vh }
   body.phone header #status { width:100%; font-size:12px } body.phone .readout { font-size:11.5px; gap:6px; flex-wrap:nowrap; white-space:nowrap; overflow:hidden; min-width:0 }   /* one line whatever the values: a wrap came and went with them */
   body.phone .readout:has(.msg) { display:block; white-space:normal }   /* a message (cannot play, file missing) still wraps: it is read, not glanced at */
@@ -562,7 +562,6 @@ function renderTagbar() {
     h += ts.map(t => `<span class="chip ${filter.has(t) ? 'on' : ''}" data-t="${esc(t)}" style="--c:${esc(tagColor(t))}">${esc(t)}<span class="n">${use[t]}</span></span>`).join('');
   }
   if (filter.size) h += ` <button class="small" id="clearFilter">clear</button>`;
-  h += `<a class="btn mgr" href="/config#tags" title="categories, tags, colours: the configuration page">⚙ tags</a>`;
   $('#tagbar').innerHTML = h;
   const groupOf = c => (groups.find(g => g[0] === c) || [c, []])[1];
   $('#tagbar').querySelectorAll('.chip').forEach(el => el.onclick = () => { const t = el.dataset.t; filter.has(t) ? filter.delete(t) : filter.add(t); applyFilter(); });
