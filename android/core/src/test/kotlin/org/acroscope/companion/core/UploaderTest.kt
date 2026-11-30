@@ -237,9 +237,11 @@ class UploaderTest {
         uploader.refresh()
         assertEquals(Stage.DONE to now, store.now.batch(a)!!.stage to store.now.batch(a)!!.server)
         assertEquals(3, store.now.batch(a)!!.items.size)                         // what it held is still told
-        drop.statuses[a] = ServerStatus("pending")                                // a server that says something else of it: done stays done
-        uploader.refresh()
-        assertEquals(Stage.DONE to now, store.now.batch(a)!!.stage to store.now.batch(a)!!.server)
+        for (other in listOf("pending", "running", "failed")) {                  // a server that says something else of it (run again by hand): done stays done
+            drop.statuses[a] = ServerStatus(other, error = if (other == "failed") "OSError: no room" else null)
+            uploader.refresh()
+            assertEquals(Stage.DONE to now, store.now.batch(a)!!.stage to store.now.batch(a)!!.server, other)
+        }
         drop.statuses.remove(a)                                                   // nor does one that has forgotten it change it
         uploader.refresh()
         assertEquals(now, store.now.batch(a)!!.server)

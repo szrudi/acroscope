@@ -28,10 +28,10 @@ class FormatTest {
         assertEquals("done: 1 clip in 2026-12-13-whoop-race", Format.status(ServerStatus("done", "2026-12-13-whoop-race", null, listOf("a")), "2026-12-12-whoop-race"))
         assertEquals("done", Format.status(ServerStatus("done")))
         // what became of it since: merged into another session, a clip deleted there, two too short to keep
-        assertEquals("done: 4 clips in 2026-11-29-racegow; 1 clip deleted since, 2 clips too short (in the server's trash)",
+        assertEquals("done: 4 clips in 2026-11-29-racegow; 1 clip deleted since, 2 clips too short to keep",
             Format.status(ServerStatus("done", "2026-11-29-racegow", null, listOf("a", "b", "c", "d"), gone = listOf("VID00008.mov"), short = listOf("VID00009.mov", "VID00010.mov")), "2026-11-29-unsorted"))
         assertEquals("done: 5 clips deleted since", Format.status(ServerStatus("done", "2026-11-29-racegow", null, gone = List(5) { "VID0000$it.mov" }), "2026-11-29-unsorted"))
-        assertEquals("done: 1 log; 1 clip too short (in the server's trash)", Format.status(ServerStatus("done", "2026-11-29-racegow", null, logs = listOf("x.bbl"), short = listOf("VID00001.mov")), "2026-11-29-racegow"))
+        assertEquals("done: 1 log; 1 clip too short to keep", Format.status(ServerStatus("done", "2026-11-29-racegow", null, logs = listOf("x.bbl"), short = listOf("VID00001.mov")), "2026-11-29-racegow"))
         assertEquals("failed: ValueError: VID00003.mov: moov atom not found", Format.status(ServerStatus("failed", error = "ValueError: VID00003.mov: moov atom not found")))
         assertEquals("handed in", Format.status(null))                          // the server has not said yet
         assertEquals("arriving", Format.status(ServerStatus("arriving")))        // a word this version does not know is shown as it is
