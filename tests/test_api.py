@@ -346,6 +346,7 @@ class ApiTest(unittest.TestCase):
         items = listed()
         self.assertEqual({n: (it["kind"], it["session"]) for n, it in items.items() if n.startswith("2026-10-21") or n == "VID0001.mov"},
                          {"2026-10-21_001": ("deleted", S), "2026-10-21_002": ("deleted", S), "VID0001.mov": ("short", G)})
+        self.assertEqual((items["2026-10-21_001"]["size"], items["VID0001.mov"]["size"]), (len(clip), short.stat().st_size))
         play = lambda it: urllib.request.urlopen(self.url + f"/api/bin/{it['id']}/play")
         with play(items["2026-10-21_001"]) as f:
             self.assertEqual((f.headers["Content-Type"], f.read()), ("video/mp4", clip))

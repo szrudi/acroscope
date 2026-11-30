@@ -75,18 +75,22 @@ def _text(f: Path) -> bool:
 
 
 def items() -> list[dict]:
-    """Every clip in the Bin, the newest first: {id, path, kind, file, name, session (where it comes back to), day,
-    left (days before housekeeping empties it; 0 = its last), and for a deleted clip `matches` and `moments` (what
+    """Every clip in the Bin, the newest first: {id, path, kind, file, size (bytes), name, session (where it comes
+    back to), day, left (days before housekeeping empties it; 0 = its last), and for a deleted clip `matches` and `moments` (what
     comes back with it), for one too short to keep `batch` and `length`; `asked` and `error` once asked back}."""
     db = sessions.store()
     rows = db.bin_rows()
     today = ingest.now().date()
     out = []
     for f, kind in _files():
+        try:
+            size = f.stat().st_size
+        except FileNotFoundError:
+            continue                                       # brought back, or emptied, since the listing
         rel = str(f.relative_to(DATA_DIR))
         day, session = f.relative_to(DATA_DIR / "trash").parts[:2]
         row = rows.get(rel) or {}
-        it = {"id": _id(rel), "path": rel, "kind": kind, "file": f.name, "day": day,
+        it = {"id": _id(rel), "path": rel, "kind": kind, "file": f.name, "size": size, "day": day,
               "left": max(0, upkeep.TRASH_DAYS - (today - date.fromisoformat(day)).days)}
         if kind == "deleted":
             keep = row.get("clip") or {}
