@@ -40,7 +40,8 @@ class Failed(subprocess.CalledProcessError):
 
 def server_side(said: str) -> bool:
     """ffmpeg's words name a failure of the server's (the disk, the memory), not of the file it was given."""
-    return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.ENOMEM, errno.EACCES))
+    return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EROFS, errno.EIO, errno.ENOMEM,
+                                                errno.EMFILE, errno.ENFILE, errno.EACCES, errno.EPERM))
 
 
 class Unreadable(Failed):

@@ -33,9 +33,11 @@ SOI, EOI = b"\xff\xd8\xff", b"\xff\xd9"
 LEAD = 64 * 1024           # the first frame must start this close to the start of the mdat
 HEAD = 64                  # a frame's markers before its scan, at most (the Cobra writes six)
 MIN_FRAME = 512            # bytes a frame has at least (the Cobra's markers and tables alone are 664)
-FALSE_STARTS = 1000        # starts of a frame that are none (sound between the frames has them: about 80 a second of a
-FALSE_PER = 1024           # quiet room), at most, and one more for every FALSE_PER bytes of the file, before it is refused
-SLIP = 0.05                # the share of its time the video may be off the audio's clock (frames the DVR dropped)
+FALSE_STEPS = 64_000       # markers walked for starts of a frame that are none (sound between the frames has them:
+FALSE_PER = 16             # 80 a second of a quiet room, thousands with a mic's small offset, a step or three each), at
+                           # most, and one more for every FALSE_PER bytes of the file, before it is refused
+SLIP = 0.01                # the share of its time the video may fall behind the audio's clock (frames the DVR dropped),
+                           # never ahead: no more than the aligner allows a clock (pairing.MAX_CLOCK)
 SOF = {0xC0, 0xC1, 0xC2, 0xC3}
 
 
@@ -60,7 +62,8 @@ def rebuild(src: Path, dst: Path) -> dict:
                 raise NotRepairable(f"the gaps between the frames are no whole audio chunks: no clock to check the settings' {fps} fps against")
             audio = sum(gaps) // chunk * settings[8] / settings[5]              # seconds of audio up to the last frame's start
             video_s = (len(frames) - 1) / fps
-            if abs(audio - video_s) > SLIP * audio + 2 / fps + settings[8] / settings[5]:
+            slack = 2 / fps + settings[8] / settings[5]                         # where the audio stands against a frame
+            if not -slack <= audio - video_s <= SLIP * audio + slack:
                 raise NotRepairable(f"the settings' {fps} fps gives {video_s:.1f} s, the audio between the frames {audio:.1f} s")
             sound = any(m[a:b].count(0) != b - a for (_, a), (b, _) in zip(frames, frames[1:]))
             _write(m, frames, fps, dst)
@@ -112,23 +115,24 @@ def _frames(m, start: int, n: int) -> tuple[list[tuple[int, int]], tuple[int, in
     """[(start, end)] of every complete JPEG frame after `start`, the first one's (width, height), and whether one
     was cut off at the end. A frame is its markers walked by their lengths up to the scan, with a picture of the
     first frame's size before it, then the scan up to EOI (byte stuffing keeps EOI out of it), MIN_FRAME bytes at
-    least: so bytes between the frames that look like a frame's start are none, and more of them than FALSE_STARTS
-    and one for every FALSE_PER bytes refuse the file. A scan with no EOI after it ends the frames (none after it can
-    have one); one whose markers run off the end is cut off, unless a frame comes after it."""
+    least: so bytes between the frames that look like a frame's start are none, and walking more of their markers
+    than FALSE_STEPS and one for every FALSE_PER bytes refuses the file. A scan with no EOI after it ends the frames
+    (none after it can have one); a frame cut off in its markers, its picture already said, is cut off unless a frame
+    comes after it. A frame with a JPEG inside its markers (an EXIF thumbnail) is none: the Cobra writes no such."""
     first = m.find(SOI, start, start + LEAD)
     if first < 0:
         raise NotRepairable("no JPEG frame at the start of the mdat")
-    frames, size, cut, at, false, most = [], None, False, first, 0, FALSE_STARTS + n // FALSE_PER
+    frames, size, cut, at, false, most = [], None, False, first, 0, FALSE_STEPS + n // FALSE_PER
     while (a := m.find(SOI, at)) >= 0:
-        end, dims = _frame(m, a, n, size)
+        end, dims, steps = _frame(m, a, n, size)
         if dims == "end":
             cut = True
             break
         if end is None or end - a < MIN_FRAME:
-            cut = dims == "cut"
-            false += 1
+            cut = cut or dims == "cut"
+            false += steps
             if false > most:
-                raise NotRepairable(f"more than {most} starts of a frame that are none in it")
+                raise NotRepairable(f"more starts of a frame that are none in it than its size allows ({false} markers walked)")
             at = a + 2
             continue
         size = size or dims
@@ -138,16 +142,17 @@ def _frames(m, start: int, n: int) -> tuple[list[tuple[int, int]], tuple[int, in
 
 
 def _frame(m, a: int, n: int, size: tuple[int, int] | None):
-    """(end, (width, height)) of the JPEG frame at a; (None, "cut") when its markers run off the end of the file,
-    (None, "end") when its scan does (no EOI after it); (None, None) when it is no frame: no picture (of `size`, when
-    given) before its scan, another frame's start on the way to it (a length in the sound that jumped into a frame),
-    or more than HEAD markers."""
+    """(end, (width, height), markers walked) of the JPEG frame at a; (None, "cut", ...) when its markers, a picture
+    of `size` among them, run off the end of the file; (None, "end", ...) when its scan does (no EOI after it); (None,
+    None, ...) when it is no frame: no picture (of `size`, when given) before its scan, another frame's start on the
+    way to it (a length in the sound that jumped into a frame), more than HEAD markers, or markers that run off the
+    end with no picture of the frames' size."""
     i, dims = a + 2, None
-    for _ in range(HEAD):
+    for step in range(1, HEAD + 1):
         if i + 4 > n:
-            return None, "cut"
+            return None, ("cut" if dims and dims == (size or dims) else None), step
         if m[i] != 0xFF:
-            return None, None
+            return None, None, step
         mark = m[i + 1]
         if mark == 0xFF:                                   # fill
             i += 1
@@ -157,18 +162,18 @@ def _frame(m, a: int, n: int, size: tuple[int, int] | None):
             continue
         length = (m[i + 2] << 8) | m[i + 3]
         if length < 2:
-            return None, None
+            return None, None, step
         if mark in SOF:
             if i + 9 > n:
-                return None, "cut"
+                return None, None, step
             dims = ((m[i + 7] << 8) | m[i + 8], (m[i + 5] << 8) | m[i + 6])
         if mark == 0xDA:
             if dims is None or dims != (size or dims) or m.find(SOI, a + 2, i) >= 0:
-                return None, None                  # no picture, or one a length jumped into: another frame's
+                return None, None, step            # no picture, or one a length jumped into: another frame's
             e = m.find(EOI, i + 2 + length)
-            return (None, "end") if e < 0 else (e + 2, dims)
+            return (None, "end", step) if e < 0 else (e + 2, dims, step)
         i += 2 + length
-    return None, None
+    return None, None, HEAD
 
 
 def _rate(settings: tuple | None, size: tuple[int, int]) -> tuple[int, int]:
@@ -211,6 +216,6 @@ def _write(m, frames: list[tuple[int, int]], fps: int, dst: Path) -> None:
             err.seek(0)
             dst.unlink(missing_ok=True)
             said = err.read()
-            if video.server_side(said):
+            if p.returncode < 0 or video.server_side(said):              # killed (the OOM killer), or the system's
                 raise video.Failed(p.returncode, cmd, stderr=said)     # a full disk: the batch's retry rebuilds it
             raise NotRepairable(f"ffmpeg could not write its frames: {str(video.Failed(p.returncode, cmd, stderr=said.replace(str(dst), dst.name)))}")

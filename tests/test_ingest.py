@@ -41,11 +41,11 @@ def make_short_clip(path: Path, seconds: float) -> None:
 
 
 def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), settings: dict | None = None,
-                    box: bool = True, audio: bytes = bytes(1280), drop: int = 0) -> bytes:
+                    box: bool = True, audio: bytes = bytes(1280), drop: int = 0, cut: bool = True) -> bytes:
     """What the DVR leaves when the goggles lose power while it records (#76): ftyp, free (its settings: width,
     height, frame rate, two unknown, the audio's rate, bits, channels, samples per chunk), wide, an mdat that runs to
     the end of the file and no moov; a JPEG per frame with 20 ms chunks of audio (`audio`, silence unless given)
-    between them as the audio keeps up, and the last frame cut off; with `drop`, every drop-th frame left out (the DVR
+    between them as the audio keeps up, and the last frame cut off (unless not `cut`); with `drop`, every drop-th frame left out (the DVR
     dropped it) while the audio goes on. `settings` overrides what the free box says. Returns the file's bytes."""
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=d={seconds}:s={size[0]}x{size[1]}:r={fps}",
@@ -61,7 +61,8 @@ def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), 
         while chunks * 0.02 < (i + 1) / fps:              # the audio written as it falls behind the frames
             body += audio
             chunks += 1
-    body += frames[-1][:len(frames[-1]) // 2]             # the frame being written when the power went
+    if cut:
+        body += frames[-1][:len(frames[-1]) // 2]         # the frame being written when the power went
     data = (struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ") + (free if box else b"")
             + struct.pack(">I4s", 8, b"wide") + struct.pack(">I4s", 0, b"mdat") + bytes(body))
     path.write_bytes(data)
@@ -1399,6 +1400,7 @@ class RepairTest(unittest.TestCase):
         with self.assertRaises(repair.NotRepairable) as e:
             repair.rebuild(src, self.root / "out.mov")
         self.assertIn(why, str(e.exception))
+        self.assertNotIn(str(self.root), str(e.exception))                # by the clip's name, never the server's folders
         self.assertFalse((self.root / "out.mov").exists())
 
     def test_what_is_no_unfinished_recording_is_refused(self):
@@ -1416,6 +1418,9 @@ class RepairTest(unittest.TestCase):
             "one frame": (one, "1 complete frame in it"),
             "no picture size": (make_unfinished(self.root / "z.mov", 2, settings={"width": 0, "height": 0})
                                 .replace(b"\xff\xc0\x00\x11\x08\x00\x78\x00\xa0", b"\xff\xc0\x00\x11\x08\x00\x00\x00\x00"), "0 wide or high"),
+            "a picture ffmpeg will not write": (make_unfinished(self.root / "w.mov", 2, settings={"width": 65535, "height": 65535})
+                                                .replace(b"\xff\xc0\x00\x11\x08\x00\x78\x00\xa0", b"\xff\xc0\x00\x11\x08\xff\xff\xff\xff"),
+                                                "ffmpeg could not write its frames"),
         }
         self.assertIn(b"\xff\xc0\x00\x11\x08\x00\x78\x00\xa0", good)                   # the frames' 160x120, as ffmpeg writes it
         for fps in (0, 241):
@@ -1439,12 +1444,22 @@ class RepairTest(unittest.TestCase):
                 self.refused(edit(data) if edit else data, "audio")
 
     def test_a_recording_that_dropped_frames_is_rebuilt(self):
-        """A DVR that drops a frame now and then (2 % here) is behind the audio's clock by a share of its time, never
-        by the half a rate twice too high would be: its rate is still the settings'."""
+        """A DVR that dropped a frame or two falls behind the audio's clock by a little: still the settings' rate.
+        Behind by more than SLIP of its time (as much as the aligner allows a clock), or ahead of the audio at all, is
+        no rate to trust: dropped frames beyond that, or settings a frame a second off (24 for 25, 25 for 24)."""
         src, dst = self.root / "in.mov", self.root / "out.mov"
-        make_unfinished(src, 12, drop=50)
+        make_unfinished(src, 12, drop=200)
         r = repair.rebuild(src, dst)
-        self.assertEqual((r["frames"], r["fps"]), (353, 30))
+        self.assertEqual((r["frames"], r["fps"]), (359, 30))
+        self.assertAlmostEqual(r["duration"], 359 / 30, delta=0.04)
+        for case, (seconds, fps, kw) in {"4 % of the frames dropped": (12, 30, {"drop": 25}),
+                                         "25 fps said for 24": (10, 24, {"settings": {"fps": 25}}),
+                                         "24 fps said for 25": (10, 25, {"settings": {"fps": 24}})}.items():
+            with self.subTest(case):
+                make_unfinished(src, seconds, fps=fps, **kw)
+                with self.assertRaises(repair.NotRepairable) as e:
+                    repair.rebuild(src, dst)
+                self.assertIn("the audio between the frames", str(e.exception))
 
     def test_a_false_frame_start_in_the_sound_is_passed_by(self):
         """Real sound between the frames can hold bytes that look like a frame's start; one is no frame unless it
@@ -1480,6 +1495,14 @@ class RepairTest(unittest.TestCase):
         make_unfinished(src, 20, audio=sound)
         r = repair.rebuild(src, dst)
         self.assertEqual((r["frames"], r["fps"], r["cut"], r["sound"]), (600, 30, True, True))
+        make_unfinished(src, 4, audio=sound, cut=False)                  # the last frame whole, sound after it
+        r = repair.rebuild(src, dst)
+        self.assertEqual((r["frames"], r["cut"]), (120, False))
+        offset = struct.pack("<640h", *(round(rng.gauss(-40, 8)) for _ in range(640)))   # a mic a little off zero
+        self.assertGreater(offset.count(b"\xff\xd8\xff"), 20)
+        make_unfinished(src, 10, audio=offset)
+        r = repair.rebuild(src, dst)
+        self.assertEqual((r["frames"], r["cut"]), (300, True))
 
     def test_a_crafted_file_is_refused_in_time(self):
         """The inbox is the push user's: a file of frame starts that never end, or of headers that walk on and on,
@@ -1539,6 +1562,22 @@ class RepairTest(unittest.TestCase):
             repair.rebuild(src, dst)
         self.assertNotIn(str(self.root), str(e.exception))
         self.assertFalse(dst.exists())
+
+    def test_ffmpeg_killed_is_no_broken_clip(self):
+        """ffmpeg killed while it writes (the OOM killer, a stop) says nothing: the server's, the batch's retry."""
+        bin_ = self.root / "bin"
+        bin_.mkdir()
+        (bin_ / "ffmpeg").write_text("#!/bin/sh\nkill -9 $$\n")
+        (bin_ / "ffmpeg").chmod(0o755)
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = f"{bin_}:{path}"
+        with self.assertRaises(video.Failed) as e:
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertNotIsInstance(e.exception, repair.NotRepairable)
+        self.assertEqual(e.exception.returncode, -9)
 
     def test_what_ffprobe_says(self):
         """ffprobe killed (by a signal: the OOM killer) says nothing of the file: a failure, not an unreadable file.
