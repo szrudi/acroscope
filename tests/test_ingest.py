@@ -41,22 +41,23 @@ def make_short_clip(path: Path, seconds: float) -> None:
 
 
 def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), settings: dict | None = None,
-                    box: bool = True, audio: bytes = bytes(1280)) -> bytes:
+                    box: bool = True, audio: bytes = bytes(1280), drop: int = 0) -> bytes:
     """What the DVR leaves when the goggles lose power while it records (#76): ftyp, free (its settings: width,
     height, frame rate, two unknown, the audio's rate, bits, channels, samples per chunk), wide, an mdat that runs to
     the end of the file and no moov; a JPEG per frame with 20 ms chunks of audio (`audio`, silence unless given)
-    between them as the audio keeps up, and the last frame cut off. `settings` overrides what the free box says.
-    Returns the file's bytes."""
+    between them as the audio keeps up, and the last frame cut off; with `drop`, every drop-th frame left out (the DVR
+    dropped it) while the audio goes on. `settings` overrides what the free box says. Returns the file's bytes."""
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=d={seconds}:s={size[0]}x{size[1]}:r={fps}",
                         "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", f"{tmp}/%05d.jpg"], check=True)
         frames = [p.read_bytes() for p in sorted(Path(tmp).glob("*.jpg"))]
     s = {"width": size[0], "height": size[1], "fps": fps, **(settings or {})}
-    nums = [s["width"], s["height"], s["fps"], 200, 2, s.get("rate", 32000), s.get("bits", 16), 1, 640]
+    nums = [s["width"], s["height"], s["fps"], 200, 2, s.get("rate", 32000), s.get("bits", 16), 1, s.get("samples", 640)]
     free = struct.pack(">I4s", 142, b"free") + struct.pack(f">{len(nums)}I", *nums).ljust(134, b"\0")
     body, chunks = bytearray(), 0
     for i, f in enumerate(frames):
-        body += f
+        if not drop or (i + 1) % drop:
+            body += f
         while chunks * 0.02 < (i + 1) / fps:              # the audio written as it falls behind the frames
             body += audio
             chunks += 1
@@ -1413,7 +1414,10 @@ class RepairTest(unittest.TestCase):
             "an mdat that ends": (good[:at - 8] + struct.pack(">I4s", 16, b"mdat") + good[at:], "its mdat ends inside the file"),
             "no frame near the mdat's start": (good[:at] + bytes(70 * 1024) + good[at:], "no JPEG frame at the start of the mdat"),
             "one frame": (one, "1 complete frame in it"),
+            "no picture size": (make_unfinished(self.root / "z.mov", 2, settings={"width": 0, "height": 0})
+                                .replace(b"\xff\xc0\x00\x11\x08\x00\x78\x00\xa0", b"\xff\xc0\x00\x11\x08\x00\x00\x00\x00"), "0 wide or high"),
         }
+        self.assertIn(b"\xff\xc0\x00\x11\x08\x00\x78\x00\xa0", good)                   # the frames' 160x120, as ffmpeg writes it
         for fps in (0, 241):
             cases[f"{fps} fps"] = (make_unfinished(self.root / f"r{fps}.mov", 2, settings={"fps": fps}), f"no frame rate: the settings say {fps}")
         for case, (data, why) in cases.items():
@@ -1424,13 +1428,23 @@ class RepairTest(unittest.TestCase):
         """No audio clock to check the settings' rate against (no chunk size in them, or gaps that are no whole
         chunks): nothing is guessed. A 30 fps recording whose settings say 60 is never rebuilt at 60."""
         stray = lambda d: d.replace(b"\xff\xd9\x00\x00", b"\xff\xd9\x07\x00\x00", 1)  # a byte more after the first frame
-        for case, (settings, edit) in {"no chunk size (bits 0)": ({"fps": 60, "bits": 0}, None),
-                                       "no sample rate": ({"fps": 60, "rate": 0}, None),
-                                       "a gap of no whole chunks": ({"fps": 60}, stray),
-                                       "a gap of no whole chunks, the rate right": ({}, stray)}.items():
+        for case, (settings, edit, audio) in {
+                "no chunk size (bits 0)": ({"fps": 60, "bits": 0}, None, bytes(1280)),
+                "no sample rate": ({"fps": 60, "rate": 0}, None, bytes(1280)),
+                "a gap of no whole chunks": ({"fps": 60}, stray, bytes(1280)),
+                "a gap of no whole chunks, the rate right": ({}, stray, bytes(1280)),
+                "a chunk so long any rate passes": ({"fps": 60, "rate": 1, "samples": 10 ** 6}, None, b"")}.items():
             with self.subTest(case):
-                data = make_unfinished(self.root / "in.mov", 4, settings=settings)
+                data = make_unfinished(self.root / "in.mov", 4, settings=settings, audio=audio)
                 self.refused(edit(data) if edit else data, "audio")
+
+    def test_a_recording_that_dropped_frames_is_rebuilt(self):
+        """A DVR that drops a frame now and then (2 % here) is behind the audio's clock by a share of its time, never
+        by the half a rate twice too high would be: its rate is still the settings'."""
+        src, dst = self.root / "in.mov", self.root / "out.mov"
+        make_unfinished(src, 12, drop=50)
+        r = repair.rebuild(src, dst)
+        self.assertEqual((r["frames"], r["fps"]), (353, 30))
 
     def test_a_false_frame_start_in_the_sound_is_passed_by(self):
         """Real sound between the frames can hold bytes that look like a frame's start; one is no frame unless it
@@ -1453,6 +1467,20 @@ class RepairTest(unittest.TestCase):
         silent = repair.rebuild(src, dst)
         self.assertEqual((silent["sound"], repair.said(silent).endswith("cut off")), (False, True))
 
+    def test_sound_full_of_false_starts_comes_through_whole(self):
+        """A quiet room's sound has 'FF D8 FF' about 80 times a second; a recording of minutes has thousands. None
+        refuses the recording or loses a frame, near its end neither (one whose markers run past the end is no
+        frame, and the frames after it are still found)."""
+        rng = __import__("random").Random(2)
+        noise = bytes(rng.randrange(1, 255) for _ in range(1280 - 24))
+        sound = noise[:300] + b"\xff\xd8\xff\x00" + noise[300:600] + b"\xff\xd8\xff\xdd\xff\x14" + noise[600:900] \
+            + b"\xff\xd8\xff\xe0\x00\x10" + noise[900:] + b"\xff\xd8\xff\xfe\x00\x02\x00\x01"
+        self.assertEqual(len(sound), 1280)
+        src, dst = self.root / "in.mov", self.root / "out.mov"
+        make_unfinished(src, 20, audio=sound)
+        r = repair.rebuild(src, dst)
+        self.assertEqual((r["frames"], r["fps"], r["cut"], r["sound"]), (600, 30, True, True))
+
     def test_a_crafted_file_is_refused_in_time(self):
         """The inbox is the push user's: a file of frame starts that never end, or of headers that walk on and on,
         is refused in a second or two, never minutes (one scan stalls the batches, the scan and housekeeping)."""
@@ -1462,7 +1490,8 @@ class RepairTest(unittest.TestCase):
         for case, (body, why) in {"scans with no picture": (b"\xff\xd8\xff\xda\x00\x02" * 200_000, none),
                                   "frames that never end": ((b"\xff\xd8" + sof + b"\xff\xda\x00\x02") * 60_000, "0 complete frames"),
                                   "headers that walk on and on": (b"\xff\xd8" + b"\xff\xe0\x00\x04\xff\xd8" * 200_000 + bytes(8), none),
-                                  "fill without end": ((b"\xff\xd8" + b"\xff" * 998) * 1200, none)}.items():
+                                  "fill without end": ((b"\xff\xd8" + b"\xff" * 998) * 1200, "0 complete frames"),
+                                  "frames too small to be any": ((b"\xff\xd8" + sof + b"\xff\xda\x00\x02\xff\xd9") * 200_000, none)}.items():
             with self.subTest(case):
                 t = time.monotonic()
                 src = self.root / "in.mov"
@@ -1472,6 +1501,19 @@ class RepairTest(unittest.TestCase):
                 self.assertIn(why, str(e.exception))
                 self.assertLess(time.monotonic() - t, 3)
 
+    def test_only_the_settings_are_read(self):
+        """The settings box is read for the nine numbers it holds, however big it is (a crafted one of hundreds of
+        megabytes read whole took gigabytes)."""
+        data = make_unfinished(self.root / "in.mov", 2)
+        big = struct.pack(">I4s", 142 + 8 * 2 ** 20, b"free") + data[28:162] + bytes(8 * 2 ** 20)
+        src = self.root / "big.mov"
+        src.write_bytes(data[:20] + big + data[162:])
+        import mmap
+        with open(src, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            self.assertEqual(repair._boxes(m, len(m))[1], (160, 120, 30, 200, 2, 32000, 16, 1, 640))
+        self.assertEqual(repair.rebuild(src, self.root / "out.mov")["frames"], 60)
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a folder it may not")
     def test_a_failed_write_is_no_broken_clip(self):
         """ffmpeg could not write the rebuilt file (a full disk, a folder it may not write): the batch fails and its
         retry rebuilds it, never set aside as unreadable for that. A rebuilt file ffprobe then cannot read is the
@@ -1515,6 +1557,8 @@ class RepairTest(unittest.TestCase):
             video.probe(clip)
         self.assertIn("no video stream with a duration in it", str(e.exception))
         self.assertNotIn("exited 0", str(e.exception))
+        self.assertTrue(video.server_side("[out#0/mov] Error writing trailer: No space left on device"))
+        self.assertFalse(video.server_side("[mov @ 0x1] dimensions not set; Could not write header"))
 
 
 class HostileInboxTest(_Scratch):

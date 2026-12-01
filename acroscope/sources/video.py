@@ -3,7 +3,9 @@
 Clips come from the Skyzone Cobra SD DVR, cut and compressed by cobra-compress.py in the data dir. Reading them over
 the Drive mount is slow the first time (rclone fetches the file), so probe results are cached by (size, mtime).
 """
+import errno
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -34,6 +36,11 @@ class Failed(subprocess.CalledProcessError):
         cmd = self.cmd if isinstance(self.cmd, str) else str((self.cmd or ["ffmpeg"])[0])
         said = [x.strip()[:200] for x in (self.stderr or "").strip().splitlines() if x.strip()][-3:]
         return f"{Path(cmd).name}{f' exited {self.returncode}' if self.returncode else ''}" + (f": {'; '.join(said)}" if said else "")
+
+
+def server_side(said: str) -> bool:
+    """ffmpeg's words name a failure of the server's (the disk, the memory), not of the file it was given."""
+    return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.ENOMEM, errno.EACCES))
 
 
 class Unreadable(Failed):

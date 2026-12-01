@@ -263,10 +263,9 @@ acroscope recut <session> <clip>                 compress a clip again from its 
                                                  `check`
 acroscope devices [add <name> | revoke <id>]     the devices that may upload through the drop; `add` prints the new
                                                  device's token, once
-acroscope housekeeping                           originals past retention go, trash/ days older than 7 go (and the bin
-                                                 forgets them), a batch a device staged and left for 7 days goes; the
-                                                 database is backed up
-                                                 into state/
+acroscope housekeeping                           originals past retention go, trash/ days older than 7 go (their
+                                                 broken/ after 90; the bin forgets them), a batch a device staged and
+                                                 left for 7 days goes; the database is backed up into state/
 acroscope arms <bbl>                             list the arms (decodes the whole file into the cache once, ~30 s)
 acroscope fetch-log <bbl> [--to DIR]             the .bbl as it is, onto this machine (the player's ⤓; for blackbox_decode or
                                                  Blackbox Explorer); by file name or a fragment unique among the sessions' logs

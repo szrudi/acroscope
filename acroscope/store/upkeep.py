@@ -40,7 +40,7 @@ def cleanup_trash(root: Path | None = None, today: str | None = None, days: int 
         went = False
         for s in sorted(d.iterdir()):
             for p in sorted(s.iterdir()) if s.is_dir() and not s.is_symlink() else [s]:
-                if p.name == "broken" and p.parent != d and p.is_dir() and not p.is_symlink():
+                if p.name == "broken" and p.is_dir() and not p.is_symlink():
                     continue
                 shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
                 went = True
