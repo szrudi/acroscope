@@ -931,7 +931,7 @@ class ConfigPageTest(unittest.TestCase):
         shutil.rmtree(root / "data" / "videos" / GONE)
         short = root / "data" / "trash" / today / B / "short" / "VID0003.mov"
         short.parent.mkdir(parents=True)
-        short.write_bytes(b"not a clip")
+        short.write_bytes(b"not a clip" * 250_000)                          # 2.5 MB
         db.set_batch("20261017-120000-bin", status="done", session=B)
         db.add_batch_clip("20261017-120000-bin", "VID0003.mov", "", B, trash=str(short.relative_to(root / "data")), length=3.04)
         turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"], env=self.env,
@@ -941,8 +941,8 @@ class ConfigPageTest(unittest.TestCase):
         rows = lambda: page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#binList [data-bin]')].map(e => [e.querySelector('b').textContent, e.innerText]))")
         r = rows()
         self.assertIn(f"deleted {today}, with 1 moment", r["2026-10-17_002"])
-        self.assertIn(f"→ {B} · 7 days left", r["2026-10-17_002"])
-        self.assertIn("too short to keep (3.0 s), from batch 20261017-120000-bin", r["VID0003.mov"])
+        self.assertIn(f"→ {B} · 7 days left · 2.5 MB", r["VID0003.mov"])    # on the short line: the phone cuts the long one
+        self.assertIn(f"→ {B} · 7 days left · 1 kB", r["2026-10-17_002"])
         row = lambda name: f"#binList [data-bin]:has(b:text-is('{name}'))"
         page.click(f"{row('2026-10-17_002')} [data-play]")
         self.assertRegex(page.get_attribute(f"{row('2026-10-17_002')} video", "src"), r"^/api/bin/[0-9a-f]{10}/play$")

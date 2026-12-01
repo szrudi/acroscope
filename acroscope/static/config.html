@@ -774,6 +774,7 @@ async function loadBin(poll) {
   if (back.length) status(back.map(it => `${it.name} is back in ${it.session}`).join(' · '));
   const watching = open && open.closest('[data-bin]')?.dataset.bin;
   const n = (k, w) => `${k} ${w}${k === 1 ? '' : (w === 'match' ? 'es' : 's')}`;
+  const size = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(b < 1e8 ? 1 : 0)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`;
   $('#binList').innerHTML = items.map(it => {
     const coming = it.asked && !it.error;
     const broken = it.kind === 'broken';                // nothing to play or bring back: it cannot be read
@@ -783,7 +784,7 @@ async function loadBin(poll) {
       : `deleted ${esc(it.day)}` + (it.moments || it.matches ? `, with ${[it.moments && n(it.moments, 'moment'), it.matches && n(it.matches, 'match')].filter(Boolean).join(' and ')}` : '');
     const left = it.left ? `${n(it.left, 'day')} left` : 'last day';
     return `<div class="binit" data-bin="${esc(it.id)}"><div class="shrow"><span class="st ${st[0]}">${st[1]}</span>` +
-      `<span class="what"><b>${esc(it.name)}</b><span class="dim">${why}</span><span class="dim">→ ${esc(it.session)} · ${left}</span>` +
+      `<span class="what"><b>${esc(it.name)}</b><span class="dim">${why}</span><span class="dim">→ ${esc(it.session)} · ${left} · ${size(it.size)}</span>` +
       (it.error ? `<span class="bad">${esc(it.error)}</span>` : '') + `</span>` +
       `<span class="act">` + (broken ? '' : `<button class="small" data-play="${esc(it.id)}" title="play it here">▶</button>` +
       (coming ? '' : `<button class="small" data-back="${esc(it.id)}">bring back</button>`)) + `</span></div></div>`;

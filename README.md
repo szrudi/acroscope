@@ -92,7 +92,7 @@ as unreadable (`broken`) and the ones rebuilt from a recording that never finish
 **The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
 `trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with
 its length and its batch; unreadable, with what ffprobe said and its batch: nothing plays it or brings it back, and it
-waits 90 days, not 7), the session it comes back to and the days it has left. A clip is named by an id made from
+waits 90 days, not 7), its size, the session it comes back to and the days it has left. A clip is named by an id made from
 its place in `trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the page gets
 an H.264 copy, made once in the cache for the file at that place). **Bring back** asks a clip back, and the server
 brings it in on its own turn, the one that runs the batches (`acroscope bin restore --now` in a child, before the
@@ -253,8 +253,8 @@ acroscope session rename|date|move|merge|delete  rename a session (the date is i
                                                  move a clip to another session, merge one session into another, delete
                                                  a clip (the file into trash/<date>/ for 7 days, its rows kept by the bin)
 acroscope inbox                                  the batches in inbox/ and their status, what became of them since
-acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, too short, unreadable), why, where they go
-                                                 back and the days left; `restore` asks one back, and the server brings
+acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, too short, unreadable), their size, why,
+                                                 where they go back and the days left; `restore` asks one back, and the server brings
                                                  it in on its next turn (`--now`: here and now, what that turn runs)
 acroscope ingest [batch...]                      consume batches now (the server does it on its own)
 acroscope recut <session> <clip>                 compress a clip again from its kept original (a cut that took real
@@ -326,7 +326,7 @@ POST /api/session/<s>/rename            {name}        POST /api/session/<s>/date
 POST /api/session/<s>/move              {video, to}   POST /api/session/<s>/merge  {into}
 DELETE /api/session/<s>/clip?video=     the clip into trash/<date>/<s>/, its matches and moments kept by the bin
 GET  /api/inbox                         batches and their status    POST /api/inbox/<batch>/retry
-GET  /api/bin                           the clips in trash/ by id: kind, why, session, days left, asked/error
+GET  /api/bin                           the clips in trash/ by id: kind, why, size, session, days left, asked/error
 GET  /api/bin/<id>/play                 the clip as the browser plays it (an H.264 copy of one that is not)
 POST /api/bin/<id>/restore              {to?}: a clip asked back for the server's turn ({asked: true, ...}); a deleted
                                         one whose session is gone, with no `to`: 409 with `session: true`

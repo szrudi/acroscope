@@ -64,6 +64,15 @@ def cmd_devices(a):
         print(f"  {d['id']:12} {state:18} {d['name']}  (since {d['created_at'][:10]}, {seen})")
 
 
+def _size(n: int) -> str:
+    """A file's size as the bin says it: 812 kB, 12.4 MB, 340 MB, 1.2 GB."""
+    if n >= 1e9:
+        return f"{n / 1e9:.1f} GB"
+    if n >= 1e6:
+        return f"{n / 1e6:.1f} MB" if n < 1e8 else f"{n / 1e6:.0f} MB"
+    return f"{max(1, round(n / 1e3))} kB"
+
+
 def cmd_bin(a):
     if a.action == "restore":
         if not a.item:
@@ -86,9 +95,9 @@ def cmd_bin(a):
             why = f"unreadable ({it['why'] or '?'}), batch {it['batch']}"
         else:
             why = f"deleted, with {it['moments']} moments and {it['matches']} matches"
-        left = "last day" if not it["left"] else f"{it['left']} days left"
+        left = "last day" if not it["left"] else f"{it['left']} day{'' if it['left'] == 1 else 's'} left"
         state = f"  ERROR {it['error']}" if it.get("error") else "  (asked back)" if it.get("asked") else ""
-        print(f"  {it['id']}  {it['name']} {why} -> {it['session']}  {left}{state}")
+        print(f"  {it['id']}  {it['name']} ({_size(it['size'])}) {why} -> {it['session']}  {left}{state}")
 
 
 def cmd_recut(a):

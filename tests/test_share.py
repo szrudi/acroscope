@@ -204,9 +204,9 @@ class DbTest(unittest.TestCase):
         self.db.add_share("a" * 24, SESSION, CLIP, "m01", 3.0, 6.0, "half roll", None, sticks=True, audio=False, poster=4.5)
         r = self.db.share("a" * 24)
         self.assertEqual((r["sticks"], r["audio"], r["poster"]), (True, False, 4.5))
-        r = self.db.update_share("a" * 24, start=2.0, end=5.0, text="edited", expires_at="2026-12-01T00:00:00+00:00", sticks=False, audio=True, poster=None)
+        r = self.db.update_share("a" * 24, start=2.0, end=5.0, text="edited", expires_at="2099-12-01T00:00:00+00:00", sticks=False, audio=True, poster=None)
         self.assertEqual((r["start"], r["end"], r["text"], r["expires_at"], r["sticks"], r["audio"], r["poster"], r["state"]),
-                         (2.0, 5.0, "edited", "2026-12-01T00:00:00+00:00", False, True, None, "active"))
+                         (2.0, 5.0, "edited", "2099-12-01T00:00:00+00:00", False, True, None, "active"))
         self.assertEqual(self.db.update_share("a" * 24, text="again")["text"], "again")                  # the rest kept
         self.assertEqual(self.db.share("a" * 24)["start"], 2.0)
         self.assertIsNone(self.db.update_share("nope", text="x"))
