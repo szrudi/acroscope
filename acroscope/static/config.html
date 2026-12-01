@@ -756,7 +756,7 @@ let binSeq = 0;                                       // a slower answer never d
 let binErr = null;                                    // what a failed look said, taken down by the next that works
 function renderBin() {
   const box = $('#binPanel');
-  if (!$('#binList')) box.innerHTML = `<h2>bin</h2><p class="hint">clips deleted in the player, and those too short to keep or that could not be read when they came in, wait here for 7 days; housekeeping empties them after that. Bring one back and the server returns it on its next turn: a deleted clip with its moments and matches, one too short to keep compressed and numbered like the rest of its batch.</p><div id="binList"></div>`;
+  if (!$('#binList')) box.innerHTML = `<h2>bin</h2><p class="hint">clips deleted in the player, and those too short to keep, wait here for 7 days; those that could not be read when they came in wait 90 (the card may be freed of them: this can be the only copy). Housekeeping empties them after that. Bring one back and the server returns it on its next turn: a deleted clip with its moments and matches, one too short to keep compressed and numbered like the rest of its batch; one that cannot be read has nothing to bring back.</p><div id="binList"></div>`;
   loadBin();
 }
 async function loadBin(poll) {

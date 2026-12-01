@@ -898,15 +898,15 @@ class ConfigPageTest(unittest.TestCase):
         db = Db(root / "t.db")
         db.set_batch("20261017-130000-brk", status="done", session=B)
         db.add_batch_clip("20261017-130000-brk", "VID0005.mov", "", B, trash=str(broken.relative_to(root / "data")),
-                          error="ffprobe exited 1: VID0005.mov: Invalid data found when processing input")
+                          error="ffprobe exited 1: VID0005.mov: Invalid data found when processing input <b>x</b>")
         self.addCleanup(broken.unlink)                                     # the tests share the server's data dir
         page = self.open("/config#bin")
         row = "#binList [data-bin]:has(b:text-is('VID0005.mov'))"
         page.wait_for_selector(row)
         text = page.inner_text(row)
         self.assertIn("UNREADABLE", text.upper())
-        self.assertIn("cannot be read: ffprobe exited 1: VID0005.mov: Invalid data found when processing input, from batch 20261017-130000-brk", text)
-        self.assertIn(f"→ {B} · 7 days left", text)
+        self.assertIn("cannot be read: ffprobe exited 1: VID0005.mov: Invalid data found when processing input <b>x</b>, from batch 20261017-130000-brk", text)
+        self.assertIn(f"→ {B} · 90 days left", text)                         # as long as an original: it may be the only copy
         self.assertEqual(page.locator(f"{row} [data-play], {row} [data-back]").count(), 0)
 
     def test_bin_tab(self):

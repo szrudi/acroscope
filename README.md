@@ -48,8 +48,9 @@ originals/.bin/<run>/                        the encode of a clip being brought 
                                              (one a run that died left, housekeeping clears after a day)
 trash/<date>/<session>/                      deleted clips (the clip and its original), under short/ the clips ingest
                                              found too short to keep and under broken/ the ones it could not read, by
-                                             the names they came in under; a day's folder goes after 7 days, and until
-                                             then the bin brings a clip back (see *The Bin*; not a broken one)
+                                             the names they came in under; a day's folder goes after 7 days, its broken/
+                                             after 90 (the phone frees the card once a batch is done: it can be the only
+                                             copy), and until then the bin brings a clip back (see *The Bin*; not a broken one)
 state/acroscope-<date>.db                    nightly copies of the database (seven kept)
 shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
                                              server serves this folder on a domain of its own, never acroscope itself
@@ -62,11 +63,11 @@ the session and decoded beside the encodes (a clip that fails no longer keeps it
 as it came (the bin brings one back); a clip ffprobe cannot read (#76) rebuilt when it is a recording that never
 finished (the goggles lost power: every frame there, no index; `ingest/repair.py` copies the complete frames into a
 new file at the DVR's frame rate, taken from the settings it writes at the start only when their picture size is the
-frames' and the audio between the frames keeps the same time, else not guessed; the sound is left out, it has been
-silence so far), its original the file as it came off the card (a recut rebuilds it again), and set aside into
-`trash/<today>/<session>/broken/` with what ffprobe said when it cannot be rebuilt, the rest of the batch going on; a
-failure a retry may not meet again (the disk, the encoder) still fails the batch, and an error carries ffmpeg's or
-ffprobe's own words; the other clips numbered `<date>_NNN` continuing the
+frames' and the audio between the frames, in whole chunks, keeps the same time, else not guessed; the sound is left
+out, it has been silence so far), its original the file as it came off the card (a recut rebuilds it again), and set
+aside into `trash/<today>/<session>/broken/` (kept 90 days) with what ffprobe said when it cannot be rebuilt, the rest
+of the batch going on; a failure a retry may not meet again (the disk, the encoder, ffprobe killed, the rebuild's
+write) still fails the batch, and an error carries ffmpeg's or ffprobe's own words; the other clips numbered `<date>_NNN` continuing the
 day's sequence over all its sessions in card order, each compressed (no-signal runs of 5 s or more cut with 1 s of
 padding: static is a flat frame that changes like noise, while a flat still picture such as dusk or a grey sky is
 kept; libx264 crf 23, keyframe every 0.5 s) and verified against the kept stretches, re-timed when the OSD's arm
@@ -90,8 +91,8 @@ as unreadable (`broken`) and the ones rebuilt from a recording that never finish
 
 **The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
 `trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with
-its length and its batch; unreadable, with what ffprobe said and its batch: nothing plays it or brings it back), the
-session it comes back to and the days it has left. A clip is named by an id made from
+its length and its batch; unreadable, with what ffprobe said and its batch: nothing plays it or brings it back, and it
+waits 90 days, not 7), the session it comes back to and the days it has left. A clip is named by an id made from
 its place in `trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the page gets
 an H.264 copy, made once in the cache for the file at that place). **Bring back** asks a clip back, and the server
 brings it in on its own turn, the one that runs the batches (`acroscope bin restore --now` in a child, before the

@@ -9,11 +9,15 @@ with chunks of audio between them; the last frame may be cut off mid-write.
 The rebuild copies the complete frames, in order and unchanged, into a new MOV at the settings' frame rate (ffmpeg,
 no re-encoding) and leaves the audio out: the DVR's audio has been silence so far, and how real sound sits between
 the frames is not known yet. The frame rate is taken from the settings only when the picture size they give is the
-frames' own, and only when the audio's clock agrees with it (when the gaps between the frames are whole chunks);
-otherwise nothing is guessed and the file is not rebuilt.
+frames' own, and only when the audio's clock agrees with it (the gaps between the frames are whole chunks, as
+many as the frames' time takes); otherwise nothing is guessed and the file is not rebuilt.
 
 The frames are found with mmap and bytes.find (C, seconds for 400 MB) in the process that runs the batch, never in
-a request thread.
+a request thread. The file is the push user's: the scan's work is bounded (HEAD markers a frame, FALSE_STARTS bytes
+that look like one's start), so no file holds the batches up for long.
+
+A failure to write the rebuilt file is the server's (a full disk), not the clip's: video.Failed, so the batch fails
+and its retry rebuilds it.
 """
 import mmap
 import struct
@@ -26,6 +30,8 @@ from ..sources import video
 
 SOI, EOI = b"\xff\xd8\xff", b"\xff\xd9"
 LEAD = 64 * 1024           # the first frame must start this close to the start of the mdat
+HEAD = 64                  # a frame's markers before its scan, at most (the Cobra writes six)
+FALSE_STARTS = 1000        # starts of a frame that are none (in the sound between frames), at most, before the file is refused
 SOF = {0xC0, 0xC1, 0xC2, 0xC3}
 
 
@@ -46,14 +52,19 @@ def rebuild(src: Path, dst: Path) -> dict:
                 raise NotRepairable(f"{len(frames)} complete frame{'' if len(frames) == 1 else 's'} in it")
             fps, chunk = _rate(settings, size)
             gaps = [frames[i + 1][0] - frames[i][1] for i in range(len(frames) - 1)]
-            if chunk and all(g % chunk == 0 for g in gaps):
-                audio = sum(gaps) // chunk * settings[8] / settings[5]          # seconds of audio up to the last frame's start
-                video_s = (len(frames) - 1) / fps
-                if abs(audio - video_s) > 2 / fps + settings[8] / settings[5]:
-                    raise NotRepairable(f"the settings' {fps} fps gives {video_s:.1f} s, the audio between the frames {audio:.1f} s")
+            if any(g % chunk for g in gaps):
+                raise NotRepairable(f"the gaps between the frames are no whole audio chunks: no clock to check the settings' {fps} fps against")
+            audio = sum(gaps) // chunk * settings[8] / settings[5]              # seconds of audio up to the last frame's start
+            video_s = (len(frames) - 1) / fps
+            if abs(audio - video_s) > 2 / fps + settings[8] / settings[5]:
+                raise NotRepairable(f"the settings' {fps} fps gives {video_s:.1f} s, the audio between the frames {audio:.1f} s")
             sound = any(m[a:b].count(0) != b - a for (_, a), (b, _) in zip(frames, frames[1:]))
             _write(m, frames, fps, dst)
-    duration = video.probe(dst)["duration"]
+    try:
+        duration = video.probe(dst)["duration"]
+    except video.Unreadable:
+        dst.unlink(missing_ok=True)
+        raise NotRepairable("ffprobe cannot read it rebuilt") from None
     if abs(duration - len(frames) / fps) > 2 / fps:
         dst.unlink(missing_ok=True)
         raise NotRepairable(f"rebuilt, it is {duration} s against {len(frames) / fps:.2f} s of frames")
@@ -95,30 +106,38 @@ def _boxes(m, n: int) -> tuple[int, tuple | None]:
 
 def _frames(m, start: int, n: int) -> tuple[list[tuple[int, int]], tuple[int, int] | None, bool]:
     """[(start, end)] of every complete JPEG frame after `start`, the first one's (width, height), and whether one
-    was cut off at the end. A frame is its markers walked by their lengths up to the scan, then the scan up to EOI
-    (byte stuffing keeps EOI out of it): so a run of bytes between frames that looks like a frame's start is none."""
+    was cut off at the end. A frame is its markers walked by their lengths up to the scan, with a picture of the
+    first frame's size before it, then the scan up to EOI (byte stuffing keeps EOI out of it): so bytes between the
+    frames that look like a frame's start are none, and more than FALSE_STARTS of them refuse the file. A frame that
+    runs off the end of the file ends the frames: one after it would too."""
     first = m.find(SOI, start, start + LEAD)
     if first < 0:
         raise NotRepairable("no JPEG frame at the start of the mdat")
-    frames, size, cut, at = [], None, False, first
+    frames, size, cut, at, false = [], None, False, first, 0
     while (a := m.find(SOI, at)) >= 0:
-        end, dims = _frame(m, a, n)
+        end, dims = _frame(m, a, n, size)
+        if dims == "cut":
+            cut = True
+            break
         if end is None:
-            cut = dims == "cut"
+            false += 1
+            if false > FALSE_STARTS:
+                raise NotRepairable(f"more than {FALSE_STARTS} starts of a frame that are none in it")
             at = a + 2
             continue
-        if size is None:
-            size = dims
+        size = size or dims
         frames.append((a, end))
-        cut, at = False, end
+        at = end
     return frames, size, cut
 
 
-def _frame(m, a: int, n: int):
+def _frame(m, a: int, n: int, size: tuple[int, int] | None):
     """(end, (width, height)) of the JPEG frame at a, or (None, "cut") when it runs off the end of the file, or (None,
-    None) when it is no frame."""
+    None) when it is no frame: no picture (of `size`, when given) before its scan, or more than HEAD markers."""
     i, dims = a + 2, None
-    while i + 4 <= n:
+    for _ in range(HEAD):
+        if i + 4 > n:
+            return None, "cut"
         if m[i] != 0xFF:
             return None, None
         mark = m[i + 1]
@@ -131,28 +150,33 @@ def _frame(m, a: int, n: int):
         length = (m[i + 2] << 8) | m[i + 3]
         if length < 2:
             return None, None
-        if mark in SOF and i + 9 <= n:
+        if mark in SOF:
+            if i + 9 > n:
+                return None, "cut"
             dims = ((m[i + 7] << 8) | m[i + 8], (m[i + 5] << 8) | m[i + 6])
         if mark == 0xDA:
+            if dims is None or dims != (size or dims):
+                return None, None
             e = m.find(EOI, i + 2 + length)
             return (None, "cut") if e < 0 else (e + 2, dims)
         i += 2 + length
-    return None, "cut"
+    return None, None
 
 
-def _rate(settings: tuple | None, size: tuple[int, int] | None) -> tuple[int, int | None]:
-    """The frame rate from the settings, and the audio chunk's size in bytes (None when the settings give none).
-    Trusted only when the settings' picture size is the frames' own."""
+def _rate(settings: tuple | None, size: tuple[int, int]) -> tuple[int, int]:
+    """The frame rate from the settings, and the audio chunk's size in bytes, the clock it is checked against.
+    Taken only when the settings' picture size is the frames' own and they say how the audio is written."""
     if not settings:
         raise NotRepairable("no frame rate: the file carries no settings")
-    if size is None or tuple(settings[:2]) != size:
-        raise NotRepairable(f"no frame rate: the settings are for {settings[0]}x{settings[1]}, the frames are {size[0]}x{size[1]}" if size else "no frame rate: the frames give no picture size")
+    if tuple(settings[:2]) != size:
+        raise NotRepairable(f"no frame rate: the settings are for {settings[0]}x{settings[1]}, the frames are {size[0]}x{size[1]}")
     fps = settings[2]
     if not 1 <= fps <= 240:
         raise NotRepairable(f"no frame rate: the settings say {fps}")
     rate, bits, channels, samples = settings[5:9]
-    chunk = samples * bits // 8 * channels if rate and bits in (8, 16, 24, 32) and 1 <= channels <= 8 and samples else None
-    return fps, chunk
+    if not (rate and bits in (8, 16, 24, 32) and 1 <= channels <= 8 and samples):
+        raise NotRepairable(f"the settings give no audio chunk: no clock to check their {fps} fps against")
+    return fps, samples * bits // 8 * channels
 
 
 def _write(m, frames: list[tuple[int, int]], fps: int, dst: Path) -> None:
@@ -165,10 +189,15 @@ def _write(m, frames: list[tuple[int, int]], fps: int, dst: Path) -> None:
         try:
             for a, b in frames:
                 p.stdin.write(m[a:b])
-            p.stdin.close()
         except BrokenPipeError:
-            pass
-        if p.wait():
+            pass                                       # ffmpeg stopped reading: its exit says why
+        finally:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+            p.wait()
+        if p.returncode:
             err.seek(0)
             dst.unlink(missing_ok=True)
-            raise NotRepairable(f"ffmpeg could not write the frames: {err.read().strip()[-300:]}")
+            raise video.Failed(p.returncode, cmd, stderr=err.read())     # the server's (a full disk): the batch's retry

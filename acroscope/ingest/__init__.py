@@ -19,8 +19,8 @@ log pushed after its clips), replacing the early matches unless they were change
 A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead, unnumbered. One ffprobe cannot read
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
 its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
-ffprobe said, and the rest of the batch goes on. A failure that a later try may not meet (the disk, the encoder)
-still fails the batch. The batch row in the
+ffprobe said (kept upkeep.BROKEN_DAYS), and the rest of the batch goes on. A failure that a later try may not meet
+(the disk, the encoder, ffprobe killed) still fails the batch. The batch row in the
 database carries the status, the progress and any error; a failed batch stays in inbox/ for a retry. Everything
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
@@ -303,7 +303,8 @@ def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, 
     try:
         use, length = taken, video.probe(taken)["duration"]
     except video.Unreadable as e:
-        said = str(e).replace(str(taken), source)                 # by the clip's own name, never the server's folders
+        e.stderr = (e.stderr or "").replace(str(taken), source)   # by the clip's own name, never the server's folders,
+        said = str(e)                                             # before its lines are cut to length
         use = work / "repaired" / source
         try:
             r = repair.rebuild(taken, use)

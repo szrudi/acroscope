@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from acroscope import ingest
-from acroscope.ingest import clock, encode, intake
+from acroscope.ingest import clock, encode, intake, repair
 from acroscope.sources import blackbox, video
 from acroscope.store import upkeep
 from acroscope.store.db import Db
@@ -41,23 +41,24 @@ def make_short_clip(path: Path, seconds: float) -> None:
 
 
 def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), settings: dict | None = None,
-                    box: bool = True) -> bytes:
+                    box: bool = True, audio: bytes = bytes(1280)) -> bytes:
     """What the DVR leaves when the goggles lose power while it records (#76): ftyp, free (its settings: width,
     height, frame rate, two unknown, the audio's rate, bits, channels, samples per chunk), wide, an mdat that runs to
-    the end of the file and no moov; a JPEG per frame with 20 ms chunks of silence between them as the audio keeps
-    up, and the last frame cut off. `settings` overrides what the free box says. Returns the file's bytes."""
+    the end of the file and no moov; a JPEG per frame with 20 ms chunks of audio (`audio`, silence unless given)
+    between them as the audio keeps up, and the last frame cut off. `settings` overrides what the free box says.
+    Returns the file's bytes."""
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=d={seconds}:s={size[0]}x{size[1]}:r={fps}",
                         "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", f"{tmp}/%05d.jpg"], check=True)
         frames = [p.read_bytes() for p in sorted(Path(tmp).glob("*.jpg"))]
     s = {"width": size[0], "height": size[1], "fps": fps, **(settings or {})}
-    nums = [s["width"], s["height"], s["fps"], 200, 2, 32000, 16, 1, 640]
+    nums = [s["width"], s["height"], s["fps"], 200, 2, s.get("rate", 32000), s.get("bits", 16), 1, 640]
     free = struct.pack(">I4s", 142, b"free") + struct.pack(f">{len(nums)}I", *nums).ljust(134, b"\0")
     body, chunks = bytearray(), 0
     for i, f in enumerate(frames):
         body += f
         while chunks * 0.02 < (i + 1) / fps:              # the audio written as it falls behind the frames
-            body += bytes(1280)
+            body += audio
             chunks += 1
     body += frames[-1][:len(frames[-1]) // 2]             # the frame being written when the power went
     data = (struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ") + (free if box else b"")
@@ -162,6 +163,22 @@ class IngestTest(_Scratch):
         gone = upkeep.cleanup_trash(root=t, today="2026-10-11", days=7, log=lambda m: None)
         self.assertEqual(gone, ["2026-10-01"])
         self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-05", "2026-10-11", "not-a-date"])
+
+    def test_an_unreadable_clip_waits_as_long_as_an_original(self):
+        """A clip set aside as unreadable may be the only copy left (the phone frees the card once its batch is done):
+        it waits BROKEN_DAYS, as long as an original; the deleted and short clips of its day go after their week."""
+        t = self.data / "trash"
+        for day in ("2026-07-12", "2026-07-13", "2026-10-01"):
+            for sub in ("", "short", "broken"):
+                (t / day / "2026-10-01-x" / sub).mkdir(parents=True, exist_ok=True)
+                (t / day / "2026-10-01-x" / sub / "VID0001.mov").write_bytes(b"x")
+        log = []
+        gone = upkeep.cleanup_trash(root=t, today="2026-10-11", log=log.append)
+        self.assertEqual(gone, ["2026-07-12", "2026-07-13", "2026-10-01"])
+        self.assertEqual(sorted(str(p.relative_to(t)) for p in t.rglob("*") if p.is_file()),
+                         ["2026-07-13/2026-10-01-x/broken/VID0001.mov", "2026-10-01/2026-10-01-x/broken/VID0001.mov"])
+        self.assertEqual(upkeep.cleanup_trash(root=t, today="2026-10-11", log=log.append), [])     # nothing more to empty
+        self.assertEqual(upkeep.BROKEN_DAYS, ingest.ORIGINAL_DAYS)
 
     def test_keep_segments(self):
         sig, noise = [60] * 20, [15] * 20
@@ -1280,6 +1297,7 @@ ingest._cli = lambda *a: 0""")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertAlmostEqual(json.loads(r.stdout)["duration"], 12.0, delta=0.2)
         self.assertEqual((self.data / v["original"]).read_bytes(), broken)
+        self.assertEqual(list((self.data / "originals" / ".ingest").glob("*rebuilt*")), [])     # recut's rebuild gone with it
 
     def test_an_unfinished_recording_with_no_rate_to_trust_is_set_aside(self):
         """The frame rate is the DVR's settings' only when their picture size is the frames' own and the audio's
@@ -1304,6 +1322,51 @@ ingest._cli = lambda *a: 0""")
                 self.assertIn("moov atom not found", error)
                 self.assertIn(why, error)
 
+    def test_a_passing_failure_is_no_unreadable_clip(self):
+        """ffprobe killed, or the rebuild's write failing, says nothing about the clip: the batch fails and waits for
+        its retry, the clip back in the batch, nothing set aside; the retry brings it in. A rebuilt clip whose encode
+        fails leaves no rebuilt file behind."""
+        b = self.data / "inbox" / "pass"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        make_unfinished(b / "VID0002.mov", 10)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "pass"}))
+        (b / ".done").write_text("")
+        r = self.run_patched("pass", """real = video.probe
+def probe(p, *a, **k):
+    if p.name == "VID0001.mov":
+        raise video.Failed(-9, ["ffprobe"], "", "")
+    return real(p, *a, **k)
+video.probe = probe""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(Db(self.root / "t.db").batch("pass")["status"], "failed")
+        self.assertEqual(list((self.data / "trash").glob("*/*/*/*")) if (self.data / "trash").exists() else [], [])
+        self.env["FAIL_ENCODE"] = "VID0002.mov"
+        r = self.run_patched("pass", FAIL_ENCODE)
+        del self.env["FAIL_ENCODE"]
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(list((self.data / "originals" / ".ingest" / "pass").glob("repaired/*")), [])
+        self.assertEqual(list((self.data / "trash").glob("*/*/*/*")) if (self.data / "trash").exists() else [], [])
+        r = self.cli("ingest", "pass")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Db(self.root / "t.db").batch("pass")["result"],
+                         {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [], "repaired": ["VID0002.mov"]})
+
+    def test_a_long_named_unreadable_clip_is_noted_without_the_servers_folders(self):
+        """ffprobe's lines are cut to a length before they are noted: the clip's path is replaced by its name before
+        that, so a long name leaves none of the server's folders in the note."""
+        name = "VID" + "x" * 190 + ".mov"
+        b = self.data / "inbox" / "long"
+        b.mkdir(parents=True)
+        (b / name).write_text("not a video")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "long"}))
+        (b / ".done").write_text("")
+        r = self.cli("ingest", "long")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        error = Db(self.root / "t.db").c.execute("SELECT error FROM batch_clips WHERE batch = 'long'").fetchone()["error"]
+        self.assertIn(name, error)
+        self.assertNotIn("/", error)
+
     def test_a_short_unfinished_recording_goes_with_the_short_ones(self):
         """2026-11-30: half a second of static, unfinished. Rebuilt, it is too short to keep: the rebuilt clip goes
         into short/ (it plays there, and the Bin can bring it back), the bytes the DVR left go."""
@@ -1320,6 +1383,139 @@ ingest._cli = lambda *a: 0""")
         self.assertAlmostEqual(video.probe(binned)["duration"], 1.0, delta=0.1)
         self.assertEqual(list((self.data / "trash").glob("*/*/broken")), [])
         self.assertFalse((self.data / "originals" / ".ingest" / "blip").exists())
+
+class RepairTest(unittest.TestCase):
+    """The rebuild on its own (#76): what it takes for an unfinished recording, what it refuses, and how fast."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)                                 # after a test's own cleanups (a folder made writable again)
+        self.root = Path(self.tmp.name)
+
+    def refused(self, data: bytes, why: str):
+        src = self.root / "in.mov"
+        src.write_bytes(data)
+        with self.assertRaises(repair.NotRepairable) as e:
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertIn(why, str(e.exception))
+        self.assertFalse((self.root / "out.mov").exists())
+
+    def test_what_is_no_unfinished_recording_is_refused(self):
+        """Each shape the rebuild does not know, refused saying which."""
+        good = make_unfinished(self.root / "good.mov", 2)
+        ftyp = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ")
+        at = good.index(b"mdat") + 4
+        one = make_unfinished(self.root / "one.mov", 1 / 30)                         # a frame, and a half one
+        cases = {
+            "empty": (b"", "the file is empty"),
+            "no ftyp first": (good[20:], "no ftyp first"),
+            "its index there": (ftyp + struct.pack(">I4s", 8, b"moov") + good[20:], "it has its index (moov)"),
+            "an mdat that ends": (good[:at - 8] + struct.pack(">I4s", 16, b"mdat") + good[at:], "its mdat ends inside the file"),
+            "no frame near the mdat's start": (good[:at] + bytes(70 * 1024) + good[at:], "no JPEG frame at the start of the mdat"),
+            "one frame": (one, "1 complete frame in it"),
+        }
+        for fps in (0, 241):
+            cases[f"{fps} fps"] = (make_unfinished(self.root / f"r{fps}.mov", 2, settings={"fps": fps}), f"no frame rate: the settings say {fps}")
+        for case, (data, why) in cases.items():
+            with self.subTest(case):
+                self.refused(data, why)
+
+    def test_the_rate_is_trusted_only_when_the_audio_keeps_it(self):
+        """No audio clock to check the settings' rate against (no chunk size in them, or gaps that are no whole
+        chunks): nothing is guessed. A 30 fps recording whose settings say 60 is never rebuilt at 60."""
+        stray = lambda d: d.replace(b"\xff\xd9\x00\x00", b"\xff\xd9\x07\x00\x00", 1)  # a byte more after the first frame
+        for case, (settings, edit) in {"no chunk size (bits 0)": ({"fps": 60, "bits": 0}, None),
+                                       "no sample rate": ({"fps": 60, "rate": 0}, None),
+                                       "a gap of no whole chunks": ({"fps": 60}, stray),
+                                       "a gap of no whole chunks, the rate right": ({}, stray)}.items():
+            with self.subTest(case):
+                data = make_unfinished(self.root / "in.mov", 4, settings=settings)
+                self.refused(edit(data) if edit else data, "audio")
+
+    def test_a_false_frame_start_in_the_sound_is_passed_by(self):
+        """Real sound between the frames can hold bytes that look like a frame's start; one is no frame unless it
+        has the frames' picture size before its scan. Every frame comes through whole and decodes, and the
+        rebuild says the sound was left out."""
+        other = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00\xff\xda\x00\x08"   # a 16x16 picture's start
+        sound = b"\x11" * 100 + b"\xff\xd8\xff\xda\x00\x08" + b"\x22" * 200 + other + b"\x33" * (1280 - 306 - len(other))
+        src, dst = self.root / "in.mov", self.root / "out.mov"
+        make_unfinished(src, 4, audio=sound)
+        r = repair.rebuild(src, dst)
+        self.assertEqual((r["frames"], r["fps"], r["cut"], r["sound"]), (120, 30, True, True))
+        self.assertEqual(repair.said(r), "not finalised (the recording stopped without its index): rebuilt from 120 frames "
+                                         "at 30 fps; the last frame was cut off; its sound left out")
+        packets = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                                  "-of", "csv=p=0", str(dst)], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(packets, "120")
+        decode = subprocess.run(["ffmpeg", "-v", "error", "-i", str(dst), "-f", "null", "-"], capture_output=True, text=True)
+        self.assertEqual(decode.stderr, "")
+        make_unfinished(src, 1)                                          # silence: nothing left out
+        silent = repair.rebuild(src, dst)
+        self.assertEqual((silent["sound"], repair.said(silent).endswith("cut off")), (False, True))
+
+    def test_a_crafted_file_is_refused_in_time(self):
+        """The inbox is the push user's: a file of frame starts that never end, or of headers that walk on and on,
+        is refused in a second or two, never minutes (one scan stalls the batches, the scan and housekeeping)."""
+        head = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ") + struct.pack(">I4s", 8, b"wide") + struct.pack(">I4s", 0, b"mdat")
+        sof = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"            # a 16x16 picture
+        none = "starts of a frame that are none"
+        for case, (body, why) in {"scans with no picture": (b"\xff\xd8\xff\xda\x00\x02" * 200_000, none),
+                                  "frames that never end": ((b"\xff\xd8" + sof + b"\xff\xda\x00\x02") * 60_000, "0 complete frames"),
+                                  "headers that walk on and on": (b"\xff\xd8" + b"\xff\xe0\x00\x04\xff\xd8" * 200_000 + bytes(8), none),
+                                  "fill without end": ((b"\xff\xd8" + b"\xff" * 998) * 1200, none)}.items():
+            with self.subTest(case):
+                t = time.monotonic()
+                src = self.root / "in.mov"
+                src.write_bytes(head + body)
+                with self.assertRaises(repair.NotRepairable) as e:
+                    repair.rebuild(src, self.root / "out.mov")
+                self.assertIn(why, str(e.exception))
+                self.assertLess(time.monotonic() - t, 3)
+
+    def test_a_failed_write_is_no_broken_clip(self):
+        """ffmpeg could not write the rebuilt file (a full disk, a folder it may not write): the batch fails and its
+        retry rebuilds it, never set aside as unreadable for that. A rebuilt file ffprobe then cannot read is the
+        clip's fault: not repairable, and nothing of it left."""
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        ro = self.root / "ro"
+        ro.mkdir()
+        ro.chmod(0o500)
+        self.addCleanup(ro.chmod, 0o700)
+        with self.assertRaises(video.Failed) as e:
+            repair.rebuild(src, ro / "out.mov")
+        self.assertNotIsInstance(e.exception, repair.NotRepairable)
+        dst = self.root / "out.mov"
+        real = video.probe
+        def probe(p, *a, **k):
+            if p == dst:
+                raise video.Unreadable(1, ["ffprobe"], "", f"{p}: moov atom not found")
+            return real(p, *a, **k)
+        video.probe = probe
+        self.addCleanup(setattr, video, "probe", real)
+        with self.assertRaises(repair.NotRepairable) as e:
+            repair.rebuild(src, dst)
+        self.assertNotIn(str(self.root), str(e.exception))
+        self.assertFalse(dst.exists())
+
+    def test_what_ffprobe_says(self):
+        """ffprobe killed (by a signal: the OOM killer) says nothing of the file: a failure, not an unreadable file.
+        One that finds a picture but no duration in it reads none, and says so without calling it an exit."""
+        clip = self.root / "c.mov"
+        clip.write_bytes(b"x")
+        real = video.subprocess.run
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, -9, "", "")
+        with self.assertRaises(video.Failed) as e:
+            video.probe(clip)
+        self.assertNotIsInstance(e.exception, video.Unreadable)
+        video.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, json.dumps(
+            {"streams": [{"codec_name": "mjpeg", "width": 1, "height": 1, "r_frame_rate": "30/1"}], "format": {}}), "")
+        with self.assertRaises(video.Unreadable) as e:
+            video.probe(clip)
+        self.assertIn("no video stream with a duration in it", str(e.exception))
+        self.assertNotIn("exited 0", str(e.exception))
+
 
 class HostileInboxTest(_Scratch):
     def test_symlink_and_manifest_paths_fail_the_batch(self):
@@ -1637,9 +1833,9 @@ class BinTest(_Scratch):
         r = self.cli("ingest", "junk")
         self.assertEqual(r.returncode, 0, r.stderr)
         [it] = self.bin()
-        self.assertEqual((it["kind"], it["name"], it["batch"], it["session"], it["left"]), ("broken", "VID0001.mov", "junk", "2026-10-11-junk", 7))
+        self.assertEqual((it["kind"], it["name"], it["batch"], it["session"], it["left"]), ("broken", "VID0001.mov", "junk", "2026-10-11-junk", 90))
         self.assertIn("Invalid data found when processing input", it["why"])
-        self.assertRegex(self.cli("bin").stdout, r"VID0001\.mov unreadable \(.*Invalid data.*\), batch junk .*7 days")
+        self.assertRegex(self.cli("bin").stdout, r"VID0001\.mov unreadable \(.*Invalid data.*\), batch junk .*90 days")
         r = self.cli("bin", "restore", it["id"])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("cannot be read", r.stderr)
@@ -1648,6 +1844,24 @@ class BinTest(_Scratch):
         with self.assertRaises(trash.PreviewFailed) as e:
             trash.preview(it)
         self.assertIn("cannot be read", str(e.exception))                # said before ffmpeg is asked
+        r = self.child(f"from acroscope.ingest import trash\ntrash.bring_back({it['id']!r})")    # nor the server's turn
+        self.assertIn("cannot be read", r.stderr)
+        self.assertTrue((self.data / it["path"]).is_file())
+
+    def test_a_rebuilt_short_clip_comes_back_rebuilt(self):
+        """A recording that never finished, too short to keep, waits in short/ rebuilt; brought back, it is the
+        batch's clip, and the batch still says it was repaired."""
+        b = self.data / "inbox" / "blip"
+        b.mkdir(parents=True)
+        make_unfinished(b / "VID0001.mov", 1)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "blip"}))
+        (b / ".done").write_text("")
+        self.assertEqual(self.cli("ingest", "blip").returncode, 0)
+        [it] = self.bin()
+        self.assertEqual((it["kind"], it["left"]), ("short", 7))
+        self.back(it["id"])
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.batch("blip")["result"], {"clips": ["2026-10-11_001"], "logs": [], "repaired": ["VID0001.mov"]})
 
     def test_a_short_clip_comes_back_compressed_and_numbered(self):
         """Like any clip of its batch, then: compressed, numbered next in its day, the original kept, its batch's

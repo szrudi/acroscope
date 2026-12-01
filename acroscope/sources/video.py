@@ -33,7 +33,7 @@ class Failed(subprocess.CalledProcessError):
     def __str__(self) -> str:
         cmd = self.cmd if isinstance(self.cmd, str) else str((self.cmd or ["ffmpeg"])[0])
         said = [x.strip()[:200] for x in (self.stderr or "").strip().splitlines() if x.strip()][-3:]
-        return f"{Path(cmd).name} exited {self.returncode}" + (f": {'; '.join(said)}" if said else "")
+        return f"{Path(cmd).name}{f' exited {self.returncode}' if self.returncode else ''}" + (f": {'; '.join(said)}" if said else "")
 
 
 class Unreadable(Failed):
@@ -51,7 +51,7 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 def probe(path: Path, cached_only: bool = False) -> dict | None:
     """{duration, codec, width, height, fps, size} for a clip, cached. With cached_only, None when not probed yet
     (ffprobe over the Drive mount can take half a minute per clip the first time; never do that in a request).
-    Unreadable when ffprobe cannot read it, or finds no picture in it."""
+    Unreadable when ffprobe cannot read it, or finds no picture in it; Failed when ffprobe was killed."""
     st = path.stat()
     cp = cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
     if cp.exists():
@@ -61,8 +61,8 @@ def probe(path: Path, cached_only: bool = False) -> dict | None:
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
            "format=duration:stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode:
-        raise Unreadable(r.returncode, cmd, r.stdout, r.stderr)
+    if r.returncode:                                # killed by a signal (the OOM killer): nothing said about the file
+        raise (Unreadable if r.returncode > 0 else Failed)(r.returncode, cmd, r.stdout, r.stderr)
     j = json.loads(r.stdout)
     if not j.get("streams") or "duration" not in (j.get("format") or {}):
         raise Unreadable(0, cmd, r.stdout, f"{path}: no video stream with a duration in it")

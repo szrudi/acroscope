@@ -3,7 +3,7 @@
 trash/<day>/<session>/ holds the clips deleted that day (the player's 🗑, `session <s> delete`; their originals in
 originals/ beside them), under short/ the clips ingest found too short to keep (`SHORT_CLIP`), and under broken/ the
 ones it could not read nor rebuild (what ffprobe said kept on the batch's note; nothing brings one back); housekeeping
-empties a day's folder after TRASH_DAYS. A deleted clip comes back as it went: the database keeps its row, matches,
+empties a day's folder after TRASH_DAYS, its broken/ after BROKEN_DAYS (it can be the only copy left). A deleted clip comes back as it went: the database keeps its row, matches,
 moments and shares while it is in the Bin (`bin` table), and the session it goes back to follows a rename or a
 merge. A clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its
 day, its original kept, the batch's clip from then on.
@@ -38,6 +38,12 @@ class NoSession(ValueError):
 
 class PreviewFailed(Exception):
     """The copy a browser plays could not be made (the server's log says why)."""
+    status = 500
+
+
+class NothingToPlay(PreviewFailed):
+    """A clip that cannot be read: there is no copy to make (asked for, not failed)."""
+    status = 409
 
 
 def _id(path: str) -> str:
@@ -89,7 +95,7 @@ def items() -> list[dict]:
         day, session = f.relative_to(DATA_DIR / "trash").parts[:2]
         row = rows.get(rel) or {}
         it = {"id": _id(rel), "path": rel, "kind": kind, "file": f.name, "day": day,
-              "left": max(0, upkeep.TRASH_DAYS - (today - date.fromisoformat(day)).days)}
+              "left": max(0, (upkeep.BROKEN_DAYS if kind == "broken" else upkeep.TRASH_DAYS) - (today - date.fromisoformat(day)).days)}
         if kind == "deleted":
             keep = row.get("clip") or {}
             it.update(name=keep.get("row", {}).get("name") or f.stem, session=row.get("session") or session,
@@ -305,7 +311,7 @@ def _preview_name(it: dict) -> str:
 def preview(it: dict) -> Path:
     """A file the browser plays: the clip when it is H.264 already, else an H.264 copy in the cache (made once)."""
     if it["kind"] == "broken":
-        raise PreviewFailed(f"{it['name']} cannot be read: there is nothing to play")
+        raise NothingToPlay(f"{it['name']} cannot be read: there is nothing to play")
     src = DATA_DIR / it["path"]
     try:
         if (video.probe(src) or {}).get("codec") == "h264":

@@ -166,15 +166,22 @@ class MigrateTest(unittest.TestCase):
             db = Db(Path(tmp) / "t.db")
             db.set_batch("b1", status="failed", error="OSError: the first run")
             db.c.execute("ALTER TABLE batches DROP COLUMN retried")
-            for col in ("trash", "length"):
+            for col in ("trash", "length", "error", "repair"):
                 db.c.execute(f"ALTER TABLE batch_clips DROP COLUMN {col}")
             db2 = Db(Path(tmp) / "t.db")
             self.assertTrue(db2.retry_batch("b1"))
-            db2.add_batch_clip("b1", "VID0001.mov", "", "2026-10-11-s", trash="trash/2026-10-11/2026-10-11-s/short/VID0001.mov", length=4.0)
+            db2.add_batch_clip("b1", "VID0001.mov", "", "2026-10-11-s", trash="trash/2026-10-11/2026-10-11-s/short/VID0001.mov", length=4.0,
+                               repair="rebuilt from 60 frames at 30 fps")
+            db2.add_batch_clip("b1", "VID0002.mov", "", "2026-10-11-s", trash="trash/2026-10-11/2026-10-11-s/broken/VID0002.mov",
+                               error="ffprobe exited 1: VID0002.mov: Invalid data found when processing input")
             b = db2.batches()[0]
-            self.assertEqual((b["status"], b["retried"], b["result"]), ("pending", "OSError: the first run", {"clips": [], "logs": [], "short": ["VID0001.mov"]}))
+            self.assertEqual((b["status"], b["retried"], b["result"]), ("pending", "OSError: the first run", {
+                "clips": [], "logs": [], "short": ["VID0001.mov"], "broken": ["VID0002.mov"], "repaired": ["VID0001.mov"]}))
             row = db2.c.execute("SELECT trash, length FROM batch_clips").fetchone()
             self.assertEqual((row["trash"], row["length"]), ("trash/2026-10-11/2026-10-11-s/short/VID0001.mov", 4.0))
+            self.assertEqual(db2.short_clips("b1"), {     # what a retry moves a noted clip into the trash with
+                "VID0001.mov": {"length": 4.0, "error": None, "repair": "rebuilt from 60 frames at 30 fps"},
+                "VID0002.mov": {"length": None, "error": "ffprobe exited 1: VID0002.mov: Invalid data found when processing input", "repair": None}})
 
 
 class BatchRunTest(unittest.TestCase):
