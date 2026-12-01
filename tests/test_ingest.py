@@ -1452,7 +1452,10 @@ class RepairTest(unittest.TestCase):
         r = repair.rebuild(src, dst)
         self.assertEqual((r["frames"], r["fps"]), (359, 30))
         self.assertAlmostEqual(r["duration"], 359 / 30, delta=0.04)
-        for case, (seconds, fps, kw) in {"4 % of the frames dropped": (12, 30, {"drop": 25}),
+        make_unfinished(src, 30, settings={"rate": 31800})                # the audio's clock 0.6 % slow: the video behind
+        self.assertEqual(repair.rebuild(src, dst)["frames"], 900)
+        for case, (seconds, fps, kw) in {"the audio's clock 0.6 % fast: the video ahead": (30, 30, {"settings": {"rate": 32200}}),
+                                         "4 % of the frames dropped": (12, 30, {"drop": 25}),
                                          "25 fps said for 24": (10, 24, {"settings": {"fps": 25}}),
                                          "24 fps said for 25": (10, 25, {"settings": {"fps": 24}})}.items():
             with self.subTest(case):
