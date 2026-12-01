@@ -3,7 +3,9 @@
 Clips come from the Skyzone Cobra SD DVR, cut and compressed by cobra-compress.py in the data dir. Reading them over
 the Drive mount is slow the first time (rclone fetches the file), so probe results are cached by (size, mtime).
 """
+import errno
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -27,21 +29,52 @@ def resolve_video(session: str, file: str) -> Path:
     raise FileNotFoundError(f"{session}/{file}: no such clip")
 
 
+class Failed(subprocess.CalledProcessError):
+    """ffmpeg or ffprobe refused: its own last words in the message (the batch's error, the log), not only its exit
+    status."""
+    def __str__(self) -> str:
+        cmd = self.cmd if isinstance(self.cmd, str) else str((self.cmd or ["ffmpeg"])[0])
+        said = [x.strip()[:200] for x in (self.stderr or "").strip().splitlines() if x.strip()][-3:]
+        return f"{Path(cmd).name}{f' exited {self.returncode}' if self.returncode else ''}" + (f": {'; '.join(said)}" if said else "")
+
+
+def server_side(said: str) -> bool:
+    """ffmpeg's words name a failure of the server's (the disk, the memory), not of the file it was given."""
+    return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EROFS, errno.EIO, errno.ENOMEM,
+                                                errno.EMFILE, errno.ENFILE, errno.EACCES, errno.EPERM))
+
+
+class Unreadable(Failed):
+    """ffprobe cannot read the file as a video: no index (a recording never finished), no picture, not a video."""
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    """subprocess.run with its output captured, Failed with ffmpeg's own words when it exits non-zero."""
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if r.returncode:
+        raise Failed(r.returncode, cmd, r.stdout, r.stderr)
+    return r
+
+
 def probe(path: Path, cached_only: bool = False) -> dict | None:
     """{duration, codec, width, height, fps, size} for a clip, cached. With cached_only, None when not probed yet
-    (ffprobe over the Drive mount can take half a minute per clip the first time; never do that in a request)."""
+    (ffprobe over the Drive mount can take half a minute per clip the first time; never do that in a request).
+    Unreadable when ffprobe cannot read it, or finds no picture in it; Failed when ffprobe was killed."""
     st = path.stat()
     cp = cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
     if cp.exists():
         return json.loads(cp.read_text())
     if cached_only:
         return None
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "format=duration:stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)],
-        capture_output=True, text=True, check=True).stdout
-    j = json.loads(out)
-    s = (j.get("streams") or [{}])[0]
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+           "format=duration:stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:                                # killed by a signal (the OOM killer): nothing said about the file
+        raise (Unreadable if r.returncode > 0 else Failed)(r.returncode, cmd, r.stdout, r.stderr)
+    j = json.loads(r.stdout)
+    if not j.get("streams") or "duration" not in (j.get("format") or {}):
+        raise Unreadable(0, cmd, r.stdout, f"{path}: no video stream with a duration in it")
+    s = j["streams"][0]
     num, _, den = (s.get("r_frame_rate") or "0/1").partition("/")
     info = {"duration": round(float(j["format"]["duration"]), 3), "codec": s.get("codec_name"),
             "width": s.get("width"), "height": s.get("height"),

@@ -46,9 +46,11 @@ originals/.ingest/<batch>/                   a batch's clips taken out of the in
                                              (what a crashed ingest left there, the retry finishes)
 originals/.bin/<run>/                        the encode of a clip being brought back out of the bin, until it is in place
                                              (one a run that died left, housekeeping clears after a day)
-trash/<date>/<session>/                      deleted clips (the clip and its original) and, under short/, the clips ingest
-                                             found too short to keep, by the names they came in under; a day's folder
-                                             goes after 7 days, and until then the bin brings a clip back (see *The Bin*)
+trash/<date>/<session>/                      deleted clips (the clip and its original), under short/ the clips ingest
+                                             found too short to keep and under broken/ the ones it could not read, by
+                                             the names they came in under; a day's folder goes after 7 days, its broken/
+                                             after 90 (the phone frees the card once a batch is done: it can be the only
+                                             copy), and until then the bin brings a clip back (see *The Bin*; not a broken one)
 state/acroscope-<date>.db                    nightly copies of the database (seven kept)
 shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
                                              server serves this folder on a domain of its own, never acroscope itself
@@ -58,7 +60,14 @@ shares/<token>/index.html, clip.mp4          a moment published on a secret link
 the sidecar (else the import time; `<date>-unsorted` when unnamed); the logs first, moved to `blackbox/`, attached to
 the session and decoded beside the encodes (a clip that fails no longer keeps its log out); a clip shorter than 8.5 s
 (the DVR started and stopped on the ground) neither compressed nor numbered but put into `trash/<today>/<session>/short/`
-as it came (the bin brings one back); the other clips numbered `<date>_NNN` continuing the
+as it came (the bin brings one back); a clip ffprobe cannot read (#76) rebuilt when it is a recording that never
+finished (the goggles lost power: every frame there, no index; `ingest/repair.py` copies the complete frames into a
+new file at the DVR's frame rate, taken from the settings it writes at the start only when their picture size is the
+frames' and the audio between the frames, in whole chunks, keeps the same time, else not guessed; the sound is left
+out, it has been silence so far), its original the file as it came off the card (a recut rebuilds it again), and set
+aside into `trash/<today>/<session>/broken/` (kept 90 days) with what ffprobe said when it cannot be rebuilt, the rest
+of the batch going on; a failure a retry may not meet again (the disk, the encoder, ffprobe killed, the rebuild's
+write) still fails the batch, and an error carries ffmpeg's or ffprobe's own words; the other clips numbered `<date>_NNN` continuing the
 day's sequence over all its sessions in card order, each compressed (no-signal runs of 5 s or more cut with 1 s of
 padding: static is a flat frame that changes like noise, while a flat still picture such as dusk or a grey sky is
 kept; libx264 crf 23, keyframe every 0.5 s) and verified against the kept stretches, re-timed when the OSD's arm
@@ -77,11 +86,13 @@ retried. A batch's record (the inbox, `acroscope inbox`, a device's status) is w
 brought over all its runs, as it stands now: its clips by their names in the session they are in now (a move, a merge
 or a rename takes them along, and the batch's session is where most of them are; with no clip left, its own while
 a log of it is attached there, else where most of its logs are), its logs still attached, and by the
-names they came in under, the clips deleted since (`gone`) and the ones too short to keep (`short`).
+names they came in under, the clips deleted since (`gone`), the ones too short to keep (`short`), the ones set aside
+as unreadable (`broken`) and the ones rebuilt from a recording that never finished (`repaired`).
 
 **The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
 `trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with
-its length and its batch), its size, the session it comes back to and the days it has left. A clip is named by an id made from
+its length and its batch; unreadable, with what ffprobe said and its batch: nothing plays it or brings it back, and it
+waits 90 days, not 7), its size, the session it comes back to and the days it has left. A clip is named by an id made from
 its place in `trash/`, never by a path. ▶ plays it (one too short to keep is MJPEG as the DVR wrote it: the page gets
 an H.264 copy, made once in the cache for the file at that place). **Bring back** asks a clip back, and the server
 brings it in on its own turn, the one that runs the batches (`acroscope bin restore --now` in a child, before the
@@ -139,7 +150,7 @@ on what is staged (a committed batch leaves it, and one device can hold all of i
 in all is bounded by the room kept free. Nothing is
 read back or listed through this door; a device hears about its own batches (status, what went wrong without the
 server's folders in it, what they became as it stands now: `result` holds the `clips` and `logs` there now, and the
-`gone` and `short` clips by the names the device sent) and
+`gone`, `short`, `broken` and `repaired` clips by the names the device sent) and
 the recent event names. A piece whose sender goes silent is let go after a minute, or as soon as the device is back with the
 next piece for that file (it starts where the file ends: the old sender is stopped and the new one goes on from
 there); a sender that breaks off in a piece is no error, what came is kept. A staged batch nothing was
@@ -242,7 +253,7 @@ acroscope session rename|date|move|merge|delete  rename a session (the date is i
                                                  move a clip to another session, merge one session into another, delete
                                                  a clip (the file into trash/<date>/ for 7 days, its rows kept by the bin)
 acroscope inbox                                  the batches in inbox/ and their status, what became of them since
-acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, or too short to keep), their size, why,
+acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, too short, unreadable), their size, why,
                                                  where they go back and the days left; `restore` asks one back, and the server brings
                                                  it in on its next turn (`--now`: here and now, what that turn runs)
 acroscope ingest [batch...]                      consume batches now (the server does it on its own)
@@ -252,10 +263,9 @@ acroscope recut <session> <clip>                 compress a clip again from its 
                                                  `check`
 acroscope devices [add <name> | revoke <id>]     the devices that may upload through the drop; `add` prints the new
                                                  device's token, once
-acroscope housekeeping                           originals past retention go, trash/ days older than 7 go (and the bin
-                                                 forgets them), a batch a device staged and left for 7 days goes; the
-                                                 database is backed up
-                                                 into state/
+acroscope housekeeping                           originals past retention go, trash/ days older than 7 go (their
+                                                 broken/ after 90; the bin forgets them), a batch a device staged and
+                                                 left for 7 days goes; the database is backed up into state/
 acroscope arms <bbl>                             list the arms (decodes the whole file into the cache once, ~30 s)
 acroscope fetch-log <bbl> [--to DIR]             the .bbl as it is, onto this machine (the player's ⤓; for blackbox_decode or
                                                  Blackbox Explorer); by file name or a fragment unique among the sessions' logs

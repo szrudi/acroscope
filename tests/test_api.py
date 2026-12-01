@@ -411,6 +411,17 @@ class ApiTest(unittest.TestCase):
             play(listed()["VID0002.mov"])
         said = json.loads(e.exception.read())["error"]
         self.assertEqual((e.exception.code, said), (500, "the preview could not be made (the server's log has more)"))
+        unreadable = root / "data" / "trash" / today / G / "broken" / "VID0003.mov"           # #76: set aside, nothing to play
+        unreadable.parent.mkdir(parents=True)
+        unreadable.write_bytes(b"not a clip")
+        db.add_batch_clip("20261021-ground", "VID0003.mov", "", G, trash=str(unreadable.relative_to(root / "data")),
+                          error="ffprobe exited 1: VID0003.mov: Invalid data found when processing input")
+        for ask in (lambda it: play(it), lambda it: post(it["id"])):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                ask(listed()["VID0003.mov"])
+            self.assertIn(e.exception.code, (400, 409))                         # refused, not the server failing
+            self.assertIn("cannot be read", json.loads(e.exception.read())["error"])
+        self.assertTrue(unreadable.is_file())
         for path in ("/api/bin/0123456789/play", "/api/bin/..%2F..%2Ft.db/play"):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 urllib.request.urlopen(self.url + path)

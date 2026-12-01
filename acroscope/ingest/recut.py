@@ -4,7 +4,7 @@ moments and matches moved with it.
 import os
 from pathlib import Path
 
-from . import clock, encode
+from . import clock, encode, repair
 from .. import ingest
 from ..sources import blackbox, video
 from ..store import sessions
@@ -16,7 +16,8 @@ def recut(session: str, vid: str, log=print) -> dict:
     detector before 2026-10-14 took dusk and a grey sky for static, and 3.5 s of flight each in 2026-10-14
     schammer 018 and 022). Moments and matches move with the footage: old clip time -> original -> new clip time.
     A match whose arm spans an old cut held on one side of it only, so it is left as it is and listed in `check`
-    for a look. The clip's cached frames and sheets go; the original stays until its date.
+    for a look. The clip's cached frames and sheets go; the original stays until its date. An original from a
+    recording that never finished (kept as it came) is rebuilt again first, as ingest rebuilt it.
     {video, old_cuts, cuts, duration, moments, matches, shares, check}"""
     db = sessions.store()
     file = sessions.resolve_clip(session, vid)
@@ -32,13 +33,22 @@ def recut(session: str, vid: str, log=print) -> dict:
     work = ingest.ORIGINALS_DIR / ".ingest" / f"recut-{file}"                     # not under videos/: the scan would take it
     work.parent.mkdir(parents=True, exist_ok=True)
     log(f"{session}/{v.get('name') or file}: compressing again from {v['original']}")
+    rebuilt = work.with_name(f"{work.name}.rebuilt.mov")
     try:
+        try:
+            video.probe(src)
+        except video.Unreadable:
+            r = repair.rebuild(src, rebuilt)
+            log(f"{session}/{v.get('name') or file}: {repair.said(r)}")
+            src = rebuilt
         res = encode.compress(src, work)
         if not res["verified"]:
             raise ValueError(f"{file}: compressed clip is {res['duration']} s against {sum(e - s for s, e in res['kept']):.1f} s kept: not replaced")
     except Exception:
         work.unlink(missing_ok=True)
         raise
+    finally:
+        rebuilt.unlink(missing_ok=True)
     new = res["kept"]
     k_new = clock.fix_clock(work, new, log)
     if k_new is None:                       # cannot tell from the new encode: the clock is the original's, as it was

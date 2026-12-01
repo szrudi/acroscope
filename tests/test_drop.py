@@ -896,6 +896,21 @@ class StatusTest(_Drop):
                          ("2026-10-11-right", {"clips": ["2026-10-11_001"], "logs": [], "gone": ["VID00002.mov"], "short": ["VID00003.mov"]}))
         self.assertNotIn("trash", json.dumps(told))
 
+    def test_a_device_is_told_what_was_set_aside_and_rebuilt(self):
+        """#76: a clip the server could not read and one it rebuilt from a recording that never finished: the device
+        is told each by the name it sent, never what ffprobe said (it names the server's folders) nor the trash."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        S = "2026-10-11-park"
+        self.db.record_ingested(B, "VID00001.mov", S, "c0000000001.mp4", "2026-10-11_001", 30.0, "h264", repair="rebuilt from 360 frames at 60 fps")
+        self.db.add_batch_clip(B, "VID00002.mov", "", S, trash=f"trash/2026-10-11/{S}/broken/VID00002.mov",
+                               error="ffprobe exited 1: [mov @ 0x1] moov atom not found; VID00002.mov: Invalid data found when processing input")
+        self.db.set_batch(B, status="done", session=S)
+        told = drop.batches_of(DEV)[0]
+        self.assertEqual(told["result"], {"clips": ["2026-10-11_001"], "logs": [], "broken": ["VID00002.mov"], "repaired": ["VID00001.mov"]})
+        self.assertNotIn("moov", json.dumps(told))
+        self.assertNotIn("trash", json.dumps(told))
+
     def test_recent_events(self):
         """What the last sessions were called, newest first, each once: the names a device offers for the next."""
         for name, date in (("2026-10-11-park", "2026-10-11"), ("2026-10-12-home", "2026-10-12"), ("2026-10-13-park", "2026-10-13"),

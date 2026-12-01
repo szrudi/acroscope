@@ -9,7 +9,7 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the

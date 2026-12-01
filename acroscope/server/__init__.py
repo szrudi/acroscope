@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     return self._file(trash.preview(trash.find(parts[2])), "video/mp4")
                 except trash.PreviewFailed as e:
-                    return self._json({"error": str(e)}, 500)
+                    return self._json({"error": str(e)}, e.status)
             if parts == ["api", "devices"]:                             # what may upload through the drop; never a token
                 return self._json({"devices": sessions.store().devices(), "url": DROP_URL or None})
             if parts[:2] == ["api", "cli"] and len(parts) == 3:

@@ -885,6 +885,30 @@ class ConfigPageTest(unittest.TestCase):
 
     # ---- the bin -------------------------------------------------------------------------------------------------
 
+    def test_bin_tab_unreadable(self):
+        """#76: a clip ingest could not read nor rebuild is in the Bin with what ffprobe said and its batch; there is
+        nothing to play or bring back, so neither button is there."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        root, today = Path(self.tmp.name), datetime.now(timezone.utc).date().isoformat()
+        B = "2026-10-17-bin"
+        broken = root / "data" / "trash" / today / B / "broken" / "VID0005.mov"
+        broken.parent.mkdir(parents=True)
+        broken.write_bytes(b"not a clip")
+        db = Db(root / "t.db")
+        db.set_batch("20261017-130000-brk", status="done", session=B)
+        db.add_batch_clip("20261017-130000-brk", "VID0005.mov", "", B, trash=str(broken.relative_to(root / "data")),
+                          error="ffprobe exited 1: VID0005.mov: Invalid data found when processing input <b>x</b>")
+        self.addCleanup(broken.unlink)                                     # the tests share the server's data dir
+        page = self.open("/config#bin")
+        row = "#binList [data-bin]:has(b:text-is('VID0005.mov'))"
+        page.wait_for_selector(row)
+        text = page.inner_text(row)
+        self.assertIn("UNREADABLE", text.upper())
+        self.assertIn("cannot be read: ffprobe exited 1: VID0005.mov: Invalid data found when processing input <b>x</b>, from batch 20261017-130000-brk", text)
+        self.assertIn(f"→ {B} · 90 days left", text)                         # as long as an original: it may be the only copy
+        self.assertEqual(page.locator(f"{row} [data-play], {row} [data-back]").count(), 0)
+
     def test_bin_tab(self):
         """A deleted clip and one too short to keep, each with why it is there, where it goes back and the days it has
         left; ▶ plays one under its row; "bring back" asks it back, the row says it is coming until the server's turn

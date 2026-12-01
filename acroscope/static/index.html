@@ -401,8 +401,11 @@ async function renderInbox() {
     return `<div class="batch"><span class="id">${esc(b.id)}</span> <span class="st ${b.status}">${esc(b.status)}</span>` +
       (b.session ? ` → <b>${esc(b.session)}</b>` : '') + `<div class="st">${b.clips ?? '?'} clips · ${b.logs ?? '?'} logs ${esc(line)}</div>${pg}` +
       (b.result ? `<div class="st">${esc((b.result.clips || []).join(', '))}${b.result.logs?.length ? ' · ' + esc(b.result.logs.map(l => l.slice(25, 40)).join(', ')) : ''}</div>` : '') +
-      (b.result?.gone?.length || b.result?.short?.length ? `<div class="st">${[b.result.gone?.length ? `${b.result.gone.length} deleted since: ${esc(b.result.gone.join(', '))}` : '',
-        b.result.short?.length ? `${b.result.short.length} too short to keep: ${esc(b.result.short.join(', '))}` : ''].filter(Boolean).join(' · ')}</div>` : '') +
+      (() => {                     // what became of its clips since, and what ingest set aside or rebuilt, by the names they came in under
+        const said = [['gone', 'deleted since'], ['short', 'too short to keep'], ['broken', 'unreadable, in the bin'], ['repaired', 'rebuilt (its recording never finished)']]
+          .filter(([k]) => b.result?.[k]?.length).map(([k, w]) => `${b.result[k].length} ${w}: ${esc(b.result[k].join(', '))}`);
+        return said.length ? `<div class="st">${said.join(' · ')}</div>` : '';
+      })() +
       (b.retried ? `<div class="st">tried again after: ${esc(b.retried)}</div>` : '') +
       (b.error ? `<div class="err">${esc(b.error)}</div><button class="small" data-retry="${esc(b.id)}">retry</button>` : '') + `</div>`;
   }).join('') || '<div class="empty">inbox empty: the laptop drops batches into inbox/&lt;batch&gt;/ with a .done marker</div>';

@@ -251,6 +251,22 @@ class PlayerTest(unittest.TestCase):
         self.assertNotIn("deleted", rows[short])
         self.assertNotIn("tried again", rows[short])
 
+    def test_the_inbox_says_what_was_set_aside_and_what_was_rebuilt(self):
+        """#76: a clip that could not be read (set aside in the Bin) and one rebuilt from a recording that never
+        finished: the inbox tab names each, by the name it came in under."""
+        from acroscope.store.db import Db
+        db, b = Db(self.root / "t.db"), "20261013-150000-brkn"
+        db.set_batch(b, status="done", session="2026-10-13-phone")
+        db.add_batch_clip(b, "VID0003.mov", "", "2026-10-13-phone", trash="trash/2026-10-13/2026-10-13-phone/broken/VID0003.mov",
+                          error="ffprobe exited 1: VID0003.mov: Invalid data found when processing input")
+        db.add_batch_clip(b, "VID0004.mov", "c0000000019.mp4", "2026-10-13-phone", repair="rebuilt from 360 frames at 60 fps")
+        page = self.open("2026-10-13-phone")
+        row = page.evaluate("""async () => { await renderInbox();
+          return [...document.querySelectorAll('#inbox .batch')].find(e => e.querySelector('.id').textContent === '20261013-150000-brkn').innerText; }""")
+        self.assertIn("1 unreadable, in the bin: VID0003.mov", row)
+        self.assertIn("1 rebuilt (its recording never finished): VID0004.mov", row)
+        self.assertNotIn("too short", row)
+
     def test_no_empty_row_between_the_controls_and_the_pane(self):
         """The readout under the controls is empty until the video reports a time: it takes no room then (it left
         ~32 px of nothing between the buttons and the list); once it reads, it is there."""

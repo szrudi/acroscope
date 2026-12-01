@@ -19,7 +19,7 @@ def cmd_inbox(a):
         prog = b.get("progress") or {}
         p = f"  {prog.get('step', '')} {prog.get('clip', '')} {prog.get('pct', '')}%".rstrip(" %") if prog else ""
         r = b.get("result") or {}
-        since = "".join(f", {len(r[k])} {w}" for k, w in (("gone", "deleted"), ("short", "too short")) if r.get(k))
+        since = "".join(f", {len(r[k])} {w}" for k, w in (("gone", "deleted"), ("short", "too short"), ("broken", "unreadable"), ("repaired", "repaired")) if r.get(k))
         err = f"  ERROR {b['error']}" if b.get("error") else ""
         again = f"  (tried again after: {b['retried']})" if b.get("retried") else ""
         print(f"  {b['id']:30} {b['status']:9} {b.get('clips', '?'):>3} clips {b.get('logs', '?'):>2} logs{since}{extra}{p}{err}{again}")
@@ -91,6 +91,8 @@ def cmd_bin(a):
         if it["kind"] == "short":
             length = '?' if it['length'] is None else f"{it['length']:.1f}"
             why = f"too short ({length} s), batch {it['batch']}"
+        elif it["kind"] == "broken":
+            why = f"unreadable ({it['why'] or '?'}), batch {it['batch']}"
         else:
             why = f"deleted, with {it['moments']} moments and {it['matches']} matches"
         left = "last day" if not it["left"] else f"{it['left']} day{'' if it['left'] == 1 else 's'} left"
