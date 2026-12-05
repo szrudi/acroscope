@@ -35,7 +35,7 @@ class DropStopped : IOException("stopped")
 /** Who the server takes this device for, and the room at the drop. */
 data class Device(val id: String, val name: String, val quota: Long, val staged: Long, val maxFile: Long)
 
-/** The server's upload door as the app uses it (`/drop/` in the server's README). */
+/** The server's upload door as the app uses it (the server's `docs/drop.md`). */
 interface Drop {
     fun device(): Device
     fun events(): List<String>

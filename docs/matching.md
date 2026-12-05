@@ -1,0 +1,70 @@
+# Matching clips to arms
+
+A match says which arm of a log is in a clip, and where: `video time = arm time + offset`. The clips have static cut
+out, so an offset only holds within one arm; a clip can have several matches.
+
+[Ingest](ingest.md#matching) matches every new clip by itself. `acroscope automatch <session> [clips] --write` does
+it on demand, as does 🎯 in the player's logs tab for the clips without a match.
+
+## Automatch
+
+It works from the footage:
+
+1. It reads the two OSD timers (time since arming, total armed time) at 2 fps, with digit templates rendered from the
+   OSD's font (an [OSD profile](osd-profiles.md)).
+2. It turns the timer runs into arm starts in video time.
+3. It aligns them to the log's arms by length, and by the total counter against the boot's cumulative length.
+
+Offsets come out within about half a second, and the method carries across the static stretches the compression
+cuts out.
+
+What stays unmatched: arms shorter than about 2 s, arms whose timer never shows up readable, and clips without the
+OSD.
+
+### What a clip may match
+
+What a clip may match is bounded by the other clips:
+
+- **An arm matched to another clip is taken**, in any session the log is attached to.
+- **Clips are chronological**: a clip's arms lie after the arms of the clips named before it and before those of the
+  clips named after it. A run over a whole session carries its proposals from clip to clip without `--write`.
+- **Within a clip** the matches keep the log's order.
+- **A boot's line must explain a clock.** A line (video = a · uptime + b) that needs more than 1 % clock difference,
+  or two offsets further apart than the timer jitter, explains none: it places and derives nothing, and the output
+  says to check that boot's matches by hand.
+
+These matter most on the cumulative-timer OSD, where a run's length is nearly all there is to go on.
+
+### A log that ended with the flash full
+
+Such a log's last arm is cut off (`truncated` in `arms --json`), and it ends where the footage says so.
+
+- After each run the reader looks at the STATS screen Betaflight shows on disarm: TOTAL ARM (the armed time on the
+  pack) and BLACKBOX (how full the flash is).
+- From the first run whose STATS shows BLACKBOX 100 %, in this clip or an earlier one of the session after the log's
+  last matched clip, nothing is in that log. That run itself can only be the cut-off last arm.
+- Betaflight centres the STATS list, so its rows move with the number of stats on: the reader finds TOTAL ARM and
+  BLACKBOX by their labels.
+
+`acroscope osd` lists the STATS reading after each run.
+
+### What it prints
+
+- A clip it cannot read (no log covers it, a clip still syncing) is named on stderr, and with `--json` in `errors`
+  next to `results`. Without errors the `--json` output is one clip's result, or the list.
+- The exit code is 1 when a clip named on the command line failed, or when a run over a whole session read no clip
+  at all. A session run where some clips have no log still exits 0.
+
+## By hand
+
+When automatch cannot do it:
+
+1. `acroscope arms <bbl>` lists the arms and the **boots** (power cycles). The log's time field is the FC uptime, so
+   one offset covers every arm of a boot.
+2. Read one frame per boot with `acroscope frame ... --osd`. The OSD seconds are floor values, so a single frame
+   gives ±1 s.
+3. Record it: `acroscope match <session> <clip> <bbl> <arm> <offset> --boot`.
+4. Refine on a sharp event: an impact in `acroscope events`, or the STATS screen the OSD shows right after a disarm
+   (its TOTAL ARM equals the arm length).
+
+`acroscope unmatch` removes matches.
