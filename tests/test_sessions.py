@@ -20,15 +20,16 @@ class _Scratch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        self.saved = (sessions._store, sessions.VIDEOS_DIR, edits.VIDEOS_DIR, video.VIDEOS_DIR, edits.DATA_DIR, blackbox.BLACKBOX_DIR)
+        self.saved = (sessions._store, sessions.VIDEOS_DIR, edits.VIDEOS_DIR, video.VIDEOS_DIR, edits.DATA_DIR, blackbox.BLACKBOX_DIR, edits.CACHE_DIR)
         sessions._store = Db(root / "t.db")
         edits.DATA_DIR = root
+        edits.CACHE_DIR = root / "cache"
         sessions.VIDEOS_DIR = edits.VIDEOS_DIR = video.VIDEOS_DIR = root / "videos"
         sessions.VIDEOS_DIR.mkdir()
         blackbox.BLACKBOX_DIR = root / "blackbox"                     # no real logs get attached by date
 
     def tearDown(self):
-        sessions._store, sessions.VIDEOS_DIR, edits.VIDEOS_DIR, video.VIDEOS_DIR, edits.DATA_DIR, blackbox.BLACKBOX_DIR = self.saved
+        sessions._store, sessions.VIDEOS_DIR, edits.VIDEOS_DIR, video.VIDEOS_DIR, edits.DATA_DIR, blackbox.BLACKBOX_DIR, edits.CACHE_DIR = self.saved
         self.tmp.cleanup()
 
     def session_with_clip(self, name, file="2026-10-09_001.mp4"):
@@ -295,6 +296,72 @@ class EditGuardsTest(_Scratch):
             edits.move_clip(A, "001", B)
         self.assertEqual((edits.DATA_DIR / "originals" / B / "VID1.mov").read_bytes(), b"b's")
         self.assertTrue((sessions.VIDEOS_DIR / A / "2026-10-09_001.mp4").exists())
+
+
+class CacheCarryTest(_Scratch):
+    """2026-12-02: a session renamed after its ingest, and the automatch run from the player then read every clip's
+    OSD again (nine minutes for three clips): the cache files what it holds for a clip (the OSD readings, the probe,
+    the frames, the H.264 proxy) under the clip's folder, which is the session's name. A rename, a clip moved and a
+    merge take it along; what the cache holds under another name stays where it is."""
+    KINDS = {"osd": "{f}.100.1700000000.2.v9-x.json", "probe": "{f}.100.1700000000.json", "frames": "{s}_t12.jpg", "h264": "{s}.mp4"}
+
+    def put(self, session, f, what=b"cached"):
+        for kind, name in self.KINDS.items():
+            p = edits.CACHE_DIR / kind / session / name.format(f=f, s=Path(f).stem)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(what)
+
+    def held(self, session):
+        return sorted(f"{p.parent.parent.name}/{p.name}" for p in edits.CACHE_DIR.glob(f"*/{session}/*"))
+
+    def names(self, f):
+        return sorted(f"{k}/{n.format(f=f, s=Path(f).stem)}" for k, n in self.KINDS.items())
+
+    def test_a_rename_takes_the_cache_along(self):
+        A = "2026-10-09-a"
+        f = self.session_with_clip(A)
+        self.put(A, f)
+        (edits.CACHE_DIR / "arms" / A).mkdir(parents=True)              # a log's decoded arms: filed by the log, not here
+        edits.rename_session(A, "2026-10-09-b")
+        self.assertEqual(self.held("2026-10-09-b"), self.names(f))
+        self.assertEqual(self.held(A), [])
+        self.assertTrue((edits.CACHE_DIR / "arms" / A).is_dir())
+
+    def test_into_a_name_the_cache_knows_already_nothing_is_replaced(self):
+        """A session by the new name may have been there before (renamed away since): its leftovers stay, and the
+        clip's own entries join them."""
+        A, B = "2026-10-09-a", "2026-10-09-b"
+        f = self.session_with_clip(A)
+        self.put(A, f)
+        self.put(B, "c0000000099.mp4", b"left over")
+        (edits.CACHE_DIR / "osd" / B / self.KINDS["osd"].format(f=f)).write_bytes(b"theirs")
+        edits.rename_session(A, B)
+        self.assertEqual(self.held(B), sorted(self.names(f) + self.names("c0000000099.mp4")))
+        self.assertEqual((edits.CACHE_DIR / "osd" / B / self.KINDS["osd"].format(f=f)).read_bytes(), b"theirs")
+        self.assertEqual((edits.CACHE_DIR / "h264" / B / "c0000000099.mp4").read_bytes(), b"left over")
+
+    def test_a_clip_moved_takes_its_own_cache_only(self):
+        A, B = "2026-10-09-a", "2026-10-09-b"
+        f1 = self.session_with_clip(A, "c0000000001.mp4")
+        (sessions.VIDEOS_DIR / A / "c0000000002.mp4").write_bytes(b"")
+        sessions.refresh(A, probe_videos=False)
+        self.put(A, f1)
+        self.put(A, "c0000000002.mp4")
+        self.put(A, "c00000000011.mp4")                                 # another clip whose name starts like this one's
+        edits.move_clip(A, f1, B)
+        self.assertEqual(self.held(B), self.names(f1))
+        self.assertEqual(self.held(A), sorted(self.names("c0000000002.mp4") + self.names("c00000000011.mp4")))
+
+    def test_a_merge_takes_the_cache_along(self):
+        A, B = "2026-10-09-a", "2026-10-09-b"
+        f1 = self.session_with_clip(A, "c0000000001.mp4")
+        f2 = self.session_with_clip(B, "c0000000002.mp4")
+        self.put(A, f1)
+        self.put(B, f2)
+        edits.merge_sessions(A, B)
+        self.assertEqual(self.held(B), sorted(self.names(f1) + self.names(f2)))
+        self.assertEqual(self.held(A), [])
+        self.assertFalse((edits.CACHE_DIR / "osd" / A).exists())        # emptied: gone, as the session's folder is
 
 
 class SessionsListingTest(_Scratch):

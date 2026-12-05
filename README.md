@@ -254,7 +254,8 @@ acroscope note <session> "<text>" [--clip NNN]   session or clip note
 acroscope attach|detach <session> <bbl>          a blackbox file dated another day (detach drops its matches there)
 acroscope import-json [session]                  one-off: the pre-database session.json files
 acroscope session rename|date|move|merge|delete  rename a session (the date is its first ten characters), change its date,
-                                                 move a clip to another session, merge one session into another, delete
+                                                 move a clip to another session, merge one session into another (each of these
+                                                 takes the cache's readings, probes, frames and proxies along), delete
                                                  a clip (the file into trash/<date>/ for 7 days, its rows kept by the bin)
 acroscope inbox                                  the batches in inbox/ and their status, what became of them since
 acroscope bin [restore <id> [--to <session>]]    the clips in trash/ (deleted, too short, unreadable), their size, why,
