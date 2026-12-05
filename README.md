@@ -2,15 +2,15 @@
 
 # acroscope
 
-Every FPV flight is recorded twice: the picture on the goggles' card, and the sticks, motors and battery in the
+FPV flights are recorded twice: the video feed on the goggles' card, and the sticks, motors and battery in the
 quad's blackbox. The two never meet. acroscope brings them together, flight by flight, and keeps them where you can
-find them, tag them and ask about them: what the motors did just before it fell, whether that gap is getting
-cleaner, how much you flew this month.
+find them, tag them and ask about them: what the motors did just before it fell, whether that line is getting
+cleaner, or stats like how much you flew this month.
 
-You fly; the phone copies the clips off the goggles' card and the log off the quad, and uploads them when you are
-home (the laptop's import script still works too). The server compresses and numbers the clips, repairs the ones the
-DVR did not finish, puts the too-short ones in a bin for a week, and matches each clip to the flight in the log it
-shows, by reading the OSD's timers off the picture. Then you look back:
+You fly; then with your phone you copy the clips off the goggles' card and the log off the quad, and upload them
+when you like, e.g. on Wi-Fi at home. The server compresses and numbers the clips, repairs the ones the DVR did not
+finish, puts the too-short ones in a bin for a week, and matches each clip to the flight in the log it shows, by
+reading the OSD's timers off the picture. Then you look back:
 
 - **[the player](docs/player.md)**: a clip with its log under it (sticks, throttle, tilt at the playhead), moments
   tagged with in and out points, the tricks and crashes the detector found offered as suggestions;
