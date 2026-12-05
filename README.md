@@ -76,7 +76,10 @@ stamped 60: timestamps scaled, audio dropped, the factor kept as the clip's `tim
 DVR stall is not a fast clock, and a clip whose OSD cannot be read stays as it is), each automatched once it is in
 place when the session has a log (its arms to see while the next one compresses), then automatch over the new clips
 planned whole (and, when the batch brought a log, the session's clips without a match: a log may come after its
-clips), replacing the early matches except where they were changed by hand meanwhile. A failed batch stays in
+clips), replacing the early matches except where they were changed by hand meanwhile. Each run is in the server's
+log with how many of its clips it matched, how it ended and what automatch itself said; when the whole run fails, a
+clip it left with no match gets its early matches back, and the batch says it failed (`automatch`, the exit, which
+the inbox shows). A failed batch stays in
 `inbox/` with its error shown; a retry does not import a clip or a log twice, and keeps the failure it answers
 (`retried`, which the inbox shows); it files what is left under the session the batch is in by then (merged or
 renamed since: once a batch has a session, its sidecar no longer names it). The session comes with the first clip
@@ -87,7 +90,8 @@ brought over all its runs, as it stands now: its clips by their names in the ses
 or a rename takes them along, and the batch's session is where most of them are; with no clip left, its own while
 a log of it is attached there, else where most of its logs are), its logs still attached, and by the
 names they came in under, the clips deleted since (`gone`), the ones too short to keep (`short`), the ones set aside
-as unreadable (`broken`) and the ones rebuilt from a recording that never finished (`repaired`).
+as unreadable (`broken`) and the ones rebuilt from a recording that never finished (`repaired`); and `automatch`
+when its last automatch failed.
 
 **The Bin** (`acroscope/ingest/trash.py`; the configuration page's **bin** tab, `acroscope bin`): every clip in
 `trash/`, the newest first, with why it is there (deleted, with how many moments and matches; too short to keep, with

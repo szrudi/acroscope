@@ -406,6 +406,7 @@ async function renderInbox() {
           .filter(([k]) => b.result?.[k]?.length).map(([k, w]) => `${b.result[k].length} ${w}: ${esc(b.result[k].join(', '))}`);
         return said.length ? `<div class="st">${said.join(' · ')}</div>` : '';
       })() +
+      (b.result?.automatch ? `<div class="err">automatch failed (${esc(b.result.automatch)}): the server's log says why; the logs tab runs it again</div>` : '') +
       (b.retried ? `<div class="st">tried again after: ${esc(b.retried)}</div>` : '') +
       (b.error ? `<div class="err">${esc(b.error)}</div><button class="small" data-retry="${esc(b.id)}">retry</button>` : '') + `</div>`;
   }).join('') || '<div class="empty">inbox empty: the laptop drops batches into inbox/&lt;batch&gt;/ with a .done marker</div>';

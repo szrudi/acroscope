@@ -14,7 +14,9 @@ ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached bef
 beside the encodes, so a clip that fails does not keep them out. With a log in the session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
-log pushed after its clips), replacing the early matches unless they were changed meanwhile.
+log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
+what it matched and how it ended (the child's own words go to the same log); a whole run that fails puts back the
+early matches of a clip it left with none, and the batch's result says it failed (`automatch`: the exit).
 
 A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead, unnumbered. One ffprobe cannot read
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
@@ -101,8 +103,21 @@ def new_id() -> str:
 # ---- a batch -----------------------------------------------------------------------------------------------------
 
 def _cli(*args: str) -> int:
+    """A CLI command in a child (the decode, automatch): its exit. What it says on stderr goes where ingest's own
+    lines go, the server's log: an automatch that fails, or leaves a clip for a hand match, says why there."""
     env = dict(os.environ, ACROSCOPE_URL="")
-    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL).returncode
+
+
+def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
+    """automatch of `clips` in a child, written, and a line in the log: how many of them have a match after it, and
+    how it ended. Its exit."""
+    rc = _cli("automatch", session, *clips, "--write")
+    s = db.load(session)
+    have, names = {m["video"] for m in s["matches"]}, {v["file"]: v.get("name") or v["file"] for v in s["videos"]}
+    log(f"{batch}: automatch {', '.join(names.get(c, c) for c in clips)}: {sum(c in have for c in clips)} of {len(clips)} matched"
+        + (f", failed (exit {rc})" if rc else ""))
+    return rc
 
 
 def _unique(dst: Path) -> Path:
@@ -261,7 +276,7 @@ def process_batch(batch: str, log=print) -> dict:
             if db.load(session)["blackbox"]:
                 decode.join()
                 db.set_batch(batch, progress={**prog, "step": "automatch", "done": i + 1, "pct": None})
-                _cli("automatch", session, dst.name, "--write")
+                _automatch(batch, session, [dst.name], db, log)
                 early[dst.name] = _matches_of(db.load(session), dst.name)
         _tidy(work)
         decode.join()
@@ -273,12 +288,23 @@ def process_batch(batch: str, log=print) -> dict:
                     or (attached and v["file"] not in matched and not v.get("missing_since"))]
         # the early matches were each clip bounded by the ones before it; the whole plan replaces them, but not on a
         # clip whose matches changed since (set by hand in the player meanwhile): those are the pilot's
-        for c, ms in early.items():
-            if ms and _matches_of(now_in, c) == ms:
-                db.unmatch(session, c)
+        replaced = [c for c, ms in early.items() if ms and _matches_of(now_in, c) == ms]
+        for c in replaced:
+            db.unmatch(session, c)
         db.set_batch(batch, progress={"step": "automatch", "clips": len(to_match)})
-        if to_match:                         # in one run: the clips are planned together, not each bounded by the last (#26)
-            _cli("automatch", session, *to_match, "--write")
+        rc = None
+        if to_match and now_in["blackbox"]:  # in one run: the clips are planned together, not each bounded by the last (#26)
+            rc = _automatch(batch, session, to_match, db, log)
+            if rc:
+                # a run that failed replaces nothing: a clip it left with no match has its early matches back
+                after = db.load(session)
+                back = [c for c in replaced if not _matches_of(after, c)]
+                for c in back:
+                    for bbl, arm, offset, note in early[c]:
+                        db.add_match_if_attached(session, c, bbl, arm, offset, note)
+                if back:
+                    names = {v["file"]: v.get("name") or v["file"] for v in after["videos"]}
+                    log(f"{batch}: the early matches put back: {', '.join(names.get(c, c) for c in back)}")
         for f in intake.batch_entries(d):
             if f.name.startswith(".") or f.name == "import.json":
                 f.unlink()
@@ -286,6 +312,8 @@ def process_batch(batch: str, log=print) -> dict:
             d.rmdir()
         # what the batch brought, over every run, as the record reads it: a retry with nothing left to do still names the clips
         result = db.batch(batch)["result"] or {"clips": [], "logs": []}
+        if rc:                               # the batch says its automatch failed (the log has the child's own words)
+            result["automatch"] = f"exit {rc}"
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
         return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
