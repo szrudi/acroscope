@@ -1,7 +1,7 @@
 {
   "name": "acroscope",
   "short_name": "acroscope",
-  "description": "FPV video and blackbox together, flight by flight",
+  "description": "the library where your FPV video meets its blackbox",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#14161a",
