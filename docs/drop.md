@@ -1,0 +1,90 @@
+# The drop
+
+The inbox's second door, for a device that has no rsync, such as a phone with the
+[companion app](../android/README.md) (#75). A paired device uploads a batch's files one at a time over HTTP, each
+resumable from the last byte that arrived, and then commits the batch with its manifest. The batch reaches `inbox/`
+whole, so [ingest](ingest.md) finds exactly what the laptop's push leaves there.
+
+The code is `acroscope/ingest/drop.py`, its routes `acroscope/server/drop.py`. `tests/drop_client.py` is the device's
+side in plain stdlib. The companion app's upload client is tested against a real `acroscope serve` from this same
+checkout, so the two sides of the protocol change together.
+
+## Pairing
+
+A device is paired once: `acroscope devices add <name>`, or the configuration page's **devices** tab. It gets a
+token, shown that one time and kept by the server only as a hash. Revoking the device stops the token.
+
+## The protocol
+
+The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the commit and the rest are the drop's own.
+
+| Request | Carries | Answer |
+|---|---|---|
+| `POST /drop/batches/<batch>/files` | `Upload-Length`, `Upload-Metadata: filename <base64>` | 201, `Location` |
+| `HEAD /drop/batches/<batch>/files/<name>` | | `Upload-Offset` |
+| `PATCH /drop/batches/<batch>/files/<name>` | `Upload-Offset`, the next piece of the file | 204, `Upload-Offset` |
+| `DELETE /drop/batches/<batch>/files/<name>` | | 204: the file taken back |
+| `POST /drop/batches/<batch>/commit` | `{"files": {name: bytes}}` | the batch's status |
+| `GET /drop/batches` | | this device's batches and their status |
+| `POST /drop/batches/<batch>/retry` | | a failed batch of this device's, tried again |
+| `GET /drop/device` | | who the token is, the quota and what is staged |
+| `GET /drop/events` | | what the recent sessions were called |
+
+- Every request carries `Authorization: Bearer <token>`. Without a valid token every path under `/drop/` answers 401.
+- The tus requests carry `Tus-Resumable: 1.0.0`.
+- A body comes with its `Content-Length`: a chunked one is refused.
+
+## From staging to the inbox
+
+Until the commit the files are staged under `drop/<device>/<batch>/`, outside the inbox. The commit checks every file
+against the manifest, writes `.done` with it and renames the folder to `inbox/<batch>/`. Nothing half-arrived is
+ever in the inbox.
+
+## What a device may do
+
+A device is trusted like the push user, no further:
+
+- **A batch** is named as the laptop names one (`YYYYmmdd-HHMMSS-<suffix>`), and its id is used once.
+- **A file** is one ingest takes (`VID*.mov`, `*.bbl`, `import.json`), under a plain name.
+- **The room**: the declared sizes count against a quota (`ACROSCOPE_DROP_QUOTA`, 50 GB for all devices together)
+  and against the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB). The quota is on what is staged: a committed
+  batch leaves it, and one device can hold all of it. What a device can put on the disk in all is bounded by the
+  room kept free.
+- **The counts**: a file is at most 4 GiB (the largest a FAT32 card holds), a batch at most 500 files, and a device
+  has at most 20 batches staged at a time.
+- **A device reaches only its own staging.**
+- **Nothing is read back** or listed through this door.
+
+## What a device hears
+
+- **Its own batches**: the status, what went wrong (without the server's folders in it) and what they became, as it
+  stands now. `result` holds the `clips` and `logs` there now, and the `gone`, `short`, `broken` and `repaired`
+  clips by the names the device sent (see [the batch's record](ingest.md#the-batchs-record)).
+- **The recent event names**.
+
+## An upload that stops
+
+- A piece whose sender goes silent is let go after a minute, or as soon as the device is back with the next piece
+  for that file. The new piece starts where the file ends: the old sender is stopped and the new one goes on from
+  there.
+- A sender that breaks off in a piece is no error: what came is kept.
+- A staged batch nothing was added to for 7 days is dropped by the nightly housekeeping.
+
+## Behind a reverse proxy
+
+Where a reverse proxy with a login stands in front of the player, the drop needs a way past it: a background upload
+cannot sign in. That way is a host of its own that serves `/drop/*` and nothing else, with `ACROSCOPE_DROP_URL` set
+to it, so the pairing code sends the app there. Unset, the code names the address the configuration page was opened
+at.
+
+So that such a host is no way around the login:
+
+- **A request under the drop's name is served the drop and nothing else.** For a host name, the name is what counts,
+  whatever the port: `ACROSCOPE_DROP_URL` names a host that is the drop's alone, never the player's. For an IP
+  address, the address and its port count (the server is reached by address too, on a port of its own).
+- **`serve` does not start** when no host can be read from the variable.
+- **The proxy hands the name on**, as the `Host` (Caddy does by itself) or as `X-Forwarded-Host`. A proxy that sends
+  a `Host` of its own and takes a client's `X-Forwarded-Host` as it came (Caddy's `trusted_proxies` reaching the
+  clients' networks) leaves the choice of name to the client: on the drop's site, do neither.
+- **A path with a `.` or `..` segment is a 404 on every route**, also one behind an encoded slash, a `;` or a `#`.
+  `/api/sessions/../../drop/x` matches a proxy's `/drop/*` with its dots resolved and arrives as written.

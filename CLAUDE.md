@@ -1,7 +1,10 @@
 # Working on acroscope
 
-acroscope is Rudi's FPV trick-learning tool: agent CLI + player + API over one data layer (`README.md` has the
-architecture, the data layout, the CLI and the API). This file is for the session that changes the code.
+acroscope brings Rudi's FPV flights together: each flight's DVR clip and its blackbox log, matched and kept to find,
+tag, measure and ask about. A flying day comes in through the companion app, the drop and ingest; the player, the
+trick engine, an agent on the CLI and share links look back at it. It is agent CLI + player + API over one data
+layer. `README.md` has the overview and the code layout; `docs/` is the reference, a page per area: the data layout,
+the CLI, the API, ingest, the drop and the rest. This file is for the session that changes the code.
 
 ## Where things are
 - Code: this repo (`szrudi/acroscope`, main). Venv `.venv` (`.venv/bin/acroscope`), Python 3.13; the dependencies are
@@ -43,7 +46,7 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `<date>_NNN` name is a column; `sessions.resolve_clip`/`clip_path` take either, or the number. Never
   `video.resolve_video` in a command.
 - The drop (#75, `acroscope/ingest/drop.py`, routes `acroscope/server/drop.py`): the door a paired device (the
-  companion app) uploads through, tus 1.0.0 plus a commit; the README's *The drop* has the protocol and
+  companion app) uploads through, tus 1.0.0 plus a commit; `docs/drop.md` has the protocol and
   `tests/drop_client.py` the device's side. Its rules, each pinned in `tests/test_drop.py` or `tests/test_drop_api.py`:
   every path under `/drop/` asks for the device's token first (401 otherwise; the rest of the API is as open as it was);
   a path with a `.` or `..` segment (in everything sent before the query, decoded: behind a `%2F`, a `;` or a `#` too) is a 404 on every route
@@ -134,7 +137,7 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   explicitly): what `acroscope tricks set | unset | on | off | skill` and the player's configuration page (#45)
   write, checked by `tricks.check_layer` before it is stored. A tricks file is the exchange format, not storage
   (Rudi, 2026-10-17): `tricks export | import` and the page's share row, `toml_out.py` writes it. `GET /api/tricks` is `tricks.describe()`. The player's `/config` page
-  (`acroscope/static/config.html`, one file like the player, five tabs; the tricks layer is the detection tab) edits that layer whole through
+  (`acroscope/static/config.html`, one file like the player, six tabs; the tricks layer is the detection tab) edits that layer whole through
   `POST /api/tricks/layer`; its tests (`tests/test_config_page.py`, Playwright like the player's) check each knob
   against what the server then holds.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
@@ -184,6 +187,14 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   commit messages, issues or PR text: that goes in the homelab repo (private), and this side links to it. Committed
   examples, tests and issue text use neutral session and place names (the synthetic `2026-10-04-motor-jitter-testing`
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
+- **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
+  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
+  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`. A change in behaviour
+  changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
+  of its own under the heading it belongs to (a new heading when there is none), never one more clause on a sentence
+  that is there (the README was one 600-line wall of those by 2026-12-05). A new command is a row in `docs/cli.md`,
+  a new route one in `docs/api.md`, a new setting one in `docs/data.md`; a new page goes into the README's map
+  (`tests/test_docs.py` holds the links, the anchors, the tables and the map together).
 - **Several sessions share this checkout** (on 2026-10-11 two dev sessions were editing it at once, one on #9 and
   one on #11). Never switch branches in `~/repos/acroscope` itself and never `git add -A`: do branch work in a
   worktree (`git worktree add <scratchpad>/wt-<name> <branch>`, remove it when pushed), stage explicit paths,
@@ -199,6 +210,11 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   A branch that moves, renames or deletes a module runs its suite in a venv without the editable install
   (`.venv`'s finder serves a module the worktree lacks from the main checkout: an old import path still works
   there, against main's code).
+  A change to Markdown alone (the README, `docs/`, this file) or to a comment does not need the suite (Rudi,
+  2026-12-05): grep `tests/` for the file and run what reads it. For the README and `docs/` that is
+  `.venv/bin/python -m unittest tests.test_docs` (every link names a file that is there, every `#fragment` a
+  heading, every table row has its header's cells, the README names every page; a second, no server). Say in the PR
+  that the suite was not run and why.
 - Smoke checks with known answers through the server, seconds each: `tricks check` (the tricks file's examples, the
   10-07 pins among them); `sessions 2026-10-07` (20 arms, 16 matches with arm 16 matched by hand in 008, 29
   moments); `events 2026-10-07 011` (motor 1 power loss at 1:23.4, hard landing at 1:24.4); `automatch 2026-10-07 008`
