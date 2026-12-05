@@ -267,6 +267,21 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("1 rebuilt (its recording never finished): VID0004.mov", row)
         self.assertNotIn("too short", row)
 
+    def test_the_inbox_says_when_automatch_failed(self):
+        """2026-12-02: a batch done with no clip matched, and nothing said why. The batch whose automatch run
+        failed says so, with its exit (the server's log has the rest); one whose run went through says nothing."""
+        from acroscope.store.db import Db
+        db, b, ok = Db(self.root / "t.db"), "20261013-160000-amfl", "20261013-160500-amok"
+        db.set_batch(b, status="done", session="2026-10-13-phone", result={"clips": [], "logs": [], "automatch": "exit 1"})
+        db.add_batch_clip(b, "VID0005.mov", "c0000000019.mp4", "2026-10-13-phone")     # its notes: the result is rebuilt
+        db.set_batch(ok, status="done", session="2026-10-13-phone", result={"clips": [], "logs": []})
+        db.add_batch_clip(ok, "VID0006.mov", "c0000000019.mp4", "2026-10-13-phone")
+        page = self.open("2026-10-13-phone")
+        rows = page.evaluate("""async () => { await renderInbox();
+          return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.innerText])); }""")
+        self.assertIn("automatch failed (exit 1)", rows[b])
+        self.assertNotIn("automatch", rows[ok])
+
     def test_no_empty_row_between_the_controls_and_the_pane(self):
         """The readout under the controls is empty until the video reports a time: it takes no room then (it left
         ~32 px of nothing between the buttons and the list); once it reads, it is there."""

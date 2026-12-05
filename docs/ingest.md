@@ -86,6 +86,9 @@ A cut inside an arm or one DVR stall is not a fast clock, and a clip whose OSD c
 - At the end automatch plans the new clips whole and, when the batch brought a log, the session's clips without a
   match (a log may come after its clips).
 - That replaces the early matches, except where they were changed by hand meanwhile.
+- Each run is in the server's log: how many of its clips it matched, how it ended, and what automatch itself said.
+- When the whole run fails, a clip it left with no match gets its early matches back, and the batch says it failed
+  (`automatch` in its record, which the inbox shows).
 
 How automatch works is in [Matching clips to arms](matching.md).
 
@@ -115,3 +118,5 @@ And, by the names they came in under:
 | `short` | too short to keep |
 | `broken` | set aside as unreadable |
 | `repaired` | rebuilt from a recording that never finished |
+
+`automatch` is there when the batch's last automatch failed: its exit code.

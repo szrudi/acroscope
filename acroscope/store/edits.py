@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from . import sessions
-from ..config import DATA_DIR, VIDEOS_DIR
+from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
 from .db import now
 
 
@@ -32,6 +32,35 @@ def _move_dir(old: Path, new: Path) -> None:
         old.rename(new)
 
 
+# the caches that file what they hold for a clip under its folder, the session's name (a log's arms are by the log)
+SESSION_CACHES = ("osd", "probe", "frames", "h264")
+
+
+def _carry_cache(session: str, to: str, file: str | None = None) -> None:
+    """What the cache holds for the session's clips (OSD readings, probes, frames, proxies), or for the one clip
+    `file`, goes with them to `to`: left under the old name it is never found again, and the OSD alone takes minutes
+    a clip to read. A clip's entries are the ones its name starts, then a "." or "_". Nothing there is replaced, and
+    the cache is disposable: what cannot move stays behind."""
+    for kind in SESSION_CACHES:
+        old, new = CACHE_DIR / kind / session, CACHE_DIR / kind / to
+        try:
+            if not old.is_dir():
+                continue
+            if file is None and not new.exists():
+                old.rename(new)
+                continue
+            stem = Path(file).stem if file else None
+            for p in list(old.iterdir()):
+                if stem is None or p.name.startswith((stem + ".", stem + "_")):
+                    new.mkdir(parents=True, exist_ok=True)
+                    if not (new / p.name).exists():
+                        p.rename(new / p.name)
+            if not any(old.iterdir()):
+                old.rmdir()
+        except OSError:
+            continue
+
+
 def rename_session(session: str, new: str) -> dict:
     """videos/<session> and originals/<session> become <new>; every row follows. The date is the new name's."""
     if sessions.remote():
@@ -45,6 +74,7 @@ def rename_session(session: str, new: str) -> dict:
     _move_dir(VIDEOS_DIR / session, VIDEOS_DIR / new)
     _move_dir(VIDEOS_DIR.parent / "originals" / session, VIDEOS_DIR.parent / "originals" / new)
     sessions.store().rename_session(session, new)
+    _carry_cache(session, new)
     return sessions.load(new)
 
 
@@ -101,6 +131,7 @@ def _move_clip(session: str, v: dict, to: str) -> None:
         # its place in the new session either way: an original ingest has not put in place yet goes there on the retry
         sessions.store().set_video_fields(session, file, original=str(no.relative_to(DATA_DIR)))
     sessions.store().move_clip(session, file, to)
+    _carry_cache(session, to, file)
 
 
 def delete_clip(session: str, vid: str) -> dict:
