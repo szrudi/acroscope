@@ -2,14 +2,24 @@
 
 # acroscope
 
-A trick-learning tool for FPV: find the tricks (flips, rolls, powerloops, split-S, dives, orbits) and the crashes in
-a flying session, measure each attempt from the blackbox, tag the moments in the DVR footage, and let an AI agent
-coach from the numbers and the frames.
+Every FPV flight is recorded twice: the picture on the goggles' card, and the sticks, motors and battery in the
+quad's blackbox. The two never meet. acroscope brings them together, flight by flight, and keeps them where you can
+find them, tag them and ask about them: what the motors did just before it fell, whether that gap is getting
+cleaner, how much you flew this month.
 
-Two users over one data layer:
+You fly; the phone copies the clips off the goggles' card and the log off the quad, and uploads them when you are
+home (the laptop's import script still works too). The server compresses and numbers the clips, repairs the ones the
+DVR did not finish, puts the too-short ones in a bin for a week, and matches each clip to the flight in the log it
+shows, by reading the OSD's timers off the picture. Then you look back:
 
-- the **person** uses the player (`acroscope serve`): tagged playback, tagging with in/out points, suggestions
-- the **agent** (Claude Code) uses the CLI: sessions, arms, metrics, events, frames, tag
+- **the player**: a clip with its log under it (sticks, throttle, tilt at the playhead), moments tagged with in and
+  out points, the tricks and crashes the detector found offered as suggestions;
+- **the trick engine**: flips, rolls, powerloops, split-S, dives and orbits found in the log, each a rule you can
+  tune, for all quads or for one;
+- **an AI agent** (Claude Code, through the CLI): the same metrics, events and frames, to coach from;
+- **a share link**: one moment on a secret link, the sticks drawn over it, naming nothing.
+
+One pilot, one server, one database: the player, the CLI, the phone and the API are doors to the same data.
 
 ![The player: a session's clips with their matched arms, the log under the video, the live readout, tags and moments](docs/player.png)
 *The player on the 2026-10-09 attic session, at the start of the moment "First flight up to the attic" (clip 018,
@@ -17,44 +27,63 @@ Two users over one data layer:
 63 at the cursor), the readout at the current frame, the tag bar, and the three milestone moments with their
 numbers.*
 
-The logs tab lists a session's logs by power cycle, each arm with the clip that covers it. On top, 🎯 runs automatch
-on the session's clips without a match (a log that came after its clips; matches made by hand are left alone). On each
-log: ⤓ downloads the .bbl (for Blackbox Explorer), ⇄ moves it to another session, 🗑 takes it out of this one (its
-matches here are deleted, the file stays). A log taken out of a session stays out: the refresh attaches a session's
-same-date logs only when it has none, and never one taken out by hand.
+## From the field to the server
 
-The blackbox is a supporting layer: it shows which flights the clips cover and feeds the metrics and the trick
-engine (see *Tricks*). Deep log reading stays in the Betaflight App's blackbox viewer.
+A flying day comes in as a batch: from the phone through the drop, or from the laptop's import script straight into
+`inbox/`. Ingest files it, and the bin holds what was deleted or set aside on the way.
 
-## Data layout
+**The companion app** (`android/`, see its [README](android/README.md)) is how the clips and the log get off the
+gear: an Android app that collects the DVR clips from the goggles' card and the blackbox log (off the quad over USB,
+or a saved file) out in the field, keeps them on the phone, and hands them in at home through the drop. Its upload
+client is tested against a real `acroscope serve` from this same checkout, so the two sides of the protocol change
+together.
 
-The data dir (`ACROSCOPE_DATA`; on the server a bind mount of the homelab's `Data/fpv` dataset) holds the footage,
-the logs, and what arrives:
+**The drop** (`acroscope/ingest/drop.py`, its routes in `acroscope/server/drop.py`): the inbox's second door, for a
+device that has no rsync, such as a phone with the companion app (#75). The device is paired once (`acroscope devices
+add <name>`, or the configuration page's **devices** tab) and gets a token, shown that one time and kept by the
+server only as a hash; revoking the device stops the token. With it the device uploads a batch's files one at a
+time over HTTP, each resumable from the last byte that arrived (the protocol is [tus](https://tus.io) 1.0.0: core,
+creation, termination), and then commits the batch with its manifest:
 
 ```
-videos/<YYYY-MM-DD[-session]>/<id>.mp4       clips: H.264, no-signal stretches cut; the file name is the clip's id,
-                                             its readable name (<date>_NNN) is in the database (older clips still
-                                             carry that name as the file name)
-blackbox/*.bbl                               full flash dumps, many arms per file
-inbox/<batch>/                               what the laptop drops: VID*.mov off the card, *.bbl off a quad, an optional
-                                             import.json ({date, session, imported_at, host}) and a .done marker written
-                                             last (optionally a manifest {"files": {name: size}}); consumed by ingest
-drop/<device>/<batch>/                       what a paired device has sent of a batch so far (see *The drop*); whole and
-                                             committed, it becomes inbox/<batch>/ in one step
-originals/<session>/<id>.mov                 the originals, kept 90 days after the compressed clip verified
-originals/.ingest/<batch>/                   a batch's clips taken out of the inbox and their encodes, until each is in place
-                                             (what a crashed ingest left there, the retry finishes)
-originals/.bin/<run>/                        the encode of a clip being brought back out of the bin, until it is in place
-                                             (one a run that died left, housekeeping clears after a day)
-trash/<date>/<session>/                      deleted clips (the clip and its original), under short/ the clips ingest
-                                             found too short to keep and under broken/ the ones it could not read, by
-                                             the names they came in under; a day's folder goes after 7 days, its broken/
-                                             after 90 (the phone frees the card once a batch is done: it can be the only
-                                             copy), and until then the bin brings a clip back (see *The Bin*; not a broken one)
-state/acroscope-<date>.db                    nightly copies of the database (seven kept)
-shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
-                                             server serves this folder on a domain of its own, never acroscope itself
+POST   /drop/batches/<batch>/files           Upload-Length, Upload-Metadata: filename <base64>   -> 201, Location
+HEAD   /drop/batches/<batch>/files/<name>                                                         -> Upload-Offset
+PATCH  /drop/batches/<batch>/files/<name>    Upload-Offset, the next piece of the file           -> 204, Upload-Offset
+DELETE /drop/batches/<batch>/files/<name>    take the file back
+POST   /drop/batches/<batch>/commit          {"files": {name: bytes}}                            -> the batch's status
+GET    /drop/batches                         this device's batches and their status   POST /drop/batches/<batch>/retry
+GET    /drop/device                          who the token is, the quota and what is staged
+GET    /drop/events                          what the recent sessions were called
 ```
+
+Every request carries `Authorization: Bearer <token>` (and the tus ones `Tus-Resumable: 1.0.0`); without a valid
+token every path under `/drop/` answers 401. A body comes with its `Content-Length`: a chunked one is refused. Where a reverse proxy with a login stands in front of the player, the
+drop needs a way past it (a background upload cannot sign in): a host of its own that serves `/drop/*` and nothing
+else, with `ACROSCOPE_DROP_URL` set to it so the pairing code sends the app there (unset, the code names the address
+the configuration page was opened at). So that such a host is no way around the login, a request under its name is
+served the drop and nothing else. For a host name, the name is what counts, whatever the port: `ACROSCOPE_DROP_URL`
+names a host that is the drop's alone, never the player's. For an IP address, the address and its port count (the server
+is reached by address too, on a port of its own). `serve` does not start when no host can be read from the
+variable. The proxy hands the name on, as the `Host` (Caddy does by itself) or as `X-Forwarded-Host`. A proxy that
+sends a `Host` of its own and takes a client's `X-Forwarded-Host` as it came (Caddy's `trusted_proxies` reaching the
+clients' networks) leaves the choice of name to the client: on the drop's site, do neither. And the server answers
+404 to any path with a `.` or `..` segment on every route, also one behind an encoded slash, a `;` or a `#`
+(`/api/sessions/../../drop/x` matches a proxy's `/drop/*` with its dots resolved and arrives as written). Until the commit the files are staged under `drop/<device>/<batch>/`,
+outside the inbox; the commit checks every file against the manifest, writes `.done` with it and renames the folder to
+`inbox/<batch>/`, so ingest finds exactly what the laptop's push leaves there and nothing half-arrived is ever in
+the inbox. A device is trusted like the push user, no further: a batch is named as the laptop names one
+(`YYYYmmdd-HHMMSS-<suffix>`) and its id is used once, a file is one ingest takes (`VID*.mov`, `*.bbl`, `import.json`)
+under a plain name, the declared sizes count against a quota (`ACROSCOPE_DROP_QUOTA`, 50 GB for all devices together)
+and the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB), and a device reaches only its own staging. The quota is
+on what is staged (a committed batch leaves it, and one device can hold all of it); what a device can put on the disk
+in all is bounded by the room kept free. Nothing is
+read back or listed through this door; a device hears about its own batches (status, what went wrong without the
+server's folders in it, what they became as it stands now: `result` holds the `clips` and `logs` there now, and the
+`gone`, `short`, `broken` and `repaired` clips by the names the device sent) and
+the recent event names. A piece whose sender goes silent is let go after a minute, or as soon as the device is back with the
+next piece for that file (it starts where the file ends: the old sender is stopped and the new one goes on from
+there); a sender that breaks off in a piece is no error, what came is kept. A staged batch nothing was
+added to for 7 days is dropped by the nightly housekeeping. `tests/drop_client.py` is the device's side in plain stdlib.
 
 **Ingest** (`acroscope/ingest/`, the server runs it on complete batches, one at a time): the date and session from
 the sidecar (else the import time; `<date>-unsorted` when unnamed); the logs first, moved to `blackbox/`, attached to
@@ -109,58 +138,35 @@ between the clips flown around it), its original kept, its batch's clip from the
 in (made if the batch made none). Either way it is all or nothing: a failure on the way puts back what moved and
 leaves the clip in the bin as it was. Housekeeping forgets the rows and the copies of what the trash let go.
 
-**The drop** (`acroscope/ingest/drop.py`, its routes in `acroscope/server/drop.py`): the inbox's second door, for a
-device that has no rsync, such as a phone with the companion app (#75). The device is paired once (`acroscope devices
-add <name>`, or the configuration page's **devices** tab) and gets a token, shown that one time and kept by the
-server only as a hash; revoking the device stops the token. With it the device uploads a batch's files one at a
-time over HTTP, each resumable from the last byte that arrived (the protocol is [tus](https://tus.io) 1.0.0: core,
-creation, termination), and then commits the batch with its manifest:
+## Data layout
+
+The data dir (`ACROSCOPE_DATA`; on the server a bind mount of the homelab's `Data/fpv` dataset) holds the footage,
+the logs, and what arrives:
 
 ```
-POST   /drop/batches/<batch>/files           Upload-Length, Upload-Metadata: filename <base64>   -> 201, Location
-HEAD   /drop/batches/<batch>/files/<name>                                                         -> Upload-Offset
-PATCH  /drop/batches/<batch>/files/<name>    Upload-Offset, the next piece of the file           -> 204, Upload-Offset
-DELETE /drop/batches/<batch>/files/<name>    take the file back
-POST   /drop/batches/<batch>/commit          {"files": {name: bytes}}                            -> the batch's status
-GET    /drop/batches                         this device's batches and their status   POST /drop/batches/<batch>/retry
-GET    /drop/device                          who the token is, the quota and what is staged
-GET    /drop/events                          what the recent sessions were called
+videos/<YYYY-MM-DD[-session]>/<id>.mp4       clips: H.264, no-signal stretches cut; the file name is the clip's id,
+                                             its readable name (<date>_NNN) is in the database (older clips still
+                                             carry that name as the file name)
+blackbox/*.bbl                               full flash dumps, many arms per file
+inbox/<batch>/                               what the laptop drops: VID*.mov off the card, *.bbl off a quad, an optional
+                                             import.json ({date, session, imported_at, host}) and a .done marker written
+                                             last (optionally a manifest {"files": {name: size}}); consumed by ingest
+drop/<device>/<batch>/                       what a paired device has sent of a batch so far (see *The drop*); whole and
+                                             committed, it becomes inbox/<batch>/ in one step
+originals/<session>/<id>.mov                 the originals, kept 90 days after the compressed clip verified
+originals/.ingest/<batch>/                   a batch's clips taken out of the inbox and their encodes, until each is in place
+                                             (what a crashed ingest left there, the retry finishes)
+originals/.bin/<run>/                        the encode of a clip being brought back out of the bin, until it is in place
+                                             (one a run that died left, housekeeping clears after a day)
+trash/<date>/<session>/                      deleted clips (the clip and its original), under short/ the clips ingest
+                                             found too short to keep and under broken/ the ones it could not read, by
+                                             the names they came in under; a day's folder goes after 7 days, its broken/
+                                             after 90 (the phone frees the card once a batch is done: it can be the only
+                                             copy), and until then the bin brings a clip back (see *The Bin*; not a broken one)
+state/acroscope-<date>.db                    nightly copies of the database (seven kept)
+shares/<token>/index.html, clip.mp4          a moment published on a secret link (see *Sharing a trick*): a static web
+                                             server serves this folder on a domain of its own, never acroscope itself
 ```
-
-Every request carries `Authorization: Bearer <token>` (and the tus ones `Tus-Resumable: 1.0.0`); without a valid
-token every path under `/drop/` answers 401. A body comes with its `Content-Length`: a chunked one is refused. Where a reverse proxy with a login stands in front of the player, the
-drop needs a way past it (a background upload cannot sign in): a host of its own that serves `/drop/*` and nothing
-else, with `ACROSCOPE_DROP_URL` set to it so the pairing code sends the app there (unset, the code names the address
-the configuration page was opened at). So that such a host is no way around the login, a request under its name is
-served the drop and nothing else. For a host name, the name is what counts, whatever the port: `ACROSCOPE_DROP_URL`
-names a host that is the drop's alone, never the player's. For an IP address, the address and its port count (the server
-is reached by address too, on a port of its own). `serve` does not start when no host can be read from the
-variable. The proxy hands the name on, as the `Host` (Caddy does by itself) or as `X-Forwarded-Host`. A proxy that
-sends a `Host` of its own and takes a client's `X-Forwarded-Host` as it came (Caddy's `trusted_proxies` reaching the
-clients' networks) leaves the choice of name to the client: on the drop's site, do neither. And the server answers
-404 to any path with a `.` or `..` segment on every route, also one behind an encoded slash, a `;` or a `#`
-(`/api/sessions/../../drop/x` matches a proxy's `/drop/*` with its dots resolved and arrives as written). Until the commit the files are staged under `drop/<device>/<batch>/`,
-outside the inbox; the commit checks every file against the manifest, writes `.done` with it and renames the folder to
-`inbox/<batch>/`, so ingest finds exactly what the laptop's push leaves there and nothing half-arrived is ever in
-the inbox. A device is trusted like the push user, no further: a batch is named as the laptop names one
-(`YYYYmmdd-HHMMSS-<suffix>`) and its id is used once, a file is one ingest takes (`VID*.mov`, `*.bbl`, `import.json`)
-under a plain name, the declared sizes count against a quota (`ACROSCOPE_DROP_QUOTA`, 50 GB for all devices together)
-and the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB), and a device reaches only its own staging. The quota is
-on what is staged (a committed batch leaves it, and one device can hold all of it); what a device can put on the disk
-in all is bounded by the room kept free. Nothing is
-read back or listed through this door; a device hears about its own batches (status, what went wrong without the
-server's folders in it, what they became as it stands now: `result` holds the `clips` and `logs` there now, and the
-`gone`, `short`, `broken` and `repaired` clips by the names the device sent) and
-the recent event names. A piece whose sender goes silent is let go after a minute, or as soon as the device is back with the
-next piece for that file (it starts where the file ends: the old sender is stopped and the new one goes on from
-there); a sender that breaks off in a piece is no error, what came is kept. A staged batch nothing was
-added to for 7 days is dropped by the nightly housekeeping. `tests/drop_client.py` is the device's side in plain stdlib.
-
-**The companion app** (`android/`, see its [README](android/README.md)) is the device this door was built for: an
-Android app that collects the DVR clips from the goggles' card and the blackbox log (off the quad over USB, or a
-saved file) out in the field, keeps
-them on the phone, and hands them in at home. Its upload client is tested against a real `acroscope serve` from this
-same checkout, so the two sides of the protocol change together.
 
 Everything acroscope knows about a session (its clips with duration and codec, its blackbox files, the matches
 video <-> arm + offset, the moments, the notes) is in one SQLite database (`ACROSCOPE_DB`, default
@@ -580,6 +586,13 @@ play. Keys: space, arrows (2 s, shift 10 s), `,` `.` (frame), `i` `o` (in/out), 
 the moments, the suggested untagged events (hollow), the arm coverage and the throttle. The readout shows arm time,
 throttle, tilt and vbat at the playhead. Over the picture, where a log covers it, the virtual sticks show the log's
 sticks (Mode 2: throttle and yaw left, pitch and roll right), each dragging its last 0.8 s behind it.
+
+The logs tab lists a session's logs by power cycle, each arm with the clip that covers it. On top, 🎯 runs automatch
+on the session's clips without a match (a log that came after its clips; matches made by hand are left alone). On each
+log: ⤓ downloads the .bbl (for Blackbox Explorer), ⇄ moves it to another session, 🗑 takes it out of this one (its
+matches here are deleted, the file stays). A log taken out of a session stays out: the refresh attaches a session's
+same-date logs only when it has none, and never one taken out by hand. Deep log reading stays in the Betaflight
+App's blackbox viewer.
 
 Beside the clips and the logs, the **inbox** tab shows the batches and what became of them. A clip deleted with 🗑
 waits in the configuration page's **bin** for 7 days (see *The Bin*).
