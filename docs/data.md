@@ -1,0 +1,80 @@
+# Data layout
+
+The **data dir** holds the footage, the logs and what arrives; the **database** what acroscope knows about them;
+the **cache** what can be made again. The [settings](#settings) say where each is.
+
+`video time = arm time + offset`. The clips have static cut out, so an offset only holds within one arm; a clip can
+have several matches.
+
+## The data dir
+
+`ACROSCOPE_DATA` names it.
+
+| Path | What is there |
+|---|---|
+| `videos/<YYYY-MM-DD[-session]>/<id>.mp4` | The clips: H.264, no-signal stretches cut. The file name is the clip's id; its readable name (`<date>_NNN`) is in the database. Older clips still carry that name as the file name. |
+| `blackbox/*.bbl` | Full flash dumps, many arms per file. |
+| `inbox/<batch>/` | What arrives, until [ingest](ingest.md#a-batch) consumes it. |
+| `drop/<device>/<batch>/` | What a paired device has sent of a batch so far (see [The drop](drop.md)). Whole and committed, it becomes `inbox/<batch>/` in one step. |
+| `originals/<session>/<id>.mov` | The originals, kept 90 days after the compressed clip verified. |
+| `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. What a crashed ingest left there, the retry finishes. |
+| `originals/.bin/<run>/` | The encode of a clip being brought back out of the bin, until it is in place. One that a run that died left, housekeeping clears after a day. |
+| `trash/<date>/<session>/` | Deleted clips (the clip and its original); under `short/` the clips ingest found too short to keep, under `broken/` the ones it could not read. See [The Bin](bin.md). |
+| `state/acroscope-<date>.db` | Nightly copies of the database (seven kept). |
+| `shares/<token>/` | A moment published on a secret link (`index.html`, `clip.mp4`; see [Sharing a trick](sharing.md)). A static web server serves this folder on a domain of its own, never acroscope itself. |
+
+## The database
+
+Everything acroscope knows about a session is in one SQLite database, owned by the server: its clips with duration
+and codec, its blackbox files, the matches (video <-> arm + offset), the moments, the notes. `ACROSCOPE_DB` names the
+file.
+
+The server walks the data dir in the background: at start, every 5 minutes, and on `refresh`.
+
+- New session folders and clips are registered.
+- A clip whose file is gone is marked `missing_since`, and keeps its matches and moments until an explicit `purge`.
+- A folder that cannot be listed, or lists no clip at all, marks nothing: an unmounted or half-synced Drive never
+  looks like a deletion.
+
+The pre-database `videos/<session>/session.json` files are imported once by `acroscope import-json` (a server with
+an empty database does it at start) and not read afterwards.
+
+## A CLI on another machine
+
+A CLI on another machine does not open the database. Set `ACROSCOPE_URL=http://<server>:8070`, or put the URL in
+`~/.config/acroscope/url`, and:
+
+- everything in the database goes through the server's [API](api.md);
+- the commands that need the clips, the logs or the cache run on the server: `arms`, `decode`, `metrics`, `events`,
+  `tricks` (all but `export` and `import`), `frame`, `sheet`, `osd`, `osd-profile read`, `automatch`, `match`, `attach`,
+  `detach`, `tag`, `recut`, `sessions`, `inbox`, `bin`, `share`, `unshare`, `shares` (the list is `cli.PROXIED`);
+- frames and sheets come back as files into the local cache;
+- such a command runs as a job on the server that the client polls (`POST /api/cli` with `async`,
+  `GET /api/cli/<job>`), so a long one (automatch over a whole session) hits no read timeout.
+
+Nothing on that machine needs the data dir. `acroscope --version` says which store the CLI is using: the local
+database, or the server.
+
+## The cache
+
+`ACROSCOPE_CACHE` holds decoded arms (`arms/<bbl>/arm-NN.bin` plus `arms.json`), extracted frames, ffprobe results,
+OSD readings and H.264 proxies. Delete it any time.
+
+## Settings
+
+All of them are environment variables.
+
+| Variable | What it sets | Unset |
+|---|---|---|
+| `ACROSCOPE_DATA` | the data dir | `~/gdrive/fpv` |
+| `ACROSCOPE_DB` | the database file | `~/.local/share/acroscope/acroscope.db` |
+| `ACROSCOPE_CACHE` | the cache | `~/.cache/acroscope` |
+| `ACROSCOPE_URL` | the server a CLI on another machine talks to | the one line of `~/.config/acroscope/url`, else the local database. Set but empty: the local database, the file not read |
+| `ACROSCOPE_FONTS` | a folder of `.mcm` fonts for the [OSD profiles](osd-profiles.md), for a machine without the internet | fetched once into `~/.cache/acroscope-fonts` |
+| `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
+| `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
+| `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files | 5 GB |
+| `ACROSCOPE_SHARES` | the folder the share bundles are written to | `shares/` in the data dir |
+| `ACROSCOPE_SHARE_URL` | the public base URL a share's link is printed with | `share` prints no link |
+| `ACROSCOPE_SHARE_PUSH` | a command run after a bundle is rendered ([Where a share is served](sharing.md#where-a-share-is-served)) | nothing is pushed |
+| `ACROSCOPE_SHARE_REVOKE` | the command that takes a pushed bundle down | nothing is run. With a push command and no revoke command, nothing is published or taken down: set both |
