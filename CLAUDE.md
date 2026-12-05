@@ -1,8 +1,10 @@
 # Working on acroscope
 
-acroscope is Rudi's FPV trick-learning tool: agent CLI + player + API over one data layer (`README.md` has the
-overview and the code layout; `docs/` is the reference, a page per area: the data layout, the CLI, the API, ingest,
-the drop and the rest). This file is for the session that changes the code.
+acroscope brings Rudi's FPV flights together: each flight's DVR clip and its blackbox log, matched and kept to find,
+tag, measure and ask about. A flying day comes in through the companion app, the drop and ingest; the player, the
+trick engine, an agent on the CLI and share links look back at it. It is agent CLI + player + API over one data
+layer. `README.md` has the overview and the code layout; `docs/` is the reference, a page per area: the data layout,
+the CLI, the API, ingest, the drop and the rest. This file is for the session that changes the code.
 
 ## Where things are
 - Code: this repo (`szrudi/acroscope`, main). Venv `.venv` (`.venv/bin/acroscope`), Python 3.13; the dependencies are
