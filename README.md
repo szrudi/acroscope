@@ -17,7 +17,7 @@ reading the OSD's timers off the picture. Then you look back:
 - **[the trick engine](docs/tricks.md)**: flips, rolls, powerloops, split-S, dives and orbits found in the log, each
   a rule you can tune, for all quads or for one;
 - **an AI agent** (Claude Code, through the [CLI](docs/cli.md)): the same metrics, events and frames, to coach from;
-- **[a share link](docs/sharing.md)**: one moment on a secret link, the sticks drawn over it, naming nothing.
+- **[a share link](docs/sharing.md)**: one moment on a secret link, the sticks drawn over it.
 
 One pilot, one server, one database: the player, the CLI, the phone and the API are doors to the same data.
 

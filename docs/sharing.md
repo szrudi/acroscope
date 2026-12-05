@@ -1,7 +1,7 @@
 # Sharing a trick
 
 `acroscope share <session> <moment>` publishes one moment on a secret link (szrudi/acroscope#57), as a static bundle
-that names nothing. **acroscope itself is never reachable from a share.**
+with nothing in it that names where the clip came from. **acroscope itself is never reachable from a share.**
 
 ## What a share is
 
