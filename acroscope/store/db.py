@@ -599,7 +599,8 @@ class Db:
         to do does not hide what the run before it brought): its clips by their names where they are now (a move,
         a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`), the ones
         too short to keep (`short`) or that could not be read (`broken`) and the ones rebuilt from a recording that
-        never finished (`repaired`), all by the names they came in under; and the session most of its clips
+        never finished (`repaired`), all by the names they came in under; the exit of its last automatch when that
+        failed (`automatch`, as its run wrote it); and the session most of its clips
         are in now (the first clip's of a tie). With no clip left, the batch stays in its own session (a merge or a
         rename keeps it current) while a log of it is attached there, else it is where most of its logs are. A
         batch with no notes keeps the result its run wrote."""
@@ -638,7 +639,8 @@ class Db:
                 if f in attached and f not in logs:
                     logs.append(f)
             b["result"] = {"clips": clips, "logs": logs, **{k: v for k, v in (("gone", gone), ("short", short), ("broken", broken),
-                                                                              ("repaired", sorted(repaired))) if v}}
+                                                                              ("repaired", sorted(repaired))) if v},
+                           **{k: v for k, v in (b["result"] or {}).items() if k == "automatch"}}   # how its last automatch ended
             if not at and not any(b["session"] in attached[f] for f in logs):
                 at = [s for f in logs for s in attached[f]]
             if at:

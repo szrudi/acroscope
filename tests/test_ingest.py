@@ -109,6 +109,23 @@ ingest._cli = lambda *a: None
 
 
 
+# the batch's whole automatch run (after the early ones) fails: it says so on stderr and exits 1; with HALF set it
+# matches the first clip before it fails
+FAIL_WHOLE_RUN = """
+import sys
+early_runs = ingest._cli
+def _cli(*a):
+    if a[0] == "automatch" and len(a) > 4:
+        note(*a)
+        if os.environ.get("HALF"):
+            st = sessions.store()
+            st.add_match_if_attached(a[1], a[2], st.load(a[1])["blackbox"][0], 1, 3.0)
+        print("acroscope: the plan broke", file=sys.stderr)
+        return 1
+    return early_runs(*a)
+ingest._cli = _cli"""
+
+
 # an encoder that fails on the clips named in FAIL_ENCODE: a clip that can be read but not compressed fails its batch
 FAIL_ENCODE = """_compress_ok = encode.compress
 def _compress_or_fail(src, dst, *a, **k):
@@ -1061,8 +1078,7 @@ ingest._cli = _cli"""
         S = "2026-10-14-late"
         c1, c2 = [v["file"] for v in db.load(S)["videos"]]
         ran = lambda: [json.loads(x) for x in calls.read_text().splitlines()]
-        self.assertEqual(ran(), [["automatch", S, c1, c2, "--write"]])    # one run: the clips are planned together (#26)
-        calls.unlink()
+        self.assertFalse(calls.exists())                                # no log in the session: nothing to match them to
         db.set_match(S, c1, "BTFL_other.bbl", 1, 2.0)                  # matched by hand meanwhile: not touched again
         b = self.data / "inbox" / "log"
         b.mkdir()
@@ -1155,6 +1171,53 @@ encode.compress = compress"""
         self.assertEqual(got, {(c1, 1): 99.0, (c2, 2): 4.0, (c3, 3): 4.0})   # the whole plan's (run 4), 001 as set by hand
         self.assertEqual(db.batches()[-1]["result"], {"clips": ["2026-10-11_001", "2026-10-11_002", "2026-10-11_003"], "logs": [LOG]})
         self.assertFalse(b.exists())
+        # each run in the log, with what it matched (the fake writes one arm a clip; 001's was set by hand already)
+        self.assertIn("first: automatch 2026-10-11_002: 1 of 1 matched\n", r.stdout)
+        self.assertIn("first: automatch 2026-10-11_001, 2026-10-11_002, 2026-10-11_003: 3 of 3 matched\n", r.stdout)
+
+    def test_a_failed_automatch_is_said_and_keeps_the_early_matches(self):
+        """2026-12-02: three clips after their log, the batch done with no clip matched, and nothing anywhere said
+        why: ingest threw away what its automatch children said and how they ended. Each run is logged with what it
+        matched and how it ended. When the batch's whole run fails, the matches the early runs made (taken out for
+        that run to replace) are put back, and the batch says the run failed: its exit, the child's own words being
+        in the log."""
+        b, S = self.log_batch("amfail", "amfail", 2)
+        r = self.run_patched("amfail", self.LOG_FIRST + FAIL_WHOLE_RUN)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        c1, c2 = [v["file"] for v in sorted(db.load(S)["videos"], key=lambda v: v["name"])]
+        self.assertEqual(self.calls()[-1], ["automatch", S, c1, c2, "--write"])
+        rec = db.batch("amfail")
+        self.assertEqual((rec["status"], rec["error"]), ("done", None))
+        self.assertEqual(rec["result"]["automatch"], "exit 1")
+        got = {(m["video"], m["arm"]): m["offset"] for m in db.load(S)["matches"]}
+        self.assertEqual(got, {(c1, 1): 1.0, (c2, 2): 2.0})               # the early runs' (runs 1 and 2), back
+        self.assertIn("amfail: automatch 2026-10-11_001, 2026-10-11_002: 0 of 2 matched, failed (exit 1)\n", r.stdout)
+        self.assertIn("amfail: the early matches put back: 2026-10-11_001, 2026-10-11_002\n", r.stdout)
+        self.assertIn("acroscope: the plan broke", r.stderr)
+        self.assertIn("automatch", self.cli("inbox", "--json").stdout)
+
+    def test_a_clip_the_whole_run_matched_keeps_that_match(self):
+        """The whole run fails on one clip and matches the other: only the one left with nothing gets its early
+        match back."""
+        b, S = self.log_batch("amhalf", "amhalf", 2)
+        self.env["HALF"] = "1"
+        r = self.run_patched("amhalf", self.LOG_FIRST + FAIL_WHOLE_RUN)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        c1, c2 = [v["file"] for v in sorted(db.load(S)["videos"], key=lambda v: v["name"])]
+        got = {(m["video"], m["arm"]): m["offset"] for m in db.load(S)["matches"]}
+        self.assertEqual(got, {(c1, 1): 3.0, (c2, 2): 2.0})               # 001 the whole run's, 002 its early run's
+        self.assertIn("amhalf: automatch 2026-10-11_001, 2026-10-11_002: 1 of 2 matched, failed (exit 1)\n", r.stdout)
+        self.assertIn("amhalf: the early matches put back: 2026-10-11_002\n", r.stdout)
+
+    def test_what_a_child_says_reaches_the_log(self):
+        """ingest's children (the decode, automatch) said nothing anywhere: their stderr went to /dev/null. It goes
+        where ingest's own lines go (the server's log), and their exit comes back."""
+        code = "import sys\nfrom acroscope import ingest\nsys.exit(ingest._cli('automatch', '2026-01-01-none', 'x.mp4', '--write'))"
+        r = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("2026-01-01-none", r.stderr)
 
     def test_a_bad_clip_does_not_hold_back_the_log(self):
         """2026-11-22: the batch stopped at a clip it could not take, and its log, which came after the clips, stayed

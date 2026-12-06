@@ -60,6 +60,10 @@ database, or the server.
 `ACROSCOPE_CACHE` holds decoded arms (`arms/<bbl>/arm-NN.bin` plus `arms.json`), extracted frames, ffprobe results,
 OSD readings and H.264 proxies. Delete it any time.
 
+The frames, probes, OSD readings and proxies are filed under the clip's session. A session rename or date change, a
+clip move and a merge take them along, never over what is already there. Decoded arms are filed by the log's name
+and stay where they are.
+
 ## Settings
 
 All of them are environment variables.
