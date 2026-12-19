@@ -91,7 +91,8 @@ class InlineRunner : Runner {
 }
 
 class FakeDrop : Drop {
-    val calls = mutableListOf<String>()
+    /** What was asked of the server, in order. A job adds to it in its thread while a test reads it in its own. */
+    val calls: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
     val statuses = mutableMapOf<String, ServerStatus>()
     var fail: IOException? = null
     var recent = listOf("home")

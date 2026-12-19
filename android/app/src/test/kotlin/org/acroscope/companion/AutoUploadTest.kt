@@ -82,7 +82,8 @@ class AutoUploadTest {
         }
     }
 
-    /** A job to its end, in this thread. One that does not end is a failure here, not a run that hangs. */
+    /** A job to its end, in this thread. One left waiting for what never comes is a failure here after 20 s, not a run
+     *  that hangs (one blocked inside a call is not ended by this). */
     private fun <T> ended(job: suspend () -> T): T = runBlocking { withTimeout(20_000) { job() } }
     private fun auto(phone: Phone = Phone()): Result = ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build().doWork() }
     private fun follow(attempt: Int = 0): Result = runBlocking { TestListenableWorkerBuilder<FollowWorker>(context).setRunAttemptCount(attempt).build().doWork() }
@@ -223,6 +224,10 @@ class AutoUploadTest {
             assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
             w.session.watch(true)                                                // the pilot opens the app
             until { phone.asked.size == 1 }
+            ended { w.session.watch(false).join() }                              // leaves it,
+            Thread.sleep(100)
+            w.session.watch(true)                                                // and comes back: it is in the foreground already
+            Thread.sleep(300)
         } finally {
             go.countDown()
             ended { w.session.watch(false).join() }
@@ -234,6 +239,27 @@ class AutoUploadTest {
         assertTrue("VID00001.mov" in shadowOf(asked.notification).contentText.toString())   // where it is, not "connecting" again
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
         assertEquals(emptyList(), notes())
+    }
+
+    @Test
+    fun `with the screen there from its start, a run asks once`() {
+        val id = pending()
+        w.session.watched.value = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way
+            Thread.sleep(300)                                                    // time for a second ask from beside the run
+            assertEquals(1, phone.asked.size)
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { run.await() })
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
     }
 
     @Test
@@ -274,12 +300,18 @@ class AutoUploadTest {
         w.session.upload.value = Work.Finished("paused by the phone; it goes on by itself", true)   // how the last run ended
         val go = CountDownLatch(1)
         w.drop.slow = go                                                         // the server takes its time over the first word
-        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).build()
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
         val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
         try {
             until { w.drop.calls.isNotEmpty() }
             Thread.sleep(1300)                                                   // past the second its notification is brought up to date in
             assertEquals(emptyList(), notes())
+            w.session.watched.value = true                                       // the screen comes before the run has a line of its own
+            until { phone.asked.size == 1 }
+            val asked = phone.asked.single().notification
+            assertEquals("connecting", shadowOf(asked).contentText.toString())   // not the last run's line here either
+            assertTrue(asked.flags and Notification.FLAG_ONGOING_EVENT != 0)
         } finally {
             go.countDown()
         }
