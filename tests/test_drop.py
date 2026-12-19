@@ -969,6 +969,15 @@ class StagedTest(_Drop):
         r = drop.staged()[0]
         self.assertEqual((r["id"], r["files"], r["complete"], r["bytes"], r["declared"], r["current"], r["planned"]), (B, 0, 0, 0, 0, None, None))
 
+    def test_a_declared_file_whose_bytes_went(self):
+        """A file declared and no longer there (create() puts it back when the device declares it again) is a file
+        with nothing here, in a batch that is still listed."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", CLIP)
+        self.staged("VID00002.mov").unlink()
+        r = drop.staged()[0]
+        self.assertEqual((r["files"], r["complete"], r["bytes"], r["declared"], r["current"]), (2, 1, len(CLIP), 2 * len(CLIP), None))
+
     def test_a_batch_that_goes_while_it_is_looked_at(self):
         """Housekeeping runs beside the server and drops a stale batch under no lock of this one's: the batch that went
         is left out, the others are listed."""

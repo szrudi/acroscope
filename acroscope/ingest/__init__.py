@@ -82,8 +82,8 @@ def list_inbox(staged: bool = True) -> list[dict]:
         out += drop.staged()
     # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
     # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
-    # What is staged under an id comes after the batch handed in by it.
-    return sorted(out, key=lambda b: (b["id"], b["status"] == "uploading", b.get("device") or ""))
+    # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them.
+    return sorted(out, key=lambda b: (b["id"], b["status"] == "uploading"))
 
 
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:

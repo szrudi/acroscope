@@ -47,6 +47,8 @@ class CliTest(unittest.TestCase):
         small = cli_ingest._uploading(dict(row, bytes=400, declared=6_252, device_name=None, current=None, planned=None))
         self.assertEqual(small.split(), "20261219-101500-ab12 uploading 3 of 5 files 0.4 of 6.3 kB from d0123456789".split())
         self.assertIn("12.0 of 340.5 MB", cli_ingest._uploading(dict(row, bytes=12_000_000, declared=340_500_000)))
+        self.assertIn("0.3 of 1.0 MB", cli_ingest._uploading(dict(row, bytes=300_000, declared=1_000_000)))            # the unit is the whole's
+        self.assertIn("0.4 of 1.0 GB", cli_ingest._uploading(dict(row, bytes=400_000_000, declared=1_000_000_000)))
         self.assertIn("0 of 0 files  0.0 of 0.0 kB", cli_ingest._uploading(dict(row, files=0, complete=0, bytes=0, declared=0, current=None)))
 
     def test_version_opens_no_database(self):
