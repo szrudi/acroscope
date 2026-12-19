@@ -106,7 +106,8 @@ class Session(private val g: Graph) {
     /** The line the temperature is read on while no saved log holds one open. Let go when the screen is left: only
      *  one app can talk to a flight controller. */
     @Volatile private var watch: Pair<SerialPort, Blackbox>? = null
-    @Volatile private var watched = false
+    /** The screen is there: someone can see it, and the phone lets a job of the app's into the foreground. */
+    val watched = MutableStateFlow(false)
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
     private var watching: Job? = null
@@ -225,7 +226,7 @@ class Session(private val g: Graph) {
     /** The screen is there (`on`) or left: the quad's temperature and what is on its flash are read every few seconds
      *  while someone can see them. */
     fun watch(on: Boolean): Job {
-        watched = on
+        watched.value = on
         away = !on
         watching?.cancel()
         return scope.launch {
@@ -245,7 +246,7 @@ class Session(private val g: Graph) {
         if (erase.value is Work.Running) return                 // the erase has the quad, its line lost or not
         if (!wire.tryLock()) return
         try {
-            if (looping && !watched) return             // the screen was left while this reading waited its turn
+            if (looping && !watched.value) return             // the screen was left while this reading waited its turn
             if (g.quads.state() !is QuadState.Ready) {
                 unwatch()
                 forget()

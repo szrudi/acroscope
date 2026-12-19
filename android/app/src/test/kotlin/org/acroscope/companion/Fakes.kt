@@ -97,7 +97,9 @@ class FakeDrop : Drop {
     var recent = listOf("home")
     /** An upload says it has begun and waits for this to open: a run under way, for a test to look at meanwhile. */
     var hold: java.util.concurrent.CountDownLatch? = null
-    private fun call(what: String) { calls += what; fail?.let { throw it } }
+    /** Every call waits for this to open before it is answered: a server slow to say its first word. */
+    var slow: java.util.concurrent.CountDownLatch? = null
+    private fun call(what: String) { calls += what; slow?.await(); fail?.let { throw it } }
     override fun device(): Device { call("device"); return Device("d0123456789", "field phone", 1L shl 30, 0, 4L shl 30) }
     override fun events(): List<String> { call("events"); return recent }
     override fun batches(): Map<String, ServerStatus> { call("batches"); return statuses.toMap() }
