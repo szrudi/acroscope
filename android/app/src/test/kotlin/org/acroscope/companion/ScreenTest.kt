@@ -1320,7 +1320,7 @@ class ScreenTest {
             assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
         }
         w.drop.fail = null
-        w.session.uploadNow { true }                                            // stopped under way: nothing goes on until Upload is pressed
+        w.session.uploadNow { true }                                            // stopped under way: said as it was, in red (WorkManager runs a stopped job again; the line does not say so)
         wait { "[stopped; Upload goes on from where it stopped]" in text("upload-status") }
         assertEquals(Scheme.error, colour("upload-status"))
         w.store.update { it.copy(settings = it.settings.copy(autoUpload = true)) }

@@ -86,9 +86,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect erases
   only by that switch); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
   what a later try can mend and tells the pilot, once, what only they can, and it is the same upload the button
-  runs, in the foreground like it (`inForeground`: an ordinary job is paused when the phone dozes, two minutes after
-  the screen goes off; one started with the app not in front may be refused the foreground and is that still); a
-  stop lets go of the piece on its way at once (`DropClient.call`'s `stop`); a change to the drop's protocol changes `DropClient` and
+  runs, in the foreground like it while the screen is or was there (`inForeground` asks at the run's start or when
+  the screen comes, `Session.watched`: an ordinary job is paused when the phone dozes, two minutes after the screen
+  goes off, and one that asks with the screen away is refused and then no longer stopped by WorkManager, which
+  lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
+  `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
   from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree. Building on joan:
   `android/scripts/setup.sh` once (JDK 21 in `~/.jdks`, the SDK in `~/Android/Sdk`, no root), then
