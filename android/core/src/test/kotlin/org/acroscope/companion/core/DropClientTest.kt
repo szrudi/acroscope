@@ -6,6 +6,11 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,6 +104,64 @@ class DropClientTest {
         client.upload(b, "VID00001.mov", file, progress = { progress += it })
         assertEquals(listOf("at=0", "at=150"), requests.filter { it.startsWith("PATCH") }.map { it.substringAfterLast(' ') })
         assertEquals(250L, progress.last())
+    }
+
+    /**
+     * A server that takes a piece's request and then neither reads it nor answers, until `letGo` opens: a network that
+     * went away under a piece. `arrived` opens when the piece's request is there.
+     */
+    private fun silent(arrived: CountDownLatch, letGo: CountDownLatch) {
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "HEAD" -> x.answer(200, mapOf("Upload-Offset" to "0"))
+                else -> { arrived.countDown(); letGo.await(20, TimeUnit.SECONDS) }
+            }
+        }
+    }
+
+    @Test
+    fun `told to stop while a piece waits for its answer, the upload lets go at once`() {
+        val arrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        silent(arrived, letGo)
+        val told = AtomicBoolean()
+        val teller = Thread { arrived.await(10, TimeUnit.SECONDS); told.set(true) }.apply { start() }
+        try {
+            assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", file, stop = { told.get() }) }   // 250 bytes: all sent, no answer
+            assertEquals(1L, letGo.count)                                       // the server still has not said a word
+        } finally {
+            letGo.countDown()
+            teller.join()
+        }
+        assertEquals(1, requests.count { it.startsWith("PATCH") })
+    }
+
+    @Test
+    fun `told to stop while a piece sits in a write the network no longer takes, the upload lets go at once`() {
+        val arrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        silent(arrived, letGo)
+        // more than the sockets between the two take in: the sender blocks in its write
+        val big = File.createTempFile("clip", ".mov", file.parentFile).apply { RandomAccessFile(this, "rw").use { it.setLength(256L shl 20) } }
+        val sent = AtomicLong()
+        val told = AtomicBoolean()
+        val teller = Thread {
+            arrived.await(10, TimeUnit.SECONDS)
+            var last = -1L
+            while (sent.get() != last) { last = sent.get(); Thread.sleep(300) }  // nothing more goes: it is stuck
+            told.set(true)
+        }.apply { start() }
+        val whole = DropClient(Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43)), piece = 256L shl 20)
+        try {
+            assertFailsWith<DropStopped> { whole.upload(b, "VID00001.mov", big, progress = { sent.set(it) }, stop = { told.get() }) }
+            assertEquals(1L, letGo.count)
+            assertTrue(sent.get() < big.length(), "the piece was to be stuck, and ${sent.get()} bytes of it went")
+        } finally {
+            letGo.countDown()
+            teller.join()
+            big.delete()
+        }
     }
 
     @Test
