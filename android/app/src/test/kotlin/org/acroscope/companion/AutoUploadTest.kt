@@ -1,13 +1,22 @@
 package org.acroscope.companion
 
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
 import android.content.Context
+import android.content.pm.ServiceInfo
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ForegroundInfo
+import androidx.work.ForegroundUpdater
 import androidx.work.ListenableWorker.Result
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.acroscope.companion.core.DropException
 import org.acroscope.companion.core.ServerStatus
@@ -19,6 +28,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -43,7 +57,29 @@ class AutoUploadTest {
         return w.store.now.batches.single().id
     }
 
-    private fun auto(): Result = runBlocking { TestListenableWorkerBuilder<AutoUploadWorker>(context).build().doWork() }
+    /**
+     * The phone as a job that asks for the foreground meets it: it lets the job in, or refuses as it refuses a job
+     * started while the app is not in front. `asked`: what was asked for, and the server's calls made before it.
+     */
+    private inner class Phone(private val refuses: Boolean = false) : ForegroundUpdater {
+        val asked = mutableListOf<ForegroundInfo>()
+        var before: List<String>? = null
+        override fun setForegroundAsync(context: Context, id: UUID, foregroundInfo: ForegroundInfo): ListenableFuture<Void> {
+            asked += foregroundInfo
+            before = w.drop.calls.toList()
+            val no = if (refuses) ForegroundServiceStartNotAllowedException("the app is not in front") else null
+            return object : ListenableFuture<Void> {
+                override fun addListener(listener: Runnable, executor: Executor) = executor.execute(listener)
+                override fun cancel(mayInterruptIfRunning: Boolean) = false
+                override fun isCancelled() = false
+                override fun isDone() = true
+                override fun get(): Void? = if (no != null) throw ExecutionException(no) else null
+                override fun get(timeout: Long, unit: TimeUnit): Void? = get()
+            }
+        }
+    }
+
+    private fun auto(phone: Phone = Phone()): Result = runBlocking { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build().doWork() }
     private fun follow(attempt: Int = 0): Result = runBlocking { TestListenableWorkerBuilder<FollowWorker>(context).setRunAttemptCount(attempt).build().doWork() }
     private fun notes() = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.map { shadowOf(it).contentText.toString() }
 
@@ -131,6 +167,54 @@ class AutoUploadTest {
     }
 
     @Test
+    fun `the upload by itself runs in the foreground from its first byte, under the notification the button's upload has`() {
+        val id = pending()
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone))
+        val asked = phone.asked.single()
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, asked.foregroundServiceType)
+        assertTrue(asked.notification.flags and Notification.FLAG_ONGOING_EVENT != 0)     // there while it runs
+        assertEquals(emptyList(), phone.before)                                  // asked before anything was sent
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())                                       // it went: nothing is left to read
+        val button = Phone()
+        runBlocking { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(button).build().doWork() }
+        val theirs = button.asked.single()
+        assertEquals(theirs.notificationId, asked.notificationId)                // one upload, one notification
+        assertEquals("Uploading to acroscope", shadowOf(asked.notification).contentTitle.toString())
+        assertEquals(shadowOf(theirs.notification).contentTitle.toString(), shadowOf(asked.notification).contentTitle.toString())
+    }
+
+    @Test
+    fun `refused the foreground, the upload by itself runs as the ordinary job it was`() {
+        val id = pending()
+        val phone = Phone(refuses = true)                                        // started with the app not in front
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())
+    }
+
+    @Test
+    fun `a job the phone stops takes with it the progress it showed by hand`() {
+        pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone(refuses = true)).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { notes().any { "VID00001.mov" in it } }                       // refused the foreground: its progress, posted by hand
+            worker.stop(WorkInfo.STOP_REASON_DEVICE_STATE)                       // the phone dozes: the job is stopped, its coroutine cancelled
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        runBlocking { run.join() }
+        assertEquals(emptyList(), notes())                                       // not left saying it uploads
+        assertTrue("paused by the phone" in (w.session.upload.value as Work.Finished).message, w.session.upload.value.toString())
+    }
+
+    @Test
     fun `away from home it is tried again later, without a word`() {
         val id = pending()
         w.drop.fail = IOException("no route to host")
@@ -155,9 +239,11 @@ class AutoUploadTest {
     fun `switched off, or with nothing waiting, a run does nothing`() {
         val id = pending()
         w.store.update { it.copy(settings = it.settings.copy(autoUpload = false)) }
-        assertEquals(Result.success(), auto())
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone))
         assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
         assertEquals(emptyList(), w.drop.calls)
+        assertEquals(emptyList(), phone.asked)                                   // nothing to send: no notification comes and goes
     }
 
     @Test

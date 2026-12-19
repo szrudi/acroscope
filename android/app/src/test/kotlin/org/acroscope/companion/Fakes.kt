@@ -95,6 +95,8 @@ class FakeDrop : Drop {
     val statuses = mutableMapOf<String, ServerStatus>()
     var fail: IOException? = null
     var recent = listOf("home")
+    /** An upload says it has begun and waits for this to open: a run under way, for a test to look at meanwhile. */
+    var hold: java.util.concurrent.CountDownLatch? = null
     private fun call(what: String) { calls += what; fail?.let { throw it } }
     override fun device(): Device { call("device"); return Device("d0123456789", "field phone", 1L shl 30, 0, 4L shl 30) }
     override fun events(): List<String> { call("events"); return recent }
@@ -102,6 +104,7 @@ class FakeDrop : Drop {
     override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
         call("upload $batch $name")
         if (stop()) throw DropStopped()
+        hold?.let { progress(0); it.await(); if (stop()) throw DropStopped() }
         progress(file.length())
     }
     override fun put(batch: String, name: String, bytes: ByteArray) = call("put $batch $name")

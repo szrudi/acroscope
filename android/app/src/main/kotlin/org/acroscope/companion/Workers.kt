@@ -93,6 +93,32 @@ private fun notification(context: Context, title: String, work: Work): Notificat
     return b.build()
 }
 
+private const val UPLOAD = 2
+private const val UPLOADING = "Uploading to acroscope"
+
+/**
+ * `run`, which copies or sends for minutes, with what `shown` says of it as a notification (`first` until then): in
+ * the foreground while the phone allows it. That is what keeps it going with the screen off: an ordinary job is
+ * stopped, and its network taken away, minutes after the phone goes to sleep.
+ */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, first: Work, shown: Flow<Work>, run: () -> T): T {
+    val manager = applicationContext.getSystemService(NotificationManager::class.java)
+    try {
+        setForeground(ForegroundInfo(id, notification(applicationContext, title, first), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+    } catch (e: IllegalStateException) {
+        // started while the app is not in front: an ordinary job, which the phone stops when it likes; an upload goes on next time
+    }
+    try {
+        return withContext(Dispatchers.IO) {
+            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
+            try { run() } finally { posting.cancel() }
+        }
+    } finally {
+        manager.cancel(id)                      // the ongoing one, posted by hand when the phone refused the foreground; a job stopped ends here too
+    }
+}
+
 /** A job that copies or sends for minutes: in the foreground while the phone allows it, with its progress shown. */
 abstract class Job(context: Context, params: WorkerParameters, private val id: Int, private val title: String) : CoroutineWorker(context, params) {
     protected abstract val progress: MutableStateFlow<Work>
@@ -100,20 +126,10 @@ abstract class Job(context: Context, params: WorkerParameters, private val id: I
     protected open val shown: Flow<Work> get() = progress
     protected abstract fun run(): Work.Finished
 
-    @OptIn(kotlinx.coroutines.FlowPreview::class)
     override suspend fun doWork(): Result {
-        val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        try {
-            setForeground(ForegroundInfo(id, notification(applicationContext, title, progress.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-        } catch (e: IllegalStateException) {
-            // started while the app is not in front: the phone gives the job its ordinary ten minutes; an upload goes on next time
-        }
-        val done = withContext(Dispatchers.IO) {
-            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
-            try { run() } finally { posting.cancel() }
-        }
-        manager.cancel(id)                      // the ongoing one, posted by hand when the phone refused the foreground
-        manager.notify(id + 100, notification(applicationContext, title, done))      // what came of it stays to be read
+        val done = inForeground(id, title, progress.value, shown) { run() }
+        applicationContext.getSystemService(NotificationManager::class.java)
+            .notify(id + 100, notification(applicationContext, title, done))        // what came of it stays to be read
         return Result.success()
     }
 }
@@ -124,26 +140,27 @@ class CollectWorker(context: Context, params: WorkerParameters) : Job(context, p
     override fun run() = applicationContext.graph.session.collectNow(inputData.getString("tree")?.let(Uri::parse), { isStopped })
 }
 
-class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, 2, "Uploading to acroscope") {
+class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, UPLOAD, UPLOADING) {
     override val progress get() = applicationContext.graph.session.upload
     override fun run() = applicationContext.graph.session.let { s -> s.say(s.uploadNow { isStopped }) }
 }
 
 /**
- * The upload by itself. It runs when the phone is on an unmetered network; a run the phone cuts short, or one that
- * finds no server (not at home), is tried again later with what went up kept; what only the pilot can put right is
- * said in a notification and not tried again.
+ * The upload by itself. It runs when the phone is on an unmetered network, in the foreground like the button's upload
+ * and under its notification (a run that starts with the app not in front may be refused that, and is then an ordinary
+ * job); a run the phone cuts short, or one that finds no server (not at home), is tried again later with what went up
+ * kept; what only the pilot can put right is said in a notification and not tried again.
  */
 class AutoUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
-        if (!Auto.wanted(g.store.now)) return Result.success()
-        val result = withContext(Dispatchers.IO) { g.session.uploadNow { isStopped } }
+        if (!Auto.wanted(g.store.now)) return Result.success()                  // before the foreground: no notification for nothing
+        val result = inForeground(UPLOAD, UPLOADING, Work.Running("connecting", 0, 0), g.session.upload) { g.session.uploadNow { isStopped } }
         return when (Auto.next(result)) {
             Next.LATER -> Result.retry()
             Next.DONE -> Result.success()                                       // the server's turn; uploadNow asked for the look-in
             Next.PILOT -> Result.success().also {
-                applicationContext.getSystemService(NotificationManager::class.java).notify(102, notification(applicationContext, "Uploading to acroscope", g.session.say(result)))
+                applicationContext.getSystemService(NotificationManager::class.java).notify(UPLOAD + 100, notification(applicationContext, UPLOADING, g.session.say(result)))
             }
         }
     }
