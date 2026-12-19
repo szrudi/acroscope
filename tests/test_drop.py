@@ -948,7 +948,11 @@ class StagedTest(_Drop):
         with mock.patch.dict(drop._busy, {self.staged("import.json"): None}):
             self.assertIsNone(planned())                                     # a piece is on it
         huge = json.dumps({"date": "2026-10-11", "session": "park", "host": "x" * (drop.SIDECAR_MAX)}).encode()
-        for bad in (b"not json", b"[1, 2]", b"[" * 5000, b'"park"', b"\xff\xfe", b"", huge):
+        deep = b"[" * 60_000                                                 # brackets nested this deep are a RecursionError, no ValueError
+        with self.assertRaises(RecursionError):
+            json.loads(deep)
+        self.assertLessEqual(len(deep), drop.SIDECAR_MAX)
+        for bad in (b"not json", b"[1, 2]", deep, b'"park"', b"\xff\xfe", b"", huge):
             drop.terminate(DEV, B, "import.json")
             self.put("import.json", bad)
             self.assertIsNone(planned(), bad[:20])
