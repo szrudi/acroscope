@@ -9,7 +9,6 @@ import java.nio.file.Files
 import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -120,16 +119,21 @@ class DropClientTest {
         }
     }
 
+    /** "At once", in ms: a look of the one who asks beside the request, and what a busy machine adds. The stand-in
+     *  server's patience is 20 s, so an upload that ends only when the server lets go is far outside it. */
+    private val atOnce = 3_000L
+
     @Test
     fun `told to stop while a piece waits for its answer, the upload lets go at once`() {
         val arrived = CountDownLatch(1)
         val letGo = CountDownLatch(1)
         silent(arrived, letGo)
-        val told = AtomicBoolean()
-        val teller = Thread { arrived.await(10, TimeUnit.SECONDS); told.set(true) }.apply { start() }
+        val told = AtomicLong()                                                 // when it was told, 0 until then
+        val teller = Thread { arrived.await(10, TimeUnit.SECONDS); told.set(System.nanoTime()) }.apply { start() }
         try {
-            assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", file, stop = { told.get() }) }   // 250 bytes: all sent, no answer
-            assertEquals(1L, letGo.count)                                       // the server still has not said a word
+            assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", file, stop = { told.get() != 0L }) }   // its first piece, 100 bytes: all sent, no answer
+            val took = (System.nanoTime() - told.get()) / 1_000_000
+            assertTrue(took < atOnce, "the upload ended $took ms after it was told to stop")
         } finally {
             letGo.countDown()
             teller.join()
@@ -145,23 +149,66 @@ class DropClientTest {
         // more than the sockets between the two take in: the sender blocks in its write
         val big = File.createTempFile("clip", ".mov", file.parentFile).apply { RandomAccessFile(this, "rw").use { it.setLength(256L shl 20) } }
         val sent = AtomicLong()
-        val told = AtomicBoolean()
+        val told = AtomicLong()
         val teller = Thread {
             arrived.await(10, TimeUnit.SECONDS)
             var last = -1L
             while (sent.get() != last) { last = sent.get(); Thread.sleep(300) }  // nothing more goes: it is stuck
-            told.set(true)
+            told.set(System.nanoTime())
         }.apply { start() }
         val whole = DropClient(Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43)), piece = 256L shl 20)
+        val sender = Thread.currentThread()
         try {
-            assertFailsWith<DropStopped> { whole.upload(b, "VID00001.mov", big, progress = { sent.set(it) }, stop = { told.get() }) }
-            assertEquals(1L, letGo.count)
+            // the sender is not the one to hear it: it sits in its write, and only who asks beside it can let the piece go
+            assertFailsWith<DropStopped> {
+                whole.upload(b, "VID00001.mov", big, progress = { sent.set(it) }, stop = { told.get() != 0L && Thread.currentThread() !== sender })
+            }
+            val took = (System.nanoTime() - told.get()) / 1_000_000
+            assertTrue(took < atOnce, "the upload ended $took ms after it was told to stop")
             assertTrue(sent.get() < big.length(), "the piece was to be stuck, and ${sent.get()} bytes of it went")
         } finally {
             letGo.countDown()
             teller.join()
             big.delete()
         }
+    }
+
+    @Test
+    fun `told to stop with a piece going out, the sender sends no more of it`() {
+        serve { _, _ -> 204 to (1L shl 20) }
+        val mid = File.createTempFile("clip", ".mov", file.parentFile).apply { writeBytes(ByteArray(1 shl 20)) }
+        val whole = DropClient(Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43)), piece = 1L shl 20)
+        val sender = Thread.currentThread()
+        val sent = AtomicLong()
+        // only the sender hears it, once some of the piece went: nobody beside it ends this one
+        assertFailsWith<DropStopped> {
+            whole.upload(b, "VID00001.mov", mid, progress = { sent.set(it) }, stop = { Thread.currentThread() === sender && sent.get() > 0 })
+        }
+        assertEquals(64L shl 10, sent.get())                                    // what was on its way when it heard, and not a byte more
+        mid.delete()
+    }
+
+    @Test
+    fun `once a piece has its answer, nobody goes on asking whether to stop`() {
+        serve { at, _ -> 204 to minOf(at + 100, 250) }
+        val asked = AtomicLong()
+        client.upload(b, "VID00001.mov", file, stop = { asked.incrementAndGet(); false })
+        val then = asked.get()
+        Thread.sleep(300)                                                       // six looks of anyone left asking
+        assertTrue(asked.get() <= then + 1, "asked ${asked.get() - then} times more after the upload ended")
+    }
+
+    @Test
+    fun `a piece the network drops is a failure, not a stop nobody asked for`() {
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "HEAD" -> x.answer(200, mapOf("Upload-Offset" to "0"))
+                else -> Unit                                                    // no answer: the connection closes under the piece
+            }
+        }
+        val e = assertFailsWith<IOException> { client.upload(b, "VID00001.mov", file, stop = { false }) }
+        assertTrue(e !is DropStopped && e !is DropException, e.toString())
     }
 
     @Test
