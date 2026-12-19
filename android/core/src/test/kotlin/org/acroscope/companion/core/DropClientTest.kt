@@ -211,6 +211,13 @@ class DropClientTest {
         assertTrue(e !is DropStopped && e !is DropException, e.toString())
     }
 
+    // A stop lets go of a piece by giving its request up, which over HTTP/1.1 closes the connection and so frees a
+    // write the network no longer takes. Over HTTP/2 only the request's stream is reset, and that write stays.
+    @Test
+    fun `the drop is spoken to over HTTP 1_1, where a request given up closes its connection`() {
+        assertEquals(listOf(okhttp3.Protocol.HTTP_1_1), DropClient.shared.protocols)
+    }
+
     @Test
     fun `a refusal in the middle ends the upload with the server's words`() {
         serve { at, n -> if (n == 1) 507 to at else 204 to at + 100 }

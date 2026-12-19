@@ -13,6 +13,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -75,9 +76,11 @@ class DropClient(
         private val watcher by lazy { Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "drop-stop").apply { isDaemon = true } } }
 
         /** One HTTP client for every `DropClient`: the app makes one per call, and a client each would open a
-         *  connection each, leave it idle and drop it, where one client keeps a connection and uses it again. */
+         *  connection each, leave it idle and drop it, where one client keeps a connection and uses it again.
+         *  HTTP/1.1 only: a request given up closes its connection there, which frees a write the network no longer
+         *  takes. Over HTTP/2 only the request's stream is reset, and that write stays where it is. */
         val shared: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            OkHttpClient.Builder().protocols(listOf(Protocol.HTTP_1_1))
                 .connectTimeout(10, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(false).build()
         }
