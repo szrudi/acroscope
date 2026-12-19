@@ -1319,6 +1319,10 @@ class ScreenTest {
             assertEquals(Scheme.error, colour("upload-status"))                 // the pilot's to put right, or to press Upload again
             assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
         }
+        w.drop.fail = null
+        w.session.uploadNow { true }                                            // stopped under way: nothing goes on until Upload is pressed
+        wait { "[stopped; Upload goes on from where it stopped]" in text("upload-status") }
+        assertEquals(Scheme.error, colour("upload-status"))
         w.store.update { it.copy(settings = it.settings.copy(autoUpload = true)) }
         w.drop.fail = java.io.IOException("Software caused connection abort")
         click("upload")                                                         // with uploading by itself on, the next step is the app's
