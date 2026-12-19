@@ -63,8 +63,10 @@ def now() -> datetime:
 
 # ---- the inbox ------------------------------------------------------------------------------------------------
 
-def list_inbox() -> list[dict]:
-    """Every batch dir in inbox/: complete (has .done) or still arriving, with what the database knows about it."""
+def list_inbox(staged: bool = True) -> list[dict]:
+    """Every batch dir in inbox/: complete (has .done) or still arriving, with what the database knows about it. And,
+    with `staged`, the batches a device is still sending through the drop, as `uploading` (drop.staged): not in the
+    inbox yet, and told apart by their device, since an id is one device's own until its commit."""
     rows = {b["id"]: b for b in sessions.store().batches()}
     out = []
     if INBOX_DIR.is_dir():
@@ -76,9 +78,12 @@ def list_inbox() -> list[dict]:
     for b in rows.values():             # done or failed batches whose dir is gone: what they produced
         r = b.get("result") or {}
         out.append(dict(b, clips=len(r.get("clips", [])), logs=len(r.get("logs", []))))
+    if staged:
+        out += drop.staged()
     # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
-    # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone)
-    return sorted(out, key=lambda b: b["id"])
+    # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
+    # What is staged under an id comes after the batch handed in by it.
+    return sorted(out, key=lambda b: (b["id"], b["status"] == "uploading", b.get("device") or ""))
 
 
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
@@ -366,7 +371,7 @@ def _bin(batch: str, source: str, taken: Path, session: str, length: float | Non
 
 def pending() -> list[str]:
     """Batch dirs with a .done marker that are pending (a failed one waits for a retry, which sets it pending)."""
-    return [b["id"] for b in list_inbox() if b.get("status") == "pending" and (INBOX_DIR / b["id"] / ".done").exists()]
+    return [b["id"] for b in list_inbox(staged=False) if b.get("status") == "pending" and (INBOX_DIR / b["id"] / ".done").exists()]
 
 
 # ---- housekeeping ---------------------------------------------------------------------------------------------------

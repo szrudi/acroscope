@@ -15,6 +15,9 @@ a device deletes its own copy when the server reports that id done, so a second 
 database already has is refused.
 
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
+
+What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox: never
+to a device, which hears of the batches it handed in and of nothing else.
 """
 import errno
 import json
@@ -23,6 +26,7 @@ import re
 import shutil
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import intake
@@ -38,6 +42,8 @@ MAX_FILES = 500            # files in one batch
 MAX_BATCHES = 20           # batches one device has staged at a time
 STALE_DAYS = 7             # a staged batch nothing was added to for this long is dropped
 TAKEOVER = 5               # seconds a piece waits for the sender before it to let go of the file
+IN_FLIGHT = 60             # seconds: a file short of its length that was written to within this is taken as arriving
+SIDECAR_MAX = 1 << 16      # bytes of a staged sidecar read for the session it plans (one is a few hundred)
 CHUNK = 1 << 20
 
 
@@ -149,6 +155,73 @@ def _free() -> int:
 
 def usage() -> dict:
     return {"quota": DROP_QUOTA, "staged": sum(sum(v.values()) for v in _all_staged().values()), "max_file": MAX_FILE}
+
+
+def _last(d: Path) -> float:
+    """When something last came for a staged batch: the newest change under its folder."""
+    return max(p.stat().st_mtime for p in (d, *d.rglob("*")))
+
+
+def _stamp(t: float) -> str:
+    return datetime.fromtimestamp(int(t), timezone.utc).isoformat()
+
+
+def _planned(d: Path, lengths: dict, here: dict) -> str | None:
+    """The session ingest would file a staged batch under as it stands: its sidecar's, once that is here whole with no
+    piece arriving on it. The device may still send another (the app sends it anew before the commit). A sidecar
+    that cannot be read plans nothing: ingest says what is wrong with it, at the commit."""
+    f = d / "files" / "import.json"
+    n = lengths.get("import.json")
+    if n is None or n > SIDECAR_MAX or here["import.json"][0] != n or f in _busy:
+        return None
+    try:
+        return ingest.batch_date_session(d / "files", intake.sidecar(d / "files"))[1]
+    except (ValueError, OSError, RecursionError):
+        return None
+
+
+def staged(now: float | None = None) -> list[dict]:
+    """Every staged batch as the inbox shows one still on its way: whose it is, how many of its clips and logs are
+    declared and how many of those are whole, the bytes here of the bytes declared, the file arriving now, the
+    session its sidecar plans, how long nothing came and when the batch is dropped if nothing does.
+
+    The file arriving is the one a piece is on. A process beside the server (the CLI's `inbox`) cannot see the
+    pieces: there it is the file short of its length that was written to last, within IN_FLIGHT seconds. The sidecar
+    is no file of the counts.
+
+    Read under the lock every change to the staging holds; nothing here is for a device to hear."""
+    now = time.time() if now is None else now
+    out = []
+    with _meta:
+        for d, lengths in _all_staged().items():
+            here = {}                                   # name -> (bytes here, when it was last written to)
+            try:
+                last = _last(d)
+                for name in lengths:
+                    try:
+                        st = os.lstat(d / "files" / name)
+                        here[name] = (st.st_size, st.st_mtime)
+                    except FileNotFoundError:
+                        here[name] = (0, 0.0)
+            except OSError:                             # gone while this looked (a process beside the server holds no lock)
+                continue
+            files = [n for n in lengths if n != "import.json"]
+            short = [n for n in files if here[n][0] < lengths[n]]
+            arriving = [n for n in short if d / "files" / n in _busy] \
+                or sorted((n for n in short if here[n][0] and now - here[n][1] < IN_FLIGHT), key=lambda n: here[n][1])[-1:]
+            out.append({
+                "id": d.name, "device": d.parent.name, "status": "uploading",
+                "files": len(files), "complete": sum(1 for n in files if here[n][0] == lengths[n]),
+                "clips": sum(1 for n in files if intake.CLIP_RE.match(n)), "logs": sum(1 for n in files if n.lower().endswith(".bbl")),
+                "bytes": sum(here[n][0] for n in files), "declared": sum(lengths[n] for n in files),
+                "current": {"name": arriving[0], "bytes": here[arriving[0]][0], "declared": lengths[arriving[0]]} if arriving else None,
+                "planned": _planned(d, lengths, here),
+                "last": _stamp(last), "expires": _stamp(last + STALE_DAYS * 86400), "quiet": max(0, int(now - last))})
+    if out:                                             # by the name it was paired under; one no device row knows, by its id alone
+        names = {x["id"]: x["name"] for x in sessions.store().devices()}
+        for b in out:
+            b["device_name"] = names.get(b["device"])
+    return out
 
 
 def _taken(batch: str, device: str) -> bool:
@@ -329,7 +402,9 @@ def _public(b: dict) -> dict:
 
 
 def _status(batch: str) -> dict:
-    return _public(next((b for b in ingest.list_inbox() if b["id"] == batch), {"id": batch, "status": "pending"}))
+    """A batch handed in, as its device is told of it. Never what is staged: that is not a device's to hear, and
+    listing it takes the lock a commit is holding when it asks."""
+    return _public(next((b for b in ingest.list_inbox(staged=False) if b["id"] == batch), {"id": batch, "status": "pending"}))
 
 
 def commit(device: str, batch: str, manifest: dict) -> dict:
@@ -369,7 +444,7 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
             f.write(json.dumps({"files": want}))
             f.flush()
             os.fsync(f.fileno())
-        db.set_batch(batch, device=device)
+        db.set_batch(batch, device=device, committed_at=ingest.now().isoformat())    # the commit that moves it is the one that counts
         ingest.INBOX_DIR.mkdir(parents=True, exist_ok=True)
         os.rename(files, target)         # onto a name that turned up meanwhile: a full folder or a link refuses, as it should
         _clear(d)
@@ -377,8 +452,8 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
 
 
 def batches_of(device: str) -> list[dict]:
-    """The batches a device handed in, as the inbox lists them."""
-    return [_public(b) for b in ingest.list_inbox() if b.get("device") == device]
+    """The batches a device handed in, as the inbox lists them. Not the ones it has staged."""
+    return [_public(b) for b in ingest.list_inbox(staged=False) if b.get("device") == device]
 
 
 def retry(device: str, batch: str) -> dict:
@@ -411,7 +486,7 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
     gone = []
     for d in _all_staged():
         try:
-            fresh = max(p.stat().st_mtime for p in (d, *d.rglob("*"))) >= cutoff
+            fresh = _last(d) >= cutoff
         except OSError:                        # committed or taken back while this looked: not stale
             continue
         if not fresh:

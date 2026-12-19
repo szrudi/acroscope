@@ -120,3 +120,6 @@ And, by the names they came in under:
 | `repaired` | rebuilt from a recording that never finished |
 
 `automatch` is there when the batch's last automatch failed: its exit code.
+
+`committed_at` is when a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox). From it to
+`finished_at` is what the batch waited and what ingest took. A pushed batch has none.

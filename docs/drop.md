@@ -40,6 +40,32 @@ Until the commit the files are staged under `drop/<device>/<batch>/`, outside th
 against the manifest, writes `.done` with it and renames the folder to `inbox/<batch>/`. Nothing half-arrived is
 ever in the inbox.
 
+## An upload in the inbox
+
+A batch on its way shows in the inbox before its commit, as `uploading` (#112): on the player's **inbox** tab, in
+`acroscope inbox` and in `GET /api/inbox`. Its row says what the server has of it:
+
+| Key | What it says |
+|---|---|
+| `device`, `device_name` | whose batch it is: the device's id, and the name it was paired under |
+| `files`, `complete` | the clips and logs declared so far, and how many of them are here whole |
+| `clips`, `logs` | the declared files of each kind |
+| `bytes`, `declared` | the bytes here, of the bytes declared |
+| `current` | the file arriving now, `{name, bytes, declared}`, or none |
+| `planned` | the session the sidecar plans, once the sidecar is here whole |
+| `last`, `quiet`, `expires` | when something last came, for how many seconds nothing has, and when the batch is dropped if nothing does |
+
+- The sidecar is no file of the counts.
+- The total is what the device has declared so far. A device that declares each file as it sends it shows a total
+  that grows.
+- The file arriving is the one a piece is on. `acroscope inbox` runs beside the server and does not see the pieces:
+  there it is the file short of its length that was written to last, within a minute.
+- `planned` is provisional: the device may send another sidecar before the commit.
+- Two devices may stage the same batch id. Each is a row of its own, told apart by `device`.
+- None of this goes through `/drop/`: a device hears of the batches it handed in, and of nothing staged.
+
+The commit's time is kept on the batch as `committed_at`. A batch the laptop pushed has none.
+
 ## What a device may do
 
 A device is trusted like the push user, no further:

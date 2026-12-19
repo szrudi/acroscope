@@ -30,7 +30,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 
 | Command | What it does |
 |---|---|
-| `inbox` | The batches in `inbox/` and their status, and what became of them since. |
+| `inbox` | The batches in `inbox/` and their status, and what became of them since. A batch a device is still uploading is listed as `uploading`, with what has arrived of it. |
 | `ingest [batch...]` | Consumes batches now (the server does it on its own). See [Ingest](ingest.md). |
 | `recut <session> <clip>` | Compresses a clip again from its kept original (a cut that took real footage, or a mis-stamped frame rate). Moments and matches move with it; a match across an old cut or on a changed clock is listed under `check`. |
 | `bin` | The clips in `trash/` (deleted, too short, unreadable): their size, why, where they go back and the days left. |

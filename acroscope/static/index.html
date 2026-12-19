@@ -38,7 +38,7 @@
   .arm.has { cursor:pointer } .arm.has:hover { background:#232832 }
   .arm .n { color:var(--fg) } .arm .l { color:var(--dim) } .arm .c b { color:var(--acc2); font-weight:500 } .arm .c .no { color:var(--bad) }
   .arm .c .flag { color:var(--dim) }
-  .batch { padding:8px 12px; border-bottom:1px solid var(--line); font-size:12px }
+  .batch { padding:8px 12px; border-bottom:1px solid var(--line); font-size:12px; overflow-wrap:anywhere }
   .batch .id { font-weight:600 } .batch .st { color:var(--dim) } .batch .st.failed { color:var(--bad) } .batch .st.done { color:var(--ok) }
   .batch .err { color:var(--bad); white-space:pre-wrap } .batch .pg { height:4px; background:#0f1115; border-radius:2px; margin-top:4px } .batch .pg i { display:block; height:4px; background:var(--acc2); border-radius:2px }
   .clip .mv { float:right; opacity:0; font-size:11px } .clip .mv + .mv { margin-right:4px } .clip:hover .mv { opacity:.8 }
@@ -388,13 +388,37 @@ async function deleteClip(file) {
 }
 $('#renameSession').onclick = renameSession;
 
-// ---- the inbox tab: batches the laptop dropped, what the server did with them and what became of them since, a retry
-// for a failed one
+// ---- the inbox tab: batches the laptop dropped or a device handed in, what the server did with them and what became
+// of them since, a retry for a failed one; and the batches a device is still sending, before their commit
+// a stretch of time in the unit that says it (12 min, 3 h, 2 days): whole units, the one begun counted with `up`
+function span(seconds, up) {
+  const [unit, name] = seconds >= 86400 ? [86400, 'day'] : seconds >= 3600 ? [3600, 'h'] : [60, 'min'];
+  const n = Math.max(1, up ? Math.ceil(seconds / unit) : Math.floor(seconds / unit));
+  return `${n} ${name}${name === 'day' && n !== 1 ? 's' : ''}`;
+}
+// a batch on its way through the drop: whose it is, the session its sidecar plans, its files whole of its files
+// declared, the bytes here of the bytes declared (in the unit of the whole), the file arriving; with none arriving
+// for a minute, for how long nothing came and, from a day on, when the batch is dropped
+function uploadingRow(b) {
+  const [unit, name] = b.declared >= 1e9 ? [1e9, 'GB'] : b.declared >= 1e6 ? [1e6, 'MB'] : [1e3, 'kB'];
+  const c = b.current, pct = b.declared ? Math.floor(100 * b.bytes / b.declared) : 0;
+  let wait = '';
+  if (!c && b.quiet >= 60) {
+    const left = (Date.parse(b.expires) - Date.parse(b.last)) / 1000 - b.quiet;
+    wait = `nothing for ${span(b.quiet)}` + (b.quiet < 86400 ? '' : left > 0 ? `, dropped in ${span(left, true)}` : ', dropped by the next housekeeping');
+  }
+  return `<div class="batch" data-device="${esc(b.device)}"><span class="id">${esc(b.id)}</span> <span class="st uploading">uploading</span> from <b>${esc(b.device_name || b.device)}</b>` +
+    (b.planned ? ` → <b>${esc(b.planned)}</b> <span class="st">(planned)</span>` : '') +
+    `<div class="st">${b.complete} of ${b.files} files · ${(b.bytes / unit).toFixed(1)} of ${(b.declared / unit).toFixed(1)} ${name}` +
+    (c ? ` · ${esc(c.name)} ${Math.floor(100 * c.bytes / c.declared)} %` : '') + `</div><div class="pg"><i style="width:${pct}%"></i></div>` +
+    (wait ? `<div class="st">${wait}</div>` : '') + `</div>`;
+}
 async function renderInbox() {
   const rows = await api('/api/inbox');
   const open = rows.filter(b => b.status !== 'done');
   $('#inboxCount').textContent = open.length ? `(${open.length})` : '';
   $('#inbox').innerHTML = rows.slice().reverse().map(b => {
+    if (b.status === 'uploading') return uploadingRow(b);
     const p = b.progress || {};
     const pg = b.status === 'running' && p.pct != null ? `<div class="pg"><i style="width:${p.pct}%"></i></div>` : '';
     const line = b.status === 'running' ? `${p.step || ''} ${p.clip || ''} ${p.pct != null ? p.pct + '%' : ''}` : b.status === 'arriving' ? 'still arriving (no .done yet)' : '';
