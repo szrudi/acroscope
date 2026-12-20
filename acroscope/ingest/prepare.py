@@ -13,8 +13,12 @@ the name it was staged under. Missing, of another file, of another version, fail
 row is written here, nothing in the library is touched, and the staged file is only read.
 
 `prepare` runs in a child the server starts (the decoder would hold a request thread's GIL), one file a turn, after
-the batches that are complete (server.jobs.prepare_staged). The laptop's push is left out: the inbox is the push
-user's ground.
+the batches that are complete (server.jobs.prepare_staged). A child that does not end is stopped there, and `failed`
+notes it as a decode that failed is noted: neither is tried again. The laptop's push is left out: the inbox is the
+push user's ground.
+
+The quota a device's staging is held against is of the data's disk. What is decoded of a log is some four times its
+size, on the cache's: nothing is prepared while that disk has less than PREP_MIN_FREE free (`room`).
 """
 import json
 import os
@@ -23,10 +27,24 @@ import tempfile
 from pathlib import Path
 
 from . import drop
+from ..config import PREP_MIN_FREE
 from ..sources import blackbox
 
 
 VERSION = 1          # of prep.json: what was prepared under another is not taken
+
+
+def room() -> bool:
+    """Whether the cache's disk has the room that is kept free of what is prepared."""
+    d = drop.CACHE_DIR
+    while not d.exists() and d != d.parent:
+        d = d.parent
+    return shutil.disk_usage(d).free >= PREP_MIN_FREE
+
+
+def _made(fingerprint: list) -> dict:
+    """What every record says of how it was made: under which versions, of which file."""
+    return {"v": VERSION, "index": blackbox.INDEX_VERSION, "fingerprint": fingerprint}
 
 
 def _record(folder: Path) -> dict | None:
@@ -40,8 +58,12 @@ def _record(folder: Path) -> dict | None:
 
 def waiting() -> list[dict]:
     """The whole staged logs nothing is prepared for, the oldest batch first (drop.whole_files). One whose
-    preparation failed is not among them: its record says so, of that very file."""
-    return [f for f in drop.whole_files() if (_record(drop.prep(f["device"], f["batch"], f["name"])) or {}).get("fingerprint") != f["fingerprint"]]
+    preparation failed is not among them: its record says so, of that very file. A record made under another
+    version is none."""
+    def done(f: dict) -> bool:
+        rec = _record(drop.prep(f["device"], f["batch"], f["name"])) or {}
+        return all(rec.get(k) == v for k, v in _made(f["fingerprint"]).items())
+    return [f for f in drop.whole_files() if not done(f)]
 
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
@@ -54,12 +76,14 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
         fp = drop.fingerprint(src)
     except OSError:
         return None
-    if not name.lower().endswith(".bbl") or fp is None or fp[1] != declared:
+    if not name.lower().endswith(".bbl") or fp is None or fp[1] != declared or not room():
         return None
     folder.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=".", dir=folder.parent))        # this run's own: no two ever write the same arms
+    # this run's own, so no two ever write the same arms; beside where it ends up (one rename away, on one disk) and
+    # named after its file, so what a run that was killed left can go with the file (drop.unprepare)
+    work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
     try:
-        rec = {"v": VERSION, "name": name, "fingerprint": fp}
+        rec = _made(fp) | {"name": name}
         try:
             blackbox.decode_into(src, work / "arms", progress)
         except Exception as e:  # noqa: BLE001  (not a log the decoder reads: ingest will say what it finds)
@@ -79,6 +103,21 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     finally:
         shutil.rmtree(work, ignore_errors=True)
         drop._prune(folder.parent)
+
+
+def failed(device: str, batch: str, name: str, fingerprint: list, error: str) -> None:
+    """The server's own note that preparing a staged file did not end (its child took too long, or was killed):
+    the record a failed decode leaves, so that the file is not tried again, by this server or the next. What the
+    child left of its work goes. Nothing is noted of a file that is not that one any more."""
+    drop.unprepare(device, batch, name)
+    try:
+        if drop.fingerprint(drop.staged_file(device, batch, name)[0]) != fingerprint:
+            return
+        folder = drop.prep(device, batch, name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "prep.json").write_text(json.dumps(_made(fingerprint) | {"name": name, "error": error[:200]}))
+    except OSError:                                                     # the file or its batch went meanwhile
+        drop.unprepare(device, batch, name)
 
 
 def adopt(device: str, batch: str, name: str, dst: Path) -> bool:

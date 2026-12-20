@@ -47,13 +47,14 @@ def _background(key: str, fn):
     threading.Thread(target=run, name=key, daemon=True).start()
 
 
-def _cli(*args: str, said: bool = False) -> int:
+def _cli(*args: str, said: bool = False, timeout: float | None = None) -> int:
     """Run an acroscope CLI command in a child process. Decoding is pure Python and would hold the GIL for
     30 s per file inside this server; a child process keeps requests responsive and uses another core. With
-    `said`, what the child says on stderr goes into the server's log. Its exit code."""
+    `said`, what the child says on stderr goes into the server's log. Its exit code. With `timeout`, a child still
+    running after that many seconds is killed, and subprocess.TimeoutExpired raised."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
     return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
-                          stderr=None if said else subprocess.DEVNULL, env=env).returncode
+                          stderr=None if said else subprocess.DEVNULL, env=env, timeout=timeout).returncode
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -222,30 +223,57 @@ def ingest_pending() -> None:
         _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last
 
 
+PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
+_no_room = False                 # a log was held back for the cache's disk being short of room: said once, not every turn
 
 
-def prepare_staged() -> None:
+def prepare_staged() -> bool:
     """One staged log that is here whole decoded in a child, before its batch is committed (ingest.prepare): one a
-    turn, so a batch committed meanwhile waits a log's decode at most. A file is tried once a server's life: a child
-    that left nothing (killed, out of memory) is not started turn after turn, and ingest decodes the log anyway."""
+    turn, so a batch committed meanwhile waits a log's decode at most, and that no longer than PREPARE_TIMEOUT. True
+    when a child ran.
+
+    A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
+    a server started later does not try it either; one that left nothing at all is not started again by this
+    server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room, and tried
+    when there is room again."""
+    global _no_room
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
-        if key not in _prepared:
-            _prepared.add(key)
-            print(f"prepare {f['batch']}/{f['name']}", flush=True)
-            _cli("prepare", f["device"], f["batch"], f["name"], said=True)
-            return
+        if key in _prepared:
+            continue
+        if not prepare.room():
+            if not _no_room:
+                print("prepare: the cache's disk is short of room, no staged log is decoded ahead", flush=True)
+            _no_room = True
+            return False
+        _no_room = False
+        _prepared.add(key)
+        print(f"prepare {f['batch']}/{f['name']}", flush=True)
+        try:
+            code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=PREPARE_TIMEOUT)
+            why = f"the decode ended with {code}" if code else None
+        except subprocess.TimeoutExpired:
+            why = f"the decode took over {PREPARE_TIMEOUT} s"
+        if why:
+            print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
+            prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
+        return True
+    return False
 
 
 def inbox_turn() -> None:
-    """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving.
+    """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving,
+    and after a log was decoded the complete batches again: one committed meanwhile does not wait a turn more.
     Neither's failure stops the other, or the loop."""
-    for what, step in (("ingest", ingest_pending), ("prepare", prepare_staged)):
+    def step(what: str, do):
         try:
-            step()
+            return do()
         except Exception as e:  # noqa: BLE001
             print(f"{what}: {type(e).__name__}: {e}", flush=True)
+    step("ingest", ingest_pending)
+    if step("prepare", prepare_staged):
+        step("ingest", ingest_pending)
 
 
 def background_scans():

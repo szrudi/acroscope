@@ -65,7 +65,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `prep/<device>/<batch>/<name>/` and is a cache: ingest decides what it decided before and takes the arms only for
   the file with the same `drop.fingerprint` (inode, size, mtime) under the same name, into a slot of the arms cache
   that has no index; it goes with its file, batch or device (`terminate`, `expire`, `forget`, and ingest after the
-  logs); `tests/test_prepare.py` pins it, the with-and-without sameness first. Tokens are
+  logs); `tests/test_prepare.py` pins it, the with-and-without sameness first. Ingest records a log before it looks
+  for its prepared arms, and nothing about them may fail a batch (`process_batch`'s `ahead`); the child has
+  `jobs.PREPARE_TIMEOUT`, a decode that failed or was stopped is noted with the file and not tried again
+  (`prepare.failed`), and nothing is prepared while the cache's disk has less than `ACROSCOPE_PREP_MIN_FREE` free. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
   request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,

@@ -1,6 +1,7 @@
 """Decoding a .bbl into the arm index, with orangebox stubbed: a log segment orangebox cannot open."""
 import json
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -45,6 +46,59 @@ class UnreadableSegmentTest(unittest.TestCase):
         # the index is written, so the next look finds it instead of starting the decode again
         self.assertIsNotNone(blackbox.index_bbl(self.bbl.name, cached_only=True))
         self.assertEqual(json.loads(blackbox.cache("arms", self.bbl.stem, "arms.json").read_text())["arms"][1]["index"], 2)
+
+
+class DecodeTest(unittest.TestCase):
+    """index_bbl's decode (decode_into): what the index and the arms' files hold, for a log in blackbox/ and for one
+    anywhere else."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "blackbox").mkdir()
+        self.bbl = self.root / "blackbox" / "BTFL_BLACKBOX_LOG_OTTO_20261011_183000_BETAFPVG473_V2.bbl"
+        self.bbl.write_bytes(b"H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + bytes(64))
+        cache = self.root / "cache"
+
+        class Parser:
+            """Three segments: two arms of one boot, five frames each, and one without a frame."""
+            def __init__(self, path, index):
+                self.field_names = ["time", "gyroADC[0]"]
+                self.headers = {"Craft name": "OTTO", "Log start datetime": "2026-10-11T18:30:00"}
+                self.events = []
+                self.rows = [] if index == 3 else [[10_000_000 * index + 1_000 * i, i] for i in range(5)]
+
+            def frames(self):
+                return (types.SimpleNamespace(data=r) for r in self.rows)
+        for p in (mock.patch.object(blackbox, "BLACKBOX_DIR", self.root / "blackbox"),
+                  mock.patch.object(blackbox, "cache", lambda *parts: (cache.joinpath(*parts[:-1]).mkdir(parents=True, exist_ok=True), cache.joinpath(*parts))[1]),
+                  mock.patch.object(orangebox.Parser, "load", staticmethod(Parser)),
+                  mock.patch.object(orangebox.reader, "Reader", lambda path: mock.Mock(log_count=3))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_index_and_the_arms_of_a_log(self):
+        said = []
+        name, stem = self.bbl.name, self.bbl.stem
+        idx = blackbox.index_bbl(name, progress=said.append)
+        self.assertEqual(said, [f"{name}: decoding arm {i}/3" for i in (1, 2, 3)])
+        self.assertEqual({k: v for k, v in idx.items() if k != "arms"}, {
+            "v": blackbox.INDEX_VERSION, "file": name, "stem": stem, "date": blackbox.bbl_date(self.bbl),
+            "boots": [{"first": 1, "last": 2, "arms": [1, 2], "uptime_start": 10.0, "uptime_end": 20.004, "length": 10.0}]})
+        self.assertEqual([(a["index"], a["frames"], a["length"]) for a in idx["arms"]], [(1, 5, 0.004), (2, 5, 0.004), (3, 0, 0.0)])
+        self.assertEqual(sorted(idx["arms"][0]), sorted(["index", "frames", "length", "rate", "truncated", "uptime_start", "uptime_end", "vbat_start", "vbat_end",
+                                                         "vbat_min", "motors_spun", "disarm_reason", "headers", "rates", "complete"]))
+        self.assertEqual(sorted(idx["arms"][2]), sorted(["index", "frames", "length", "rate", "truncated", "headers"]))     # no log's name, no fields
+        self.assertEqual(idx["arms"][0]["headers"], {"Craft name": "OTTO", "pitchPID": None, "rollPID": None, "yawPID": None, "gyro_notch1_hz": None})
+        arms = self.root / "cache" / "arms" / stem
+        self.assertEqual(sorted(p.name for p in arms.iterdir()), ["arm-01.bin", "arm-02.bin", "arms.json"])                # none for the segment without a frame
+        self.assertEqual(json.loads((arms / "arms.json").read_text()), idx)
+        self.assertEqual(list(blackbox.load_arm(name, 2).col("gyroADC[0]")), [0.0, 1.0, 2.0, 3.0, 4.0])
+        self.assertEqual(blackbox.index_bbl(name, progress=said.append), idx)                                              # there: not decoded again
+        self.assertEqual(len(said), 3)
+        other = self.root / "elsewhere" / "arms"                                                                            # and into any folder: the same
+        self.assertEqual(blackbox.decode_into(self.bbl, other), idx)
+        self.assertEqual({p.name: p.read_bytes() for p in other.iterdir()}, {p.name: p.read_bytes() for p in arms.iterdir()})
 
 
 class OverviewTest(unittest.TestCase):

@@ -191,18 +191,27 @@ def process_batch(batch: str, log=print) -> dict:
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
         device = (db.batch(batch) or {}).get("device")                   # a batch from the drop: a log of it may be decoded already
+
+        def ahead(step, *args):
+            """What was prepared is a cache: whatever goes wrong with it is said, and the batch goes on as without it."""
+            try:
+                return step(device, batch, *args)
+            except Exception as e:  # noqa: BLE001
+                log(f"{batch}: what was prepared is left aside: {type(e).__name__}: {e}")
         for f in logs:
             dst = BLACKBOX_DIR / f.name
-            if dst.exists() and dst.stat().st_size == os.lstat(f).st_size:
+            again = dst.exists() and dst.stat().st_size == os.lstat(f).st_size
+            if again:
                 f.unlink()                                               # the same dump again
             else:
                 dst = intake._take(f, _unique(dst))
-                if device and prepare.adopt(device, batch, f.name, dst):
-                    log(f"{batch}: {dst.name}: decoded ahead")
             db.record_log(batch, f.name, session, dst.name)
             attached.append(dst.name)
+            # after the log's record: a log moved and not recorded is one no retry finds
+            if device and not again and ahead(prepare.adopt, f.name, dst):
+                log(f"{batch}: {dst.name}: decoded ahead")
         if device:
-            prepare.clear(device, batch)                                 # taken or not: nothing after this looks for it
+            ahead(prepare.clear)                                         # taken or not: nothing after this looks for it
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now

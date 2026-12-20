@@ -152,7 +152,11 @@ def fingerprint(f: Path) -> list[int] | None:
     """What tells a file's bytes from any other's without reading them: which file it is, how long, when last
     written. A staged file that is whole cannot change (a piece past its end is refused): it can only be taken back
     and declared again, and that is another file. A rename keeps all three, so the commit and ingest's move leave a
-    file what it was. None for what is no plain file."""
+    file what it was. None for what is no plain file.
+
+    It rests on the file system: a file sent again is told apart when its inode is another one or its time of
+    writing differs. One that hands a freed inode straight back and keeps its times to the second could give two
+    files of one length the same three."""
     st = os.lstat(f)
     return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
 
@@ -190,10 +194,25 @@ def prep(device: str, batch: str, name: str | None = None) -> Path:
 
 
 def unprepare(device: str, batch: str, name: str | None = None) -> None:
-    """What was prepared for a batch, or for one file of it, gone; the folders above it with their last."""
+    """What was prepared for a batch, or for one file of it, gone; the folders above it with their last. With the
+    file's goes what a preparation of it that was cut short left beside it (prepare's work folders, named after
+    the file)."""
     d = prep(device, batch, name)
     shutil.rmtree(d, ignore_errors=True)
+    if name is not None:
+        work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")       # tempfile's own eight after the name
+        for left in _listed(d.parent):
+            if work.fullmatch(left.name):
+                shutil.rmtree(left, ignore_errors=True)
     _prune(d.parent)
+
+
+def _listed(d: Path) -> list[Path]:
+    """What a folder holds; nothing when it is no folder, or went while this looked."""
+    try:
+        return sorted(d.iterdir())
+    except OSError:
+        return []
 
 
 def _prune(d: Path) -> None:
@@ -490,9 +509,8 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
 def _sweep() -> None:
     """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
     whose ingest failed before it got to its logs and that was removed since, one a crash left."""
-    root = CACHE_DIR / "prep"
-    for dev in list(root.iterdir()) if root.is_dir() else []:
-        for b in list(dev.iterdir()) if dev.is_dir() else []:
+    for dev in _listed(CACHE_DIR / "prep"):
+        for b in _listed(dev):
             # the staging first: a commit moves a batch into the inbox before its staging goes
             if not (DROP_DIR / dev.name / b.name).is_dir() and not os.path.lexists(ingest.INBOX_DIR / b.name):
                 shutil.rmtree(b, ignore_errors=True)

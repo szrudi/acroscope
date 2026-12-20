@@ -62,7 +62,7 @@ class DropApiTest(unittest.TestCase):
         (cls.data / "videos").mkdir(parents=True)
         cls.port = free_port()
         cls.env = dict(os.environ, ACROSCOPE_DB=str(cls.root / "t.db"), ACROSCOPE_DATA=str(cls.data), ACROSCOPE_CACHE=str(cls.root / "cache"),
-                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
+                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_PREP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
                        ACROSCOPE_DROP_URL="https://drop.example.org/")
         (cls.root / "fonts").mkdir()
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],

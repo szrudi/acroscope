@@ -110,16 +110,43 @@ So far that is one thing:
   another by that name, arms of another decoder version, a preparation that failed or was cut short.
 - The cache's own index for a log's name counts first, prepared or not: where the cache already has one, nothing
   replaces it.
+- A commit that comes while a log is being decoded moves the file away under the decoder. That decode is thrown
+  away, and ingest decodes the log.
+- After a log was decoded, the turn looks for complete batches again: one committed meanwhile does not wait 20 s
+  more.
 
 What was prepared is a cache and nothing more:
 
 - No row is written, nothing in the library is touched, and the staged file is only read.
-- A batch comes out the same with or without it.
+- The log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
+  them is a line in the batch's log, and the batch goes on as without them.
+- A batch's record, its index and its arms come out the same with or without it.
+- One difference is in the cache's own folder: arms that are taken replace what an earlier decode that was cut
+  short left there, where a decode writes over it and leaves the rest.
 - It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
   at ingest once the batch's logs are filed. The daily housekeeping removes what is left for a batch that is neither
   staged nor in the inbox.
-- A staged file is tried once in a server's life. A child that died leaves the log to ingest.
 - A pushed batch (the laptop's) has nothing prepared: the inbox is the push user's ground.
+
+What bounds it:
+
+- **Time.** A decode may take 5 minutes (`server.jobs.PREPARE_TIMEOUT`). The turn waits for it, and so does every
+  batch, so a child still running then is stopped.
+- **One try.** A decode that failed, was stopped or ended badly is noted in the file's `prep.json`, and that file
+  is not tried again, also not by a server started later. A child that left nothing at all is not started again by
+  the same server. Ingest decodes the log in every one of these cases.
+- **Room.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's quota does
+  not see. Nothing is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB). The server's
+  log says so, once, when it holds a log back for that. The log is prepared when there is room again.
+- **No limit on a log's size** beyond those two: ingest has none on what it decodes either.
+
+What it rests on:
+
+- The fingerprint tells two files apart by the file system's own word: another inode, or another time of writing.
+  A file system that hands a freed inode straight back and keeps its times to the second could give two files of
+  one length the same fingerprint.
+- The cache is readable through `GET /api/file` by exact path, like the rest of it. So are a staged log's arms once
+  they are prepared, before its commit.
 
 `acroscope prepare <device> <batch> <name>` is the child the turn runs.
 
