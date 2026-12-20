@@ -1246,7 +1246,9 @@ class ScreenTest {
         bring("upload")
         click("upload")
         assertEquals(listOf("upload", "follow"), w.runner.ran)                  // handed in by a press: looked in on afterwards all the same
-        assertEquals(listOf("upload $id VID00001.mov", "upload $id VID00002.mov", "put $id import.json", "commit $id"), w.drop.calls.filter { !it.startsWith("batches") && it != "events" })
+        // what the batch is called and what it holds first, then the files, the sidecar again, the commit
+        assertEquals(listOf("put $id import.json", "declare $id VID00001.mov", "declare $id VID00002.mov", "upload $id VID00001.mov", "upload $id VID00002.mov",
+            "put $id import.json", "commit $id"), w.drop.calls.filter { !it.startsWith("batches") && it != "events" })
         wait { seen("sent-$id") }
         assertTrue("uploaded" in text("upload-status"), text("upload-status"))
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)

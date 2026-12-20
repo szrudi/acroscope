@@ -81,7 +81,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the `Fingerprint` kept at the collect, checked against the card before each delete) and that no batch still on its
   way holds (`Collector.plan`'s `done`, `free`); a batch's copy on the phone goes
   when the server reports the batch done, never when the upload ends; nothing about an upload is remembered on the
-  phone (the client asks the server where each file ends); a batch is closed (`Batch.closed`, stored before the
+  phone (the client asks the server where each file ends); before a batch's first byte the server hears what it is
+  called and what it holds (`Uploader.handIn`: the sidecar, then a `declare` per file; #112, the inbox's uploading
+  row has its total and its event from them), nothing of a batch that is not what was collected, and the sidecar
+  again last, which is the one that counts; a batch is closed (`Batch.closed`, stored before the
   commit is asked for, never lifted) only once every file it holds is up, a collect never joins a closed batch, and
   a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press, or by
   itself right after a collect's own save when the pilot switched that on (`Settings.autoErase`), and only after its

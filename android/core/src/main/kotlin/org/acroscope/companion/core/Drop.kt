@@ -48,6 +48,10 @@ interface Drop {
     fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit = {}, stop: () -> Boolean = { false })
     /** A small file sent whole, in place of whatever is staged under its name. */
     fun put(batch: String, name: String, bytes: ByteArray)
+    /** A file of a batch said to be coming, with its length, and nothing of it sent: the server then has the batch's
+     *  whole size before its first byte, and keeps the room for it. Said again with the same length, it changes
+     *  nothing; with another, what is staged under the name is another file and is taken back first. */
+    fun declare(batch: String, name: String, length: Long)
     fun commit(batch: String, files: Map<String, Long>): ServerStatus
     fun retry(batch: String): ServerStatus
 }
@@ -189,15 +193,7 @@ class DropClient(
 
     override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
         val length = file.length()
-        val upload = try {
-            create(batch, name, length)
-        } catch (e: DropException) {
-            if (e.status != 409) throw e
-            // another file is staged under this name (it was collected again, or changed): that one is void. When the
-            // conflict is something else (the batch's id is spent), declaring again says so.
-            call("DELETE", "${path(batch)}/files/${enc(name)}")
-            create(batch, name, length)
-        }
+        val upload = declared(batch, name, length)
         var at = offset(upload)
         var busy = 0
         progress(at)
@@ -218,6 +214,21 @@ class DropClient(
             }
             progress(at)
         }
+    }
+
+    /** The upload a file of `length` bytes is declared under. Another file staged under the name (it was collected
+     *  again, or changed) is void: taken back, and this one declared. When the conflict is something else (the
+     *  batch's id is spent), declaring again says so. */
+    private fun declared(batch: String, name: String, length: Long): String = try {
+        create(batch, name, length)
+    } catch (e: DropException) {
+        if (e.status != 409) throw e
+        call("DELETE", "${path(batch)}/files/${enc(name)}")
+        create(batch, name, length)
+    }
+
+    override fun declare(batch: String, name: String, length: Long) {
+        declared(batch, name, length)
     }
 
     override fun put(batch: String, name: String, bytes: ByteArray) {
