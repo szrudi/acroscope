@@ -57,6 +57,7 @@ sealed interface QuadView {
 sealed interface Work {
     data object Idle : Work
     data class Running(val what: String, val done: Long, val total: Long) : Work
+    /** `ok` false: something went wrong, drawn as that and kept on the screen until the next try. */
     data class Finished(val message: String, val ok: Boolean) : Work
 }
 
@@ -105,7 +106,8 @@ class Session(private val g: Graph) {
     /** The line the temperature is read on while no saved log holds one open. Let go when the screen is left: only
      *  one app can talk to a flight controller. */
     @Volatile private var watch: Pair<SerialPort, Blackbox>? = null
-    @Volatile private var watched = false
+    /** The screen is there: someone can see it, and the phone lets a job of the app's into the foreground. */
+    val watched = MutableStateFlow(false)
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
     private var watching: Job? = null
@@ -224,7 +226,7 @@ class Session(private val g: Graph) {
     /** The screen is there (`on`) or left: the quad's temperature and what is on its flash are read every few seconds
      *  while someone can see them. */
     fun watch(on: Boolean): Job {
-        watched = on
+        watched.value = on
         away = !on
         watching?.cancel()
         return scope.launch {
@@ -244,7 +246,7 @@ class Session(private val g: Graph) {
         if (erase.value is Work.Running) return                 // the erase has the quad, its line lost or not
         if (!wire.tryLock()) return
         try {
-            if (looping && !watched) return             // the screen was left while this reading waited its turn
+            if (looping && !watched.value) return             // the screen was left while this reading waited its turn
             if (g.quads.state() !is QuadState.Ready) {
                 unwatch()
                 forget()
@@ -579,13 +581,21 @@ class Session(private val g: Graph) {
         return result
     }
 
+    /**
+     * What came of an upload, in the pilot's words. A run cut short with the upload by itself on is a pause, not a
+     * failure: the app goes on with it, so nothing is the pilot's to do and it is not said as what went wrong is.
+     * When it goes on is the line under it (on Wi-Fi that costs nothing), not said here: the phone may never have
+     * left the Wi-Fi.
+     */
     fun say(result: UploadResult): Work.Finished {
-        val next = if (g.store.now.settings.autoUpload) "it goes on by itself when the phone is back on Wi-Fi" else "Upload goes on from where it stopped"
+        val auto = g.store.now.settings.autoUpload
         val done = when (result) {
             is UploadResult.Done -> Work.Finished(if (result.batches == 0) "nothing to upload" else "uploaded: the server takes it from here", true)
             UploadResult.NotPaired -> Work.Finished("pair the app with the server first $WHERE_PAIRING", false)
-            UploadResult.Stopped -> Work.Finished("stopped; $next", false)
-            is UploadResult.Unreachable -> Work.Finished("the server could not be reached (${result.message}); $next", false)
+            UploadResult.Stopped -> if (auto) Work.Finished("paused by the phone; it goes on by itself", true)
+                else Work.Finished("stopped; Upload goes on from where it stopped", false)
+            is UploadResult.Unreachable -> if (auto) Work.Finished("paused: the server could not be reached (${result.message}); it goes on by itself", true)
+                else Work.Finished("the server could not be reached (${result.message}); Upload goes on from where it stopped", false)
             is UploadResult.Broken -> Work.Finished(result.message, false)
             is UploadResult.Refused -> Work.Finished(when (result.status) {
                 401 -> "the server does not know this device any more: pair it again $WHERE_PAIRING"

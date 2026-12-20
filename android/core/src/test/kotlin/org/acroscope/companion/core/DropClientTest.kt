@@ -6,6 +6,10 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,6 +43,79 @@ class DropClientTest {
         val bytes = body.toByteArray()
         sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
         if (bytes.isNotEmpty()) responseBody.write(bytes)
+    }
+
+    @Test
+    fun `declaring a file says its name and its length, and sends nothing of it`() {
+        val said = mutableListOf<String?>()
+        respond = { x, _ ->
+            said += x.requestHeaders.getFirst("Upload-Length")
+            said += x.requestHeaders.getFirst("Upload-Metadata")
+            x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+        }
+        client.declare(b, "VID00001.mov", 250)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests)
+        assertEquals(listOf<String?>("250", "filename " + java.util.Base64.getEncoder().encodeToString("VID00001.mov".toByteArray())), said)
+    }
+
+    @Test
+    fun `declaring over another file staged under the name takes that one back first`() {
+        var posts = 0
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> if (posts++ == 0) x.answer(409, body = """{"error": "VID00001.mov: already declared with 300 bytes"}""")
+                          else x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "DELETE" -> x.answer(204)
+                else -> x.answer(405)
+            }
+        }
+        client.declare(b, "VID00001.mov", 250)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-", "DELETE /drop/batches/$b/files/VID00001.mov at=-", "POST /drop/batches/$b/files at=-"), requests)
+    }
+
+    @Test
+    fun `the file taken back is named as a path can name it`() {
+        val name = "BTFL my quad #2.bbl"                                         // a name the drop takes: a space and a hash are plain to it
+        var posts = 0
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> if (posts++ == 0) x.answer(409, body = """{"error": "$name: already declared with 300 bytes"}""")
+                          else x.answer(201, mapOf("Location" to "/drop/batches/$b/files/BTFL%20my%20quad%20%232.bbl"))
+                "DELETE" -> x.answer(204)
+                else -> x.answer(405)
+            }
+        }
+        client.declare(b, name, 250)
+        assertEquals("DELETE /drop/batches/$b/files/BTFL%20my%20quad%20%232.bbl at=-", requests[1])
+    }
+
+    @Test
+    fun `a batch id that is spent is said when a file of it is declared`() {
+        respond = { x, _ ->
+            if (x.requestMethod == "POST") x.answer(409, body = """{"error": "$b: a batch by that id was already handed in"}""") else x.answer(404, body = """{"error": "not declared"}""")
+        }
+        val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+        assertEquals(409, e.status)
+        assertTrue("already handed in" in e.message!!, e.message)
+    }
+
+    @Test
+    fun `a drop with no room refuses the declaring, and nothing is taken back for it`() {
+        respond = { x, _ -> x.answer(507, body = """{"error": "the drop is full"}""") }
+        val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+        assertEquals(507 to "the drop is full", e.status to e.message)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests)
+    }
+
+    @Test
+    fun `only another file under the name is taken back, no other refusal`() {
+        for (status in listOf(400, 401, 413)) {
+            requests.clear()
+            respond = { x, _ -> x.answer(status, body = """{"error": "no"}""") }
+            val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+            assertEquals(status, e.status)
+            assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests, "after a $status")
+        }
     }
 
     /** A server that takes pieces, with `patch` deciding each PATCH: the status and where the file then ends. */
@@ -99,6 +176,119 @@ class DropClientTest {
         client.upload(b, "VID00001.mov", file, progress = { progress += it })
         assertEquals(listOf("at=0", "at=150"), requests.filter { it.startsWith("PATCH") }.map { it.substringAfterLast(' ') })
         assertEquals(250L, progress.last())
+    }
+
+    /**
+     * A server that takes a piece's request and then neither reads it nor answers, until `letGo` opens: a network that
+     * went away under a piece. `arrived` opens when the piece's request is there.
+     */
+    private fun silent(arrived: CountDownLatch, letGo: CountDownLatch) {
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "HEAD" -> x.answer(200, mapOf("Upload-Offset" to "0"))
+                else -> { arrived.countDown(); letGo.await(20, TimeUnit.SECONDS) }
+            }
+        }
+    }
+
+    /** "At once", in ms: a look of the one who asks beside the request, and what a busy machine adds. The stand-in
+     *  server's patience is 20 s, so an upload that ends only when the server lets go is far outside it. */
+    private val atOnce = 3_000L
+
+    @Test
+    fun `told to stop while a piece waits for its answer, the upload lets go at once`() {
+        val arrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        silent(arrived, letGo)
+        val told = AtomicLong()                                                 // when it was told, 0 until then
+        val teller = Thread { arrived.await(10, TimeUnit.SECONDS); told.set(System.nanoTime()) }.apply { start() }
+        try {
+            assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", file, stop = { told.get() != 0L }) }   // its first piece, 100 bytes: all sent, no answer
+            val took = (System.nanoTime() - told.get()) / 1_000_000
+            assertTrue(took < atOnce, "the upload ended $took ms after it was told to stop")
+        } finally {
+            letGo.countDown()
+            teller.join()
+        }
+        assertEquals(1, requests.count { it.startsWith("PATCH") })
+    }
+
+    @Test
+    fun `told to stop while a piece sits in a write the network no longer takes, the upload lets go at once`() {
+        val arrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        silent(arrived, letGo)
+        // more than the sockets between the two take in: the sender blocks in its write
+        val big = File.createTempFile("clip", ".mov", file.parentFile).apply { RandomAccessFile(this, "rw").use { it.setLength(256L shl 20) } }
+        val sent = AtomicLong()
+        val told = AtomicLong()
+        val teller = Thread {
+            arrived.await(10, TimeUnit.SECONDS)
+            var last = -1L
+            while (sent.get() != last) { last = sent.get(); Thread.sleep(300) }  // nothing more goes: it is stuck
+            told.set(System.nanoTime())
+        }.apply { start() }
+        val whole = DropClient(Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43)), piece = 256L shl 20)
+        val sender = Thread.currentThread()
+        try {
+            // the sender is not the one to hear it: it sits in its write, and only who asks beside it can let the piece go
+            assertFailsWith<DropStopped> {
+                whole.upload(b, "VID00001.mov", big, progress = { sent.set(it) }, stop = { told.get() != 0L && Thread.currentThread() !== sender })
+            }
+            val took = (System.nanoTime() - told.get()) / 1_000_000
+            assertTrue(took < atOnce, "the upload ended $took ms after it was told to stop")
+            assertTrue(sent.get() < big.length(), "the piece was to be stuck, and ${sent.get()} bytes of it went")
+        } finally {
+            letGo.countDown()
+            teller.join()
+            big.delete()
+        }
+    }
+
+    @Test
+    fun `told to stop with a piece going out, the sender sends no more of it`() {
+        serve { _, _ -> 204 to (1L shl 20) }
+        val mid = File.createTempFile("clip", ".mov", file.parentFile).apply { writeBytes(ByteArray(1 shl 20)) }
+        val whole = DropClient(Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43)), piece = 1L shl 20)
+        val sender = Thread.currentThread()
+        val sent = AtomicLong()
+        // only the sender hears it, once some of the piece went: nobody beside it ends this one
+        assertFailsWith<DropStopped> {
+            whole.upload(b, "VID00001.mov", mid, progress = { sent.set(it) }, stop = { Thread.currentThread() === sender && sent.get() > 0 })
+        }
+        assertEquals(64L shl 10, sent.get())                                    // what was on its way when it heard, and not a byte more
+        mid.delete()
+    }
+
+    @Test
+    fun `once a piece has its answer, nobody goes on asking whether to stop`() {
+        serve { at, _ -> 204 to minOf(at + 100, 250) }
+        val asked = AtomicLong()
+        client.upload(b, "VID00001.mov", file, stop = { asked.incrementAndGet(); false })
+        val then = asked.get()
+        Thread.sleep(300)                                                       // six looks of anyone left asking
+        assertTrue(asked.get() <= then + 1, "asked ${asked.get() - then} times more after the upload ended")
+    }
+
+    @Test
+    fun `a piece the network drops is a failure, not a stop nobody asked for`() {
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "HEAD" -> x.answer(200, mapOf("Upload-Offset" to "0"))
+                else -> Unit                                                    // no answer: the connection closes under the piece
+            }
+        }
+        val e = assertFailsWith<IOException> { client.upload(b, "VID00001.mov", file, stop = { false }) }
+        assertTrue(e !is DropStopped && e !is DropException, e.toString())
+    }
+
+    // A stop lets go of a piece by giving its request up, which over HTTP/1.1 closes the connection and so frees a
+    // write the network no longer takes. Over HTTP/2 only the request's stream is reset, and that write stays.
+    @Test
+    fun `the drop is spoken to over HTTP 1_1, where a request given up closes its connection`() {
+        assertEquals(listOf(okhttp3.Protocol.HTTP_1_1), DropClient.shared.protocols)
     }
 
     @Test

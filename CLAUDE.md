@@ -58,7 +58,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
-  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) not at all, `drop._public`). The
+  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
+  What is staged shows in the inbox as `uploading` rows (#112: `drop.staged`, merged in by `ingest.list_inbox`) and
+  never through `/drop/`: the drop's own lookups (`_status`, `batches_of`) ask for `list_inbox(staged=False)`, which
+  is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
+  that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
   server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. What is
   prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms, so far) is made by a child from
   the background turn (`server.jobs.prepare_staged`), only reads the staged file, lives in the cache's
@@ -86,7 +90,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the `Fingerprint` kept at the collect, checked against the card before each delete) and that no batch still on its
   way holds (`Collector.plan`'s `done`, `free`); a batch's copy on the phone goes
   when the server reports the batch done, never when the upload ends; nothing about an upload is remembered on the
-  phone (the client asks the server where each file ends); a batch is closed (`Batch.closed`, stored before the
+  phone (the client asks the server where each file ends); before a batch's first byte the server hears what it is
+  called and what it holds (`Uploader.handIn`: the sidecar, then a `declare` per file; #112, the inbox's uploading
+  row has its total and its event from them), nothing of a batch that is not what was collected, and the sidecar
+  again last, which is the one that counts; a batch is closed (`Batch.closed`, stored before the
   commit is asked for, never lifted) only once every file it holds is up, a collect never joins a closed batch, and
   a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press, or by
   itself right after a collect's own save when the pilot switched that on (`Settings.autoErase`), and only after its
@@ -95,7 +102,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect erases
   only by that switch); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
   what a later try can mend and tells the pilot, once, what only they can, and it is the same upload the button
-  runs; a change to the drop's protocol changes `DropClient` and
+  runs, in the foreground like it while the screen is or was there (`inForeground` asks at the run's start or when
+  the screen comes, `Session.watched`: an ordinary job is paused when the phone dozes, two minutes after the screen
+  goes off, and one that asks with the screen away is refused and then no longer stopped by WorkManager, which
+  lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
+  `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
   from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree. Building on joan:
   `android/scripts/setup.sh` once (JDK 21 in `~/.jdks`, the SDK in `~/Android/Sdk`, no root), then

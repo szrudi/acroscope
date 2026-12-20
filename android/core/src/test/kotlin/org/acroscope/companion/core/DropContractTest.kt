@@ -111,13 +111,37 @@ class DropContractTest {
     fun `an upload that stopped goes on from where the server has it`() {
         val b = batch()
         val f = file(8_000)
-        var pieces = 0
-        assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", f, stop = { pieces++ >= 3 }) }
+        // told once the server has three pieces: `stop` is asked more often than once a piece
+        assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", f, stop = { staged(b, "VID00001.mov").length() >= 3000 }) }
         assertEquals(3000L, staged(b, "VID00001.mov").length())                               // three pieces went up before the stop
         val progress = mutableListOf<Long>()
         client.upload(b, "VID00001.mov", f, progress = { progress += it })
         assertEquals(3000L, progress.first())                                                 // asked the server, did not start over
         assertEquals(f.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+    }
+
+    @Test
+    fun `a run stopped in the middle of a piece ends stopped, and the next goes on from what the server has of it`() {
+        val store = Store(Files.createTempDirectory("mid").toFile())
+        store.update { it.copy(settings = it.settings.copy(url = url, token = device.second, device = "contract phone")) }
+        val b = batch()
+        val size = 600_000
+        File(store.dir(b).apply { mkdirs() }, "VID00001.mov").writeBytes(bytes(size))
+        store.update { it.copy(batches = it.batches + Batch(b, "park", "2026-12-12", "2026-12-12T09:05:07+01:00", listOf(Item("VID00001.mov", size.toLong(), Kind.CLIP, "2026-12-12T09:06:00+01:00")))) }
+        val whole = DropClient(Pairing(url, device.second), piece = 1L shl 20, pause = { Thread.sleep(20) })   // the file is one piece
+        val told = java.util.concurrent.atomic.AtomicBoolean()
+        val first = Uploader(store) { whole }.run(progress = { if (it.done >= 200_000) told.set(true) }, stop = { told.get() })
+        assertEquals(UploadResult.Stopped, first)
+        assertEquals(Stage.PENDING to false, store.now.batch(b)!!.let { it.stage to it.closed })
+        val end = System.currentTimeMillis() + 10_000                                         // what was on its way arrives
+        while (staged(b, "VID00001.mov").length() < 100_000) {
+            check(System.currentTimeMillis() < end) { "the server kept ${staged(b, "VID00001.mov").length()} bytes of the piece that was cut off" }
+            Thread.sleep(20)
+        }
+        val seen = mutableListOf<Long>()
+        assertEquals(UploadResult.Done(1), Uploader(store) { whole }.run(progress = { seen += it.done }))
+        assertTrue(seen.first() in 100_000 until size, "the next run began at ${seen.first()}")   // not all of the piece went, and none of it again
+        assertEquals(bytes(size).toList(), File(root, "data/inbox/$b/VID00001.mov").readBytes().toList())
     }
 
     @Test
@@ -127,6 +151,87 @@ class DropContractTest {
         val other = file(3_500, seed = 2)
         client.upload(b, "VID00001.mov", other)
         assertEquals(other.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+    }
+
+    @Test
+    fun `a file declared ahead holds its room, and goes up later from its first byte`() {
+        val b = batch()
+        val f = file(3_000)
+        val before = client.device().staged
+        client.declare(b, "VID00001.mov", f.length())
+        assertEquals(0L, staged(b, "VID00001.mov").length())                                  // said to be coming, nothing of it here
+        assertEquals(before + 3_000, client.device().staged)                                  // its room is kept from now on
+        client.declare(b, "VID00001.mov", f.length())                                         // said again: the same file
+        assertEquals(before + 3_000, client.device().staged)
+        val progress = mutableListOf<Long>()
+        client.upload(b, "VID00001.mov", f, progress = { progress += it })
+        assertEquals(0L, progress.first())
+        assertEquals(f.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+        client.declare(b, "VID00001.mov", f.length())                                         // and once it is up: nothing of it is lost
+        assertEquals(f.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+    }
+
+    @Test
+    fun `a file declared with another length takes the place of the one declared`() {
+        val b = batch()
+        client.upload(b, "VID00001.mov", file(3_000, seed = 1))
+        val before = client.device().staged
+        client.declare(b, "VID00001.mov", 3_500)                                              // collected again, another file
+        assertEquals(0L, staged(b, "VID00001.mov").length())
+        assertEquals(before + 500, client.device().staged)
+        val other = file(3_500, seed = 2)
+        client.upload(b, "VID00001.mov", other)
+        assertEquals(other.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+    }
+
+    @Test
+    fun `a file declared and never sent is left out by the commit`() {
+        val b = batch()
+        val clip = file(1_200)
+        client.declare(b, "VID00001.mov", clip.length())
+        client.declare(b, "VID00002.mov", 9_000)                                              // taken out of the batch on the phone meanwhile
+        client.upload(b, "VID00001.mov", clip)
+        assertEquals(ServerStatus("pending"), client.commit(b, mapOf("VID00001.mov" to clip.length())))
+        assertEquals(listOf(".done", "VID00001.mov"), File(root, "data/inbox/$b").list()!!.sorted())
+        assertFalse(File(root, "data/drop/${device.first}/$b").exists())                      // nothing of it is left staged
+    }
+
+    @Test
+    fun `a run says what a batch is called and what it holds before it sends a byte of it`() {
+        val store = Store(Files.createTempDirectory("ahead").toFile())
+        store.update { it.copy(settings = it.settings.copy(url = url, token = device.second, device = "contract phone")) }
+        val b = batch()
+        val log = "BTFL_BLACKBOX_LOG_OTTO_20261212_084500_BETAFPVG473_V2.bbl"
+        val sizes = mapOf(log to 700, "VID00001.mov" to 2_500, "VID00002.mov" to 1_500)
+        val dir = store.dir(b).apply { mkdirs() }
+        sizes.forEach { (name, n) -> File(dir, name).writeBytes(bytes(n, seed = n)) }
+        store.update { s ->
+            s.copy(batches = s.batches + Batch(b, "park", "2026-12-12", "2026-12-12T09:05:07+01:00",
+                sizes.map { (name, n) -> Item(name, n.toLong(), if (Names.isLog(name)) Kind.LOG else Kind.CLIP, "2026-12-12T09:06:00+01:00") }))
+        }
+        val real = client
+        var first: Triple<Map<String, Long>, Map<String, Long>, String>? = null               // at the first file: declared, here, the sidecar
+        val watching = object : Drop by real {
+            override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
+                if (first == null) {
+                    val declared = Json.parseToJsonElement(File(root, "data/drop/${device.first}/$b/lengths.json").readText()).jsonObject
+                        .mapValues { it.value.jsonPrimitive.content.toLong() }
+                    first = Triple(declared, sizes.keys.associateWith { staged(b, it).length() }, staged(b, "import.json").readText())
+                    store.update { s -> s.copy(batches = s.batches.map { if (it.id == b) it.copy(event = "whoop race") else it }) }   // renamed while it goes up
+                }
+                real.upload(batch, name, file, progress, stop)
+            }
+        }
+        assertEquals(UploadResult.Done(1), Uploader(store) { watching }.run())
+        val (declared, here, sidecar) = first!!
+        assertEquals(sizes.mapValues { it.value.toLong() }, declared - "import.json")          // every file, with its length
+        assertEquals(sizes.keys.associateWith { 0L }, here)                                   // and not a byte of any
+        assertEquals("park", Json.parseToJsonElement(sidecar).jsonObject["session"]!!.jsonPrimitive.content)
+        assertEquals(sidecar.toByteArray().size.toLong(), declared["import.json"])
+        val inbox = File(root, "data/inbox/$b")
+        assertEquals((sizes.keys + "import.json" + ".done").sorted(), inbox.list()!!.sorted())
+        sizes.forEach { (name, n) -> assertEquals(bytes(n, seed = n).toList(), File(inbox, name).readBytes().toList(), name) }
+        assertEquals("whoop race", Json.parseToJsonElement(File(inbox, "import.json").readText()).jsonObject["session"]!!.jsonPrimitive.content)   // the last one counts
     }
 
     @Test

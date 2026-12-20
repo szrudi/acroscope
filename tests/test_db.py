@@ -149,15 +149,17 @@ class MigrateTest(unittest.TestCase):
                 db.c.execute(f"ALTER TABLE videos DROP COLUMN {col}")
             db.c.execute("ALTER TABLE batches DROP COLUMN result")
             db.c.execute("ALTER TABLE batches DROP COLUMN device")
+            db.c.execute("ALTER TABLE batches DROP COLUMN committed_at")
             db2 = Db(Path(tmp) / "t.db")
             db2.set_video_fields("2026-10-14-s", "c1.mp4", name="2026-10-14_001", cuts=[[0, 4.0]], original="originals/x.mov",
                                  original_until="2026-10-21", timescale=2.2)
             v = db2.load("2026-10-14-s")["videos"][0]
             self.assertEqual((v["name"], v["cuts"], v["original"], v["original_until"], v["timescale"]),
                              ("2026-10-14_001", [[0, 4.0]], "originals/x.mov", "2026-10-21", 2.2))
-            db2.set_batch("b1", status="done", result={"clips": [], "logs": []}, device="d1")
+            db2.set_batch("b1", status="done", result={"clips": [], "logs": []}, device="d1", committed_at="2026-10-14T10:00:00+00:00")
             self.assertEqual(db2.batches()[0]["result"], {"clips": [], "logs": []})
             self.assertEqual(db2.batches()[0]["device"], "d1")
+            self.assertEqual(db2.batches()[0]["committed_at"], "2026-10-14T10:00:00+00:00")
 
     def test_a_database_from_before_the_short_clips_and_the_kept_failure_opens(self):
         """The live database has neither `batches.retried` nor `batch_clips.trash`/`length`: a reopen adds them, and a

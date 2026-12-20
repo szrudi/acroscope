@@ -22,6 +22,7 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,27 +94,53 @@ private fun notification(context: Context, title: String, work: Work): Notificat
     return b.build()
 }
 
-/** A job that copies or sends for minutes: in the foreground while the phone allows it, with its progress shown. */
+private const val UPLOAD = 2
+private const val UPLOADING = "Uploading to acroscope"
+
+/**
+ * `run`, which copies or sends for minutes, with what `shown` says of it as a notification (`first` until then): in
+ * the foreground from the moment the screen is there, at its start or later. That is what keeps it going with the
+ * screen off: an ordinary job is stopped, and its network taken away, minutes after the phone goes to sleep.
+ *
+ * With the screen away it does not ask. The phone gives the foreground only to an app in front, and WorkManager
+ * lists a job as in the foreground before it asks the phone: one refused stays listed, and a job so listed is no
+ * longer stopped (not when the phone dozes, not when its network is no longer the one it waited for).
+ */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, first: Work, shown: Flow<Work>, run: () -> T): T {
+    val manager = applicationContext.getSystemService(NotificationManager::class.java)
+    val there = applicationContext.graph.session.watched
+    suspend fun ask(work: Work) {
+        try {
+            setForeground(ForegroundInfo(id, notification(applicationContext, title, work), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+        } catch (e: IllegalStateException) {
+            // refused all the same (the screen left this instant, or the phone's settings forbid it): it runs on, shown by hand
+        }
+    }
+    val atStart = there.value
+    if (atStart) ask(first)                     // before the first byte
+    try {
+        return withContext(Dispatchers.IO) {
+            val asking = if (atStart) null else launch { there.first { it }; ask(shown.first().takeIf { it is Work.Running } ?: first) }
+            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
+            try { run() } finally { posting.cancel(); asking?.cancel() }
+        }
+    } finally {
+        manager.cancel(id)                      // the ongoing one, posted by hand while the job is not in the foreground; a job stopped ends here too
+    }
+}
+
+/** A job that copies or sends for minutes: in the foreground while the screen is or was there, with its progress shown. */
 abstract class Job(context: Context, params: WorkerParameters, private val id: Int, private val title: String) : CoroutineWorker(context, params) {
     protected abstract val progress: MutableStateFlow<Work>
     /** What its notification follows while it runs: its progress, unless it says more. */
     protected open val shown: Flow<Work> get() = progress
     protected abstract fun run(): Work.Finished
 
-    @OptIn(kotlinx.coroutines.FlowPreview::class)
     override suspend fun doWork(): Result {
-        val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        try {
-            setForeground(ForegroundInfo(id, notification(applicationContext, title, progress.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-        } catch (e: IllegalStateException) {
-            // started while the app is not in front: the phone gives the job its ordinary ten minutes; an upload goes on next time
-        }
-        val done = withContext(Dispatchers.IO) {
-            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
-            try { run() } finally { posting.cancel() }
-        }
-        manager.cancel(id)                      // the ongoing one, posted by hand when the phone refused the foreground
-        manager.notify(id + 100, notification(applicationContext, title, done))      // what came of it stays to be read
+        val done = inForeground(id, title, progress.value, shown) { run() }
+        applicationContext.getSystemService(NotificationManager::class.java)
+            .notify(id + 100, notification(applicationContext, title, done))        // what came of it stays to be read
         return Result.success()
     }
 }
@@ -124,26 +151,27 @@ class CollectWorker(context: Context, params: WorkerParameters) : Job(context, p
     override fun run() = applicationContext.graph.session.collectNow(inputData.getString("tree")?.let(Uri::parse), { isStopped })
 }
 
-class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, 2, "Uploading to acroscope") {
+class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, UPLOAD, UPLOADING) {
     override val progress get() = applicationContext.graph.session.upload
     override fun run() = applicationContext.graph.session.let { s -> s.say(s.uploadNow { isStopped }) }
 }
 
 /**
- * The upload by itself. It runs when the phone is on an unmetered network; a run the phone cuts short, or one that
- * finds no server (not at home), is tried again later with what went up kept; what only the pilot can put right is
- * said in a notification and not tried again.
+ * The upload by itself. It runs when the phone is on an unmetered network, like the button's upload and under its
+ * notification: in the foreground once the screen is there, an ordinary job until then (a run in a pocket is one
+ * from start to end); a run the phone cuts short, or one that finds no server (not at home), is tried again later
+ * with what went up kept; what only the pilot can put right is said in a notification and not tried again.
  */
 class AutoUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
-        if (!Auto.wanted(g.store.now)) return Result.success()
-        val result = withContext(Dispatchers.IO) { g.session.uploadNow { isStopped } }
+        if (!Auto.wanted(g.store.now)) return Result.success()                  // before the foreground: no notification for nothing
+        val result = inForeground(UPLOAD, UPLOADING, Work.Running("connecting", 0, 0), g.session.upload) { g.session.uploadNow { isStopped } }
         return when (Auto.next(result)) {
             Next.LATER -> Result.retry()
             Next.DONE -> Result.success()                                       // the server's turn; uploadNow asked for the look-in
             Next.PILOT -> Result.success().also {
-                applicationContext.getSystemService(NotificationManager::class.java).notify(102, notification(applicationContext, "Uploading to acroscope", g.session.say(result)))
+                applicationContext.getSystemService(NotificationManager::class.java).notify(UPLOAD + 100, notification(applicationContext, UPLOADING, g.session.say(result)))
             }
         }
     }

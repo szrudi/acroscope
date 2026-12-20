@@ -17,6 +17,7 @@ import time
 import types
 import unittest
 import urllib.request
+from datetime import datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -229,7 +230,7 @@ class DropApiTest(unittest.TestCase):
         self.c.upload(b, "import.json", sidecar)
         self.assertEqual(self.staged(self.dev, b).joinpath("VID00001.mov").read_bytes(), CLIP)
         self.assertFalse((self.data / "inbox" / b).exists())                 # staged, not in the inbox
-        self.assertNotIn(b, [x["id"] for x in self.api("GET", "/api/inbox")[1]])
+        self.assertEqual([x["status"] for x in self.api("GET", "/api/inbox")[1] if x["id"] == b], ["uploading"])   # listed as on its way (#112), no more
         man = {"VID00001.mov": len(CLIP), name: len(LOG), "import.json": len(sidecar)}
         r = self.c.commit(b, man)
         self.assertEqual((r["id"], r["status"], r["clips"], r["logs"]), (b, "pending", 1, 1))
@@ -249,6 +250,85 @@ class DropApiTest(unittest.TestCase):
         status, h, body = self.c.request("POST", f"/drop/batches/{b}/files", headers={"Upload-Length": "5", "Upload-Metadata": "filename " + base64.b64encode(b"VID00002.mov").decode()})
         self.assertEqual(status, 409)
         self.assertIn("already handed in", json.loads(body)["error"])
+
+    def test_a_batch_declared_whole_before_its_first_byte(self):
+        """#112: the app says what a batch is called and declares every file before it sends one, then sends the
+        sidecar again last. The same requests in another order: the room is kept from the declaring on, each file
+        goes up from its first byte, the sidecar sent last is the one that counts, and a file declared and never
+        sent is left out by the commit."""
+        b = batch_id()
+        early = json.dumps({"date": "2026-10-11", "session": "park"}).encode()
+        last = json.dumps({"date": "2026-10-12", "session": "whoop race"}).encode()
+        log = "BTFL_BLACKBOX_LOG_OTTO_20261011_183000_BETAFPVG473_V2.bbl"
+        before = self.c.json("GET", "/drop/device")[1]["staged"]
+        self.c.upload(b, "import.json", early)
+        ups = {name: self.c.create(b, name, n) for name, n in ((log, len(LOG)), ("VID00001.mov", len(CLIP)), ("VID00002.mov", 9000))}
+        self.assertEqual(self.c.json("GET", "/drop/device")[1]["staged"], before + len(early) + len(LOG) + len(CLIP) + 9000)   # all of it counts from now on
+        self.assertEqual({name: self.c.offset(up) for name, up in ups.items()}, {log: 0, "VID00001.mov": 0, "VID00002.mov": 0})
+        self.assertEqual(json.loads((self.staged(self.dev, b).parent / "lengths.json").read_text()),
+                         {"import.json": len(early), log: len(LOG), "VID00001.mov": len(CLIP), "VID00002.mov": 9000})
+        status, out = self.c.json("POST", f"/drop/batches/{b}/commit", {"files": {log: len(LOG), "VID00001.mov": len(CLIP), "import.json": len(early)}})
+        self.assertEqual(status, 400)                                         # declared is not sent
+        self.assertIn(f"{log}: 0 of {len(LOG)} bytes", out["error"])
+        for name, data in ((log, LOG), ("VID00001.mov", CLIP)):
+            self.assertEqual(self.c.upload(b, name, data, piece=3000), ups[name])     # declared again by the upload itself: the same file
+        self.assertEqual(self.c.request("DELETE", upload_url(b, "import.json"))[0], 204)   # the sidecar again, as the app replaces it
+        self.c.upload(b, "import.json", last)
+        r = self.c.commit(b, {log: len(LOG), "VID00001.mov": len(CLIP), "import.json": len(last)})
+        self.assertEqual((r["status"], r["clips"], r["logs"]), ("pending", 1, 1))
+        d = self.data / "inbox" / b
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([".done", log, "VID00001.mov", "import.json"]))   # VID00002.mov never came
+        self.assertEqual(json.loads((d / "import.json").read_text()), {"date": "2026-10-12", "session": "whoop race"})
+        self.assertEqual((d / "VID00001.mov").read_bytes(), CLIP)
+        self.assertFalse((self.data / "drop" / self.dev["id"] / b).exists())
+        self.assertEqual(self.c.json("GET", "/drop/device")[1]["staged"], before)   # and its room is free again
+
+    def test_an_upload_shows_in_the_inbox_before_its_commit(self):
+        """#112: a batch on its way is in the inbox's list as `uploading`, for the player and for the CLI (which runs
+        beside the server and does not see the pieces arriving). The device's own door says nothing of it; once
+        committed it is the pending batch, with the time of its commit."""
+        b = batch_id()
+        sidecar = json.dumps({"date": "2026-10-11", "session": "park"}).encode()
+        log = "BTFL_BLACKBOX_LOG_OTTO_20261011_183000_BETAFPVG473_V2.bbl"
+        for name, n in ((log, len(LOG)), ("VID00001.mov", len(CLIP)), ("VID00002.mov", len(CLIP))):
+            self.c.create(b, name, n)                                        # all of them declared before any is sent
+        self.c.upload(b, "import.json", sidecar)
+        self.c.upload(b, log, LOG)
+        self.c.patch(upload_url(b, "VID00001.mov"), 0, CLIP[:4000])
+        rows = [x for x in self.api("GET", "/api/inbox")[1] if x["id"] == b]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual({k: row[k] for k in ("status", "device", "device_name", "files", "complete", "clips", "logs", "bytes", "declared", "current", "planned")}, {
+            "status": "uploading", "device": self.dev["id"], "device_name": "field phone", "files": 3, "complete": 1, "clips": 2, "logs": 1,
+            "bytes": len(LOG) + 4000, "declared": len(LOG) + 2 * len(CLIP),
+            "current": {"name": "VID00001.mov", "bytes": 4000, "declared": len(CLIP)}, "planned": "2026-10-11-park"})
+        self.assertNotIn(b, [x["id"] for x in self.c.json("GET", "/drop/batches")[1]])      # not through the device's door
+        from acroscope.store.remote import Remote
+        self.assertNotIn(b, [x["id"] for x in Remote(self.url).batches()])                  # nor a batch of the store's yet, to a client of it
+        r = self.cli("inbox")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        line = next(x for x in r.stdout.splitlines() if b in x)
+        for said in ("uploading", "1 of 3 files", "from field phone", "VID00001.mov 39%", "-> 2026-10-11-park (planned)"):
+            self.assertIn(said, line)
+        self.assertNotIn("clips", line)                                      # not the line of a batch that is in the inbox
+        r = self.cli("inbox", "--json")
+        mine = next(x for x in json.loads(r.stdout) if x["id"] == b)
+        self.assertEqual((mine["status"], mine["current"]["name"], mine["complete"]), ("uploading", "VID00001.mov", 1))
+        for name in ("VID00001.mov", "VID00002.mov"):
+            self.c.upload(b, name, CLIP)
+        row = next(x for x in self.api("GET", "/api/inbox")[1] if x["id"] == b)
+        self.assertEqual((row["status"], row["complete"], row["bytes"], row["current"]), ("uploading", 3, row["declared"], None))   # whole, not committed
+        before = ingest.now()
+        told = self.c.commit(b, {log: len(LOG), "VID00001.mov": len(CLIP), "VID00002.mov": len(CLIP), "import.json": len(sidecar)})
+        rows = [x for x in self.api("GET", "/api/inbox")[1] if x["id"] == b]
+        self.assertEqual([(x["status"], x["clips"], x["logs"]) for x in rows], [("pending", 2, 1)])                   # the one batch, in the inbox
+        self.assertNotIn("committed_at", told)                               # the inbox's, not something a device hears
+        self.assertNotIn("committed_at", next(x for x in self.c.json("GET", "/drop/batches")[1] if x["id"] == b))
+        at = rows[0]["committed_at"]
+        self.assertLessEqual(before, datetime.fromisoformat(at))
+        self.assertLessEqual(datetime.fromisoformat(at), ingest.now())
+        self.assertEqual(self.db.batch(b)["committed_at"], at)
+        self.assertIn(b, [x["id"] for x in Remote(self.url).batches()])
 
     def test_a_piece_cut_off_is_kept_and_resumed(self):
         """The phone left the network in the middle of a piece: the bytes that arrived are there, the next PATCH
@@ -699,6 +779,29 @@ class InProcessTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         return up, s
+
+    def test_the_inbox_names_the_file_a_piece_is_arriving_on(self):
+        """#112: the server sees the pieces, so the file in flight is the one a piece is on, also when its sender has
+        said nothing for a while; once the sender is gone, that file is arriving no more."""
+        b = "20261011-100000-inflt"
+        up, s = self.half_sent(b)
+        f = self.staged(b, "VID00001.mov")
+        old = time.time() - 600
+        for p in (f, f.parent, f.parent.parent, f.parent.parent / "lengths.json"):
+            os.utime(p, (old, old))                                          # nothing was written for ten minutes
+        row = next(x for x in self.c.json("GET", "/api/inbox")[1] if x["id"] == b)
+        self.assertEqual((row["status"], row["current"], row["complete"], row["files"]),
+                         ("uploading", {"name": "VID00001.mov", "bytes": 300, "declared": 1000}, 0, 1))
+        s.close()
+        for _ in range(200):
+            if not drop._busy:
+                break
+            time.sleep(0.02)
+        for p in (f, f.parent, f.parent.parent, f.parent.parent / "lengths.json"):
+            os.utime(p, (old, old))
+        row = next(x for x in self.c.json("GET", "/api/inbox")[1] if x["id"] == b)
+        self.assertIsNone(row["current"])
+        self.assertGreaterEqual(row["quiet"], 599)
 
     def test_the_device_come_back_takes_its_file_over(self):
         """The phone is back on the Wi-Fi within the minute and sends the next piece. Its old connection is still

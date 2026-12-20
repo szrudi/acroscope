@@ -178,3 +178,13 @@ And, by the names they came in under:
 | `repaired` | rebuilt from a recording that never finished |
 
 `automatch` is there when the batch's last automatch failed: its exit code.
+
+Beside its `result`, a batch carries its times:
+
+| Key | When |
+|---|---|
+| `committed_at` | a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox); a pushed batch has none |
+| `started_at` | ingest began with it, the last time |
+| `finished_at` | ingest was done with it, or failed in it; a batch failed by a restart of the server keeps the time it had |
+
+From `committed_at` to `finished_at` is what the batch waited and what ingest took.

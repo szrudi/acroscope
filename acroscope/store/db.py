@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, status TEXT NOT NULL, session TEXT, date TEXT, started_at TEXT, finished_at TEXT,
   error TEXT, progress TEXT, result TEXT,
   device TEXT,    -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
+  committed_at TEXT,   -- when its device committed it into the inbox; NULL = pushed (a push has no such moment)
   retried TEXT);  -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
 -- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
 -- with the id it got and the session it is in (a move takes the row along), a log by its name in blackbox/, and a
@@ -134,7 +135,7 @@ class Db:
             if col not in have:
                 self.c.execute(f"ALTER TABLE videos ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batches)")}
-        for col in ("result", "device", "retried"):
+        for col in ("result", "device", "retried", "committed_at"):
             if col not in have:
                 self.c.execute(f"ALTER TABLE batches ADD COLUMN {col} TEXT")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batch_clips)")}
@@ -648,7 +649,7 @@ class Db:
         return batches
 
     def set_batch(self, batch: str, **fields) -> None:
-        allowed = {"status", "session", "date", "started_at", "finished_at", "error", "progress", "result", "device"}
+        allowed = {"status", "session", "date", "started_at", "finished_at", "error", "progress", "result", "device", "committed_at"}
         cols = {k: (json.dumps(v) if k in ("progress", "result") and v is not None else v) for k, v in fields.items() if k in allowed}
         self.c.execute("INSERT OR IGNORE INTO batches (id, status) VALUES (?, 'pending')", (batch,))
         if cols:

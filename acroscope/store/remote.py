@@ -138,7 +138,9 @@ class Remote:
         return dest
 
     def batches(self) -> list[dict]:
-        return self._call("GET", "/api/inbox")
+        """The batches the server's database has. Its inbox also lists what a device is still uploading: staged
+        there, no batch of the store's yet."""
+        return [b for b in self._call("GET", "/api/inbox") if b.get("status") != "uploading"]
 
     def devices(self) -> list[dict]:
         return self._call("GET", "/api/devices")["devices"]
