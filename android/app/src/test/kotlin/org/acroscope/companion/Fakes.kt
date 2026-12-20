@@ -91,17 +91,23 @@ class InlineRunner : Runner {
 }
 
 class FakeDrop : Drop {
-    val calls = mutableListOf<String>()
+    /** What was asked of the server, in order. A job adds to it in its thread while a test reads it in its own. */
+    val calls: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
     val statuses = mutableMapOf<String, ServerStatus>()
     var fail: IOException? = null
     var recent = listOf("home")
-    private fun call(what: String) { calls += what; fail?.let { throw it } }
+    /** An upload says it has begun and waits for this to open: a run under way, for a test to look at meanwhile. */
+    var hold: java.util.concurrent.CountDownLatch? = null
+    /** Every call waits for this to open before it is answered: a server slow to say its first word. */
+    var slow: java.util.concurrent.CountDownLatch? = null
+    private fun call(what: String) { calls += what; slow?.await(); fail?.let { throw it } }
     override fun device(): Device { call("device"); return Device("d0123456789", "field phone", 1L shl 30, 0, 4L shl 30) }
     override fun events(): List<String> { call("events"); return recent }
     override fun batches(): Map<String, ServerStatus> { call("batches"); return statuses.toMap() }
     override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
         call("upload $batch $name")
         if (stop()) throw DropStopped()
+        hold?.let { progress(0); it.await(); if (stop()) throw DropStopped() }
         progress(file.length())
     }
     override fun put(batch: String, name: String, bytes: ByteArray) = call("put $batch $name")
