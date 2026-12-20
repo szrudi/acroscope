@@ -141,7 +141,7 @@ class WholeTest(_Prep):
         elsewhere = self.staged("elsewhere.bbl")
         long = HEAD + b"\x01" * (len(str(elsewhere)) - len(HEAD))           # a link is as long as what it names
         f = self.put(NAME, long)
-        self.put("elsewhere.bbl", long + b"more")
+        self.put("elsewhere.bbl", long)                                      # and what it names is as long as was declared
         self.assertEqual([x["name"] for x in drop.whole_files()], [NAME, "elsewhere.bbl"])
         f.unlink()
         self.assertEqual([x["name"] for x in drop.whole_files()], ["elsewhere.bbl"])   # declared, and not here
@@ -192,9 +192,9 @@ class WholeTest(_Prep):
 
 
     def test_two_devices_under_one_batch_id(self):
-        self.put(NAME, LOG, B, OTHER)
-        self.put(NAME, LOG, B, DEV)
-        self.assertEqual([(f["device"], f["batch"]) for f in drop.whole_files()], [(DEV, B), (OTHER, B)])
+        self.put("a.bbl", LOG, B, OTHER)
+        self.put("b.bbl", LOG, B, DEV)
+        self.assertEqual([(f["device"], f["batch"], f["name"]) for f in drop.whole_files()], [(DEV, B, "b.bbl"), (OTHER, B, "a.bbl")])   # a device's together
 
     def test_a_file_longer_than_it_was_declared_is_not_whole(self):
         f = self.put(NAME, LOG)
@@ -218,9 +218,10 @@ class PrepareTest(_Prep):
     def test_a_whole_log_is_decoded_into_the_prep_folder(self):
         f = self.put(NAME, LOG)
         self.assertEqual([x["name"] for x in prepare.waiting()], [NAME])
-        said = []
+        said, rows = [], list(self.db.c.iterdump())
         rec = prepare.prepare(DEV, B, NAME, progress=said.append)
         self.assertEqual(rec, {"v": prepare.VERSION, "index": blackbox.INDEX_VERSION, "name": NAME, "fingerprint": self.print_of(f)})
+        self.assertEqual(list(self.db.c.iterdump()), rows)                   # nothing written to the database
         self.assertEqual(self.tree(self.cache), [f"prep", f"prep/{DEV}", f"prep/{DEV}/{B}", f"prep/{DEV}/{B}/{NAME}", f"prep/{DEV}/{B}/{NAME}/arms",
                                                  f"prep/{DEV}/{B}/{NAME}/arms/arm-01.bin", f"prep/{DEV}/{B}/{NAME}/arms/arm-02.bin",
                                                  f"prep/{DEV}/{B}/{NAME}/arms/arms.json", f"prep/{DEV}/{B}/{NAME}/prep.json"])   # nothing in the cache's own arms/
@@ -392,18 +393,19 @@ class PrepareTest(_Prep):
 
     def test_nothing_is_prepared_on_a_cache_disk_short_of_room(self):
         self.put(NAME, LOG)
-        free = shutil.disk_usage(self.tmp.name).free
-        with mock.patch.object(prepare, "PREP_MIN_FREE", free * 2):
-            self.assertFalse(prepare.room())
-            self.assertIsNone(prepare.prepare(DEV, B, NAME))
-        self.assertEqual(self.tree(self.cache), [])                          # not a folder made for it
-        with mock.patch.object(prepare, "PREP_MIN_FREE", free // 2):
-            self.assertTrue(prepare.room())                                  # asked of the disk the cache will be on, before it is there
-            self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
-        with mock.patch.object(prepare.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1000)) as asked, \
-                mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
-            self.assertTrue(prepare.room())                                  # the room kept free is there: just enough is enough
-            asked.assert_called_once_with(self.cache)
+        with mock.patch.object(prepare.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1000)) as asked:
+            with mock.patch.object(prepare, "PREP_MIN_FREE", 1001):
+                self.assertFalse(prepare.room())
+                self.assertIsNone(prepare.prepare(DEV, B, NAME))
+            self.assertEqual(self.tree(self.cache), [])                      # not a folder made for it
+            asked.assert_called_with(Path(self.tmp.name))                    # asked of the disk the cache will be on, before it is there
+            with mock.patch.object(drop, "CACHE_DIR", self.cache / "not" / "there" / "yet"), mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
+                self.assertTrue(prepare.room())                              # the room kept free is there: just enough is enough
+            asked.assert_called_with(Path(self.tmp.name))                    # however deep the folder that is not there
+            with mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
+                self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
+                self.assertTrue(prepare.room())
+                asked.assert_called_with(self.cache)                         # and of the cache itself once it is there
 
     def test_what_was_prepared_under_another_version_is_prepared_again(self):
         self.put(NAME, LOG)
@@ -423,10 +425,10 @@ class PrepareTest(_Prep):
         batch = self.cache / "prep" / DEV / B
         self.put(NAME, LOG)
         self.put("other.bbl", OTHER_LOG)
-        left = batch / f".{NAME}.abcd1234"
+        left = batch / f".{NAME}.ab_d1234"
         (left / "arms").mkdir(parents=True)
         (left / "arms" / "arm-01.bin").write_bytes(b"half")
-        near = batch / f".{NAME}.abcdefgh.bbl.abcd1234"                       # another file's, whose name begins as this one's work does
+        near = batch / f".{NAME}.abcdefgh.bbl.ab_d1234"                       # another file's, whose name begins as this one's work does
         near.mkdir()
         self.assertEqual([f["name"] for f in prepare.waiting()], [NAME, "other.bbl"])
         self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
@@ -435,10 +437,14 @@ class PrepareTest(_Prep):
         self.assertEqual([p.name for p in batch.iterdir()], [near.name])
         drop.terminate(DEV, B, "other.bbl")
         self.assertFalse((self.cache / "prep").exists())
+        odd = "dump (1.bbl"                                                  # a file's name is no pattern
+        (self.cache / "prep" / DEV / LATER / f".{odd}.ab_d1234").mkdir(parents=True)
+        drop.unprepare(DEV, LATER, odd)
+        self.assertFalse((self.cache / "prep").exists())
 
     def test_a_preparation_the_server_gave_up_on_is_noted_as_failed(self):
         f = self.put(NAME, LOG)
-        left = self.cache / "prep" / DEV / B / f".{NAME}.abcd1234"
+        left = self.cache / "prep" / DEV / B / f".{NAME}.ab_d1234"
         left.mkdir(parents=True)
         prepare.failed(DEV, B, NAME, self.print_of(f), "the decode took over 300 s " + "x" * 300)
         rec = json.loads((self.prep() / "prep.json").read_text())
@@ -767,18 +773,23 @@ class CleanupTest(_Prep):
         a look the other way round can find it in neither."""
         self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
-        real = os.path.lexists
+        real, met = os.path.lexists, []
 
         def lexists(p):
             there = real(p)
-            if Path(p) == self.inbox / B and not there:
+            if Path(p) == self.inbox / B and not there and not met:          # once: the commit asks the same of the inbox
+                met.append(p)
                 self.commit(NAME)                                            # right after the inbox was looked at
             return there
         with mock.patch.object(drop.os.path, "lexists", lexists):
             self.assertEqual(drop.expire(log=lambda m: None), [])
         self.assertEqual(len(self.tree(self.prep())), 5)
-        ingest.process_batch(B, log=lambda m: None) if (self.inbox / B).is_dir() else None
-        self.assertEqual(self.children, [])                                  # and ingest takes it, when the commit comes
+        if not met:
+            self.commit(NAME)                                                # the staging was looked at first: the commit comes after
+        said = []
+        ingest.process_batch(B, log=said.append)
+        self.assertIn(f"{B}: {NAME}: decoded ahead", said)                   # and ingest takes what the housekeeping left
+        self.assertEqual(self.children, [])
 
     def test_the_housekeeping_goes_batch_by_batch(self):
         """What was prepared for a batch that is gone goes, though its device has another one staged."""
@@ -945,8 +956,33 @@ class BackgroundTest(_Prep):
             self.put("b.bbl", OTHER_LOG)
             self.assertFalse(self.jobs.prepare_staged())
             self.assertFalse(self.jobs.prepare_staged())
-        self.assertEqual(said.call_count, 1)                                 # said again, once
+            self.assertEqual(said.call_count, 1)                             # said again, once
+            drop.terminate(DEV, B, "b.bbl")                                  # the log that was held back is taken back
+            self.assertFalse(self.jobs.prepare_staged())
+            self.put("c.bbl", OTHER_LOG)
+            self.assertFalse(self.jobs.prepare_staged())
+            self.assertEqual(said.call_count, 2)                             # another log held back is said for itself
         self.assertEqual(len(self.ran), 1)
+
+    def test_a_child_that_found_no_room_itself_is_tried_when_there_is_room(self):
+        """The server asks for room and so does the child: the disk can fill between the two. The child then leaves
+        nothing and ends well, and the file is one held back, not one tried."""
+        self.put("a.bbl", LOG)
+        short = []
+
+        def child(*a):
+            short.append(mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62))   # the disk fills as the child starts
+            short[0].start()
+            self.addCleanup(short[0].stop)
+            return 0
+        self.child = child
+        with mock.patch("builtins.print"):
+            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())                     # short of room: held back
+            short[0].stop()
+            self.child = lambda *a: 0
+            self.assertTrue(self.jobs.prepare_staged())                      # room again: tried
+        self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")] * 2)
 
     def test_the_loop_takes_that_turn(self):
         turns, sleeps = [], []
@@ -958,8 +994,12 @@ class BackgroundTest(_Prep):
             sleeps.append(s)
             if len(sleeps) == 2:                                             # twice round, whatever was done in them
                 raise Stop
+        def turn():
+            turns.append(1)
+            if len(turns) > 5:                                               # a loop that does not sleep between its turns
+                raise Stop
         with mock.patch.object(self.jobs, "first_start", lambda: None), mock.patch.object(self.jobs, "scan_all", lambda: None), \
-                mock.patch.object(self.jobs, "inbox_turn", lambda: turns.append(1)), mock.patch.object(self.jobs.time, "sleep", sleep), \
+                mock.patch.object(self.jobs, "inbox_turn", turn), mock.patch.object(self.jobs.time, "sleep", sleep), \
                 mock.patch.object(self.jobs.threading, "Thread", lambda target, **k: types.SimpleNamespace(start=target)), \
                 mock.patch("builtins.print"), self.assertRaises(Stop):
             self.jobs.background_scans()

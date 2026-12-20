@@ -322,10 +322,10 @@ def decode_into(path: Path, folder: Path, progress=None) -> dict:
 
 def adopt(folder: Path, path: Path) -> bool:
     """The arms in `folder`, decoded (decode_into) from the log now at `path` in blackbox/, moved to where the cache
-    holds that log's. False, and the cache as it was, when they are not this version's, when they were decoded under
+    holds that log's. False, and no index added, when they are not this version's, when they were decoded under
     another name (every arm carries its log's), when the cache has an index for the name already (index_bbl goes
-    by that one, adopted arms or not), or when the cache cannot take them. Whether the bytes are the same is the
-    caller's to know."""
+    by that one, adopted arms or not), or when the cache cannot take them (what a cut-short decode left in the slot
+    may be gone by then: index_bbl makes the folder anew). Whether the bytes are the same is the caller's to know."""
     def index(d: Path) -> dict:
         try:
             idx = json.loads((d / "arms.json").read_text())

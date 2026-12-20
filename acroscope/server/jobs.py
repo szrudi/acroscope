@@ -235,8 +235,8 @@ def prepare_staged() -> bool:
 
     A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
     a server started later does not try it either; one that left nothing at all is not started again by this
-    server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room, and tried
-    when there is room again."""
+    server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room (the child
+    asks too: the disk can fill between the two), and tried when there is room again."""
     global _no_room
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
@@ -258,7 +258,10 @@ def prepare_staged() -> bool:
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
             prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
+        elif not prepare.room():
+            _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
         return True
+    _no_room = False                                # nothing is held back any more: the next one that is, is said
     return False
 
 
