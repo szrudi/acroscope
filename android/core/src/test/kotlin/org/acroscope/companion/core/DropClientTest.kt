@@ -41,6 +41,52 @@ class DropClientTest {
         if (bytes.isNotEmpty()) responseBody.write(bytes)
     }
 
+    @Test
+    fun `declaring a file says its name and its length, and sends nothing of it`() {
+        val said = mutableListOf<String?>()
+        respond = { x, _ ->
+            said += x.requestHeaders.getFirst("Upload-Length")
+            said += x.requestHeaders.getFirst("Upload-Metadata")
+            x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+        }
+        client.declare(b, "VID00001.mov", 250)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests)
+        assertEquals(listOf<String?>("250", "filename " + java.util.Base64.getEncoder().encodeToString("VID00001.mov".toByteArray())), said)
+    }
+
+    @Test
+    fun `declaring over another file staged under the name takes that one back first`() {
+        var posts = 0
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> if (posts++ == 0) x.answer(409, body = """{"error": "VID00001.mov: already declared with 300 bytes"}""")
+                          else x.answer(201, mapOf("Location" to "/drop/batches/$b/files/VID00001.mov"))
+                "DELETE" -> x.answer(204)
+                else -> x.answer(405)
+            }
+        }
+        client.declare(b, "VID00001.mov", 250)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-", "DELETE /drop/batches/$b/files/VID00001.mov at=-", "POST /drop/batches/$b/files at=-"), requests)
+    }
+
+    @Test
+    fun `a batch id that is spent is said when a file of it is declared`() {
+        respond = { x, _ ->
+            if (x.requestMethod == "POST") x.answer(409, body = """{"error": "$b: a batch by that id was already handed in"}""") else x.answer(404, body = """{"error": "not declared"}""")
+        }
+        val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+        assertEquals(409, e.status)
+        assertTrue("already handed in" in e.message!!, e.message)
+    }
+
+    @Test
+    fun `a drop with no room refuses the declaring, and nothing is taken back for it`() {
+        respond = { x, _ -> x.answer(507, body = """{"error": "the drop is full"}""") }
+        val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+        assertEquals(507 to "the drop is full", e.status to e.message)
+        assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests)
+    }
+
     /** A server that takes pieces, with `patch` deciding each PATCH: the status and where the file then ends. */
     private fun serve(patch: (at: Long, n: Int) -> Pair<Int, Long>) {
         var here = 0L

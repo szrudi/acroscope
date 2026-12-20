@@ -25,9 +25,11 @@ sealed interface UploadResult {
  * Handing the pending batches to the server and following them there. Batches go up oldest first and a failure
  * stops the run, so they arrive in the order they were made (ingest numbers a day's clips in that order). Nothing
  * about an upload is remembered here: a run sends everything pending again, and the client asks the server where
- * each file ends before it sends a byte. The sidecar goes last and whole, so an event or a date changed after a
- * first try is what the server gets. The phone's copy of a batch is deleted when the server reports the batch
- * done, not when the upload ends.
+ * each file ends before it sends a byte. Before a batch's first byte the server hears what the batch is called (its
+ * sidecar) and what it holds (every file declared with its length): its inbox shows the batch arriving with its whole
+ * size, and a drop with no room for it says so then, not an hour into the upload. The sidecar goes again last and
+ * whole, so an event or a date changed meanwhile is what the server gets. The phone's copy of a batch is deleted
+ * when the server reports the batch done, not when the upload ends.
  *
  * Collecting goes on while a run sends: a file that joins a batch before it is closed goes up with it, one that
  * comes later starts another batch, which the same run sends after it. A batch is closed only once every file it
@@ -48,10 +50,11 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
         // the bytes sent so far and the bytes still to send: a file collected meanwhile makes the total grow
         fun total() = before + store.now.pending.sumOf { b -> b.items.filterNot { it in sent[b.id].orEmpty() }.sumOf { it.size } }
 
-        /** One batch handed in: its files until none is left unsent, then closed, its sidecar, the commit. False
-         *  when it is gone meanwhile (discarded on the phone). */
+        /** One batch handed in: what it is called and what it holds, its files until none is left unsent, then
+         *  closed, its sidecar as it is then, the commit. False when it is gone meanwhile (discarded on the phone). */
         fun handIn(server: Drop, id: String): Boolean {
             val mine = sent.getOrPut(id) { mutableSetOf() }
+            var named = false
             while (true) {
                 // what is left to send, and the close when nothing is, decided in one change of the state: a file
                 // placed by a collect comes before it (and is sent) or after it (and starts another batch)
@@ -64,8 +67,19 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                 }
                 val batch = b ?: return false
                 if (left.isEmpty()) break
-                for (i in left.sortedWith(compareBy({ it.kind != Kind.LOG }, { it.name }))) {      // the logs first: small, and ingest wants them first
-                    if (store.now.batch(id)?.items?.contains(i) != true) continue                    // taken out meanwhile
+                val inOrder = left.sortedWith(compareBy({ it.kind != Kind.LOG }, { it.name }))      // the logs first: small, and ingest wants them first
+                fun held(i: Item) = store.now.batch(id)?.items?.contains(i) == true                  // not taken out meanwhile
+                if (stop()) throw DropStopped()                                                      // told before a batch begins: the server hears nothing of it
+                for (i in inOrder) if (held(i)) broken(batch, i)?.let { throw Broken(it) }            // nor of one that is not what was collected
+                if (!named) {                                                                         // once a run; the one that counts goes last
+                    server.put(id, Names.SIDECAR, batch.sidecar(store.now.settings.device).toByteArray())
+                    named = true
+                }
+                // every file not yet sent, with its length, before the first of them goes: one that joined the batch
+                // later is declared in the round that sends it
+                for (i in inOrder) if (held(i)) server.declare(id, i.name, i.size)
+                for (i in inOrder) {
+                    if (!held(i)) continue
                     broken(batch, i)?.let { throw Broken(it) }
                     val base = before
                     val all = total()

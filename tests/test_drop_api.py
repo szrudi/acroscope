@@ -250,6 +250,38 @@ class DropApiTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("already handed in", json.loads(body)["error"])
 
+    def test_a_batch_declared_whole_before_its_first_byte(self):
+        """#112: the app says what a batch is called and declares every file before it sends one, then sends the
+        sidecar again last. The same requests in another order: the room is kept from the declaring on, each file
+        goes up from its first byte, the sidecar sent last is the one that counts, and a file declared and never
+        sent is left out by the commit."""
+        b = batch_id()
+        early = json.dumps({"date": "2026-10-11", "session": "park"}).encode()
+        last = json.dumps({"date": "2026-10-12", "session": "whoop race"}).encode()
+        log = "BTFL_BLACKBOX_LOG_OTTO_20261011_183000_BETAFPVG473_V2.bbl"
+        before = self.c.json("GET", "/drop/device")[1]["staged"]
+        self.c.upload(b, "import.json", early)
+        ups = {name: self.c.create(b, name, n) for name, n in ((log, len(LOG)), ("VID00001.mov", len(CLIP)), ("VID00002.mov", 9000))}
+        self.assertEqual(self.c.json("GET", "/drop/device")[1]["staged"], before + len(early) + len(LOG) + len(CLIP) + 9000)   # all of it counts from now on
+        self.assertEqual({name: self.c.offset(up) for name, up in ups.items()}, {log: 0, "VID00001.mov": 0, "VID00002.mov": 0})
+        self.assertEqual(json.loads((self.staged(self.dev, b).parent / "lengths.json").read_text()),
+                         {"import.json": len(early), log: len(LOG), "VID00001.mov": len(CLIP), "VID00002.mov": 9000})
+        status, out = self.c.json("POST", f"/drop/batches/{b}/commit", {"files": {log: len(LOG), "VID00001.mov": len(CLIP), "import.json": len(early)}})
+        self.assertEqual(status, 400)                                         # declared is not sent
+        self.assertIn(f"{log}: 0 of {len(LOG)} bytes", out["error"])
+        for name, data in ((log, LOG), ("VID00001.mov", CLIP)):
+            self.assertEqual(self.c.upload(b, name, data, piece=3000), ups[name])     # declared again by the upload itself: the same file
+        self.assertEqual(self.c.request("DELETE", upload_url(b, "import.json"))[0], 204)   # the sidecar again, as the app replaces it
+        self.c.upload(b, "import.json", last)
+        r = self.c.commit(b, {log: len(LOG), "VID00001.mov": len(CLIP), "import.json": len(last)})
+        self.assertEqual((r["status"], r["clips"], r["logs"]), ("pending", 1, 1))
+        d = self.data / "inbox" / b
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([".done", log, "VID00001.mov", "import.json"]))   # VID00002.mov never came
+        self.assertEqual(json.loads((d / "import.json").read_text()), {"date": "2026-10-12", "session": "whoop race"})
+        self.assertEqual((d / "VID00001.mov").read_bytes(), CLIP)
+        self.assertFalse((self.data / "drop" / self.dev["id"] / b).exists())
+        self.assertEqual(self.c.json("GET", "/drop/device")[1]["staged"], before)   # and its room is free again
+
     def test_a_piece_cut_off_is_kept_and_resumed(self):
         """The phone left the network in the middle of a piece: the bytes that arrived are there, the next PATCH
         starts after them."""

@@ -108,6 +108,7 @@ class FakeDrop : Drop {
     // the answer is in place before the call is on record: a test that waits for the call may then change the answer
     override fun commit(batch: String, files: Map<String, Long>): ServerStatus = ServerStatus("pending").also { statuses[batch] = it; call("commit $batch") }
     override fun retry(batch: String): ServerStatus = ServerStatus("pending").also { statuses[batch] = it; call("retry $batch") }
+    override fun declare(batch: String, name: String, length: Long) = call("declare $batch $name")
 }
 
 /** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. */

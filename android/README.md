@@ -69,6 +69,11 @@ What it does now (0.3):
   or still on them); the rest are behind **Show N more…**. A finished batch says what became of it since, each time
   the server is asked: the session its clips are in now (merged or moved on the server), and how many were deleted
   there since or were too short to keep (under 8.5 s: the server binned them).
+- **The server knows a batch before its first byte**: a run first says what the batch is called (its sidecar) and
+  declares every file it holds with its length, then sends them. The server's inbox shows the batch arriving with
+  its whole size and its event; a drop with no room for the batch says so then, not an hour into the upload. A
+  file that joins the batch later is declared when its turn comes. The sidecar goes again last: an event or a date
+  changed meanwhile is what the server files the batch under.
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
   screen; what went wrong stays until the next try.
@@ -95,7 +100,7 @@ What it does now (0.3):
   (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
-- **The version** is the last line of the screen (`version 0.3.15-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.17-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 
