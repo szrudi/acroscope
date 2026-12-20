@@ -59,10 +59,7 @@ What it does now (0.3):
   hand. It keeps a name in the Configurator's pattern; under another name it is named from its own header.
 - **Change it before it goes up**: the event, the date (it defaults to the day of the first collect), a file out,
   the whole batch away.
-- **Upload**: every pending batch, oldest first, resumable from the last byte the server has. Stopped by the phone,
-  it lets go of the piece on its way at once; the server keeps what arrived of it. The app speaks HTTP/1.1 to the
-  server for that: a request given up closes its connection there, and so frees a piece the network no longer
-  takes. Collecting goes on
+- **Upload**: every pending batch, oldest first, resumable from the last byte the server has. Collecting goes on
   meanwhile: a file that joins a batch before its last file is up goes with it; once a batch is closed for handing
   in, what comes after starts another batch, which the same run sends next. A batch whose commit the server took
   but whose answer was lost is found handed in by the next run. The phone's copy of a
@@ -72,6 +69,12 @@ What it does now (0.3):
   or still on them); the rest are behind **Show N more…**. A finished batch says what became of it since, each time
   the server is asked: the session its clips are in now (merged or moved on the server), and how many were deleted
   there since or were too short to keep (under 8.5 s: the server binned them).
+- **The server knows a batch before its first byte**: a run first says what the batch is called (its sidecar) and
+  declares every file it holds with its length, then sends them. A server that lists what is arriving shows the
+  batch with its whole size and its event; a drop with no room for the batch says so then, not an hour into the
+  upload. A file that joins the batch later is declared when its turn comes. The sidecar goes again last: an event
+  or a date changed meanwhile is what the server files the batch under. A run that is told to stop declares no
+  further file.
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
   screen; what went wrong stays until the next try.
@@ -82,12 +85,6 @@ What it does now (0.3):
   the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
   the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
   only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
-  With the app on the screen it runs as the button's upload does, in the foreground with the same notification
-  while it sends, and then goes on with the screen off. A run that starts in a pocket is an ordinary job, which a
-  sleeping phone pauses and starts again later: the phone gives the foreground only to an app on the screen. Open
-  the app on such a run and it goes to the foreground from there. A pause is said as one, in the screen's own
-  colour ("paused by the phone; it goes on by itself"), and like any line of a job that ended well it goes when you
-  leave the screen: nothing went wrong and nothing is yours to do. Red is for what went wrong.
 - **Erase the quad by itself** (in Settings): **Start** erases the quad's flash right after it saved and checked the
   log, before it copies the clips, so the quad can come off USB (where it only warms) while they copy. It is the
   button's erase: on the line that saved the log, or, with the app left meanwhile, on a new one to the same quad
@@ -104,7 +101,7 @@ What it does now (0.3):
   (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
-- **The version** is the last line of the screen (`version 0.3.16-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.17-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 
@@ -156,11 +153,7 @@ phone without losing what it holds.
   one (`PluggedInTest`).
 - Only a phone can say: that Android offers the app on the plug, that the card in the reader is found and read
   (`SafCards`), that a flight controller's serial port opens and answers (`UsbSerial`; the protocol above it is
-  tested against a stand-in controller), that the jobs survive leaving the app, how it feels in the hand. That the
-  upload by itself goes on with the screen off: the phone dozes two minutes after it (a Pixel on Android 17) and
-  takes the network from an ordinary job, and the tests show neither that nor a foreground service
-  (`adb shell dumpsys activity services <app id>` lists `SystemForegroundService` while one is up); that a run
-  begun in a pocket goes to the foreground when the app is opened on it. Also:
+  tested against a stand-in controller), that the jobs survive leaving the app, how it feels in the hand. Also:
   whether the card's file times shift with daylight saving or the time zone (every clip would then look new),
   and whether claiming the port (`claimInterface(face, true)`) takes it from the Betaflight app instead of failing.
   Those are checked on a real phone and said so in the PR.
