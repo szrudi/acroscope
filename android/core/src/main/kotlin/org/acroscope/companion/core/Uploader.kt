@@ -17,7 +17,8 @@ sealed interface UploadResult {
     data class Unreachable(val message: String) : UploadResult
     /** The server said no: 401 not paired any more, 507 no room, 409 the batch id is taken. */
     data class Refused(val status: Int, val message: String) : UploadResult
-    /** A batch on the phone is not what was collected (a file gone or changed): nothing of it was sent. */
+    /** A batch on the phone is not what was collected (a file gone or changed): it is not handed in. Seen as the
+     *  batch's turn begins, the server heard nothing of it; seen later, what went up before stays staged. */
     data class Broken(val message: String) : UploadResult
 }
 
@@ -71,13 +72,17 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                 fun held(i: Item) = store.now.batch(id)?.items?.contains(i) == true                  // not taken out meanwhile
                 if (stop()) throw DropStopped()                                                      // told before a batch begins: the server hears nothing of it
                 for (i in inOrder) if (held(i)) broken(batch, i)?.let { throw Broken(it) }            // nor of one that is not what was collected
-                if (!named) {                                                                         // once a run; the one that counts goes last
+                if (!named && inOrder.any { held(it) }) {                                             // once a run, and for a batch that still holds something; the one that counts goes last
                     server.put(id, Names.SIDECAR, batch.sidecar(store.now.settings.device).toByteArray())
                     named = true
                 }
                 // every file not yet sent, with its length, before the first of them goes: one that joined the batch
-                // later is declared in the round that sends it
-                for (i in inOrder) if (held(i)) server.declare(id, i.name, i.size)
+                // later is declared in the round that sends it. A request each, so a run told to stop stops between two
+                for (i in inOrder) {
+                    if (!held(i)) continue
+                    if (stop()) throw DropStopped()
+                    server.declare(id, i.name, i.size)
+                }
                 for (i in inOrder) {
                     if (!held(i)) continue
                     broken(batch, i)?.let { throw Broken(it) }

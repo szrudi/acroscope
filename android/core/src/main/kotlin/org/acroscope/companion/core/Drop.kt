@@ -46,7 +46,8 @@ interface Drop {
     /** A small file sent whole, in place of whatever is staged under its name. */
     fun put(batch: String, name: String, bytes: ByteArray)
     /** A file of a batch said to be coming, with its length, and nothing of it sent: the server then has the batch's
-     *  whole size before its first byte, and keeps the room for it. Said again, it changes nothing. */
+     *  whole size before its first byte, and keeps the room for it. Said again with the same length, it changes
+     *  nothing; with another, what is staged under the name is another file and is taken back first. */
     fun declare(batch: String, name: String, length: Long)
     fun commit(batch: String, files: Map<String, Long>): ServerStatus
     fun retry(batch: String): ServerStatus

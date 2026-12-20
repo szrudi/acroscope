@@ -70,6 +70,22 @@ class DropClientTest {
     }
 
     @Test
+    fun `the file taken back is named as a path can name it`() {
+        val name = "BTFL my quad #2.bbl"                                         // a craft's name goes into its log's
+        var posts = 0
+        respond = { x, _ ->
+            when (x.requestMethod) {
+                "POST" -> if (posts++ == 0) x.answer(409, body = """{"error": "$name: already declared with 300 bytes"}""")
+                          else x.answer(201, mapOf("Location" to "/drop/batches/$b/files/BTFL%20my%20quad%20%232.bbl"))
+                "DELETE" -> x.answer(204)
+                else -> x.answer(405)
+            }
+        }
+        client.declare(b, name, 250)
+        assertEquals("DELETE /drop/batches/$b/files/BTFL%20my%20quad%20%232.bbl at=-", requests[1])
+    }
+
+    @Test
     fun `a batch id that is spent is said when a file of it is declared`() {
         respond = { x, _ ->
             if (x.requestMethod == "POST") x.answer(409, body = """{"error": "$b: a batch by that id was already handed in"}""") else x.answer(404, body = """{"error": "not declared"}""")
@@ -85,6 +101,17 @@ class DropClientTest {
         val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
         assertEquals(507 to "the drop is full", e.status to e.message)
         assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests)
+    }
+
+    @Test
+    fun `only another file under the name is taken back, no other refusal`() {
+        for (status in listOf(400, 401, 413)) {
+            requests.clear()
+            respond = { x, _ -> x.answer(status, body = """{"error": "no"}""") }
+            val e = assertFailsWith<DropException> { client.declare(b, "VID00001.mov", 250) }
+            assertEquals(status, e.status)
+            assertEquals(listOf("POST /drop/batches/$b/files at=-"), requests, "after a $status")
+        }
     }
 
     /** A server that takes pieces, with `patch` deciding each PATCH: the status and where the file then ends. */

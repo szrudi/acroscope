@@ -417,6 +417,73 @@ class UploaderTest {
     }
 
     @Test
+    fun `a run told to stop while a batch's files are declared says no more of them`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10, "VID00002.mov" to 20, "VID00003.mov" to 30)
+        // asked before the batch begins and before each file is declared: told once the first one is
+        val r = uploader.run(stop = { drop.calls.any { it.startsWith("declare") } })
+        assertEquals(UploadResult.Stopped, r)
+        assertEquals(listOf("put $a ${Names.SIDECAR}", "declare $a VID00001.mov"), drop.calls)
+        assertEquals(Stage.PENDING to false, store.now.batch(a)!!.let { it.stage to it.closed })
+        assertEquals(UploadResult.Done(1), uploader.run())                       // the next run takes it up where it was
+        assertEquals(setOf("VID00001.mov", "VID00002.mov", "VID00003.mov", Names.SIDECAR), drop.committed[a]!!.keys)
+    }
+
+    @Test
+    fun `a batch whose last file is taken out as its turn begins is not named to the server`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10)
+        var asked = 0
+        val r = uploader.run(stop = { if (asked++ == 0) Batches(store).remove(a, "VID00001.mov"); false })
+        assertEquals(UploadResult.Done(0), r)
+        assertNull(store.now.batch(a))
+        assertEquals(emptyList<String>(), drop.calls)                            // a name for nothing would sit in the drop for a week
+    }
+
+    @Test
+    fun `a stop that comes when a batch's last file is up does not keep it from being handed in`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10)
+        val r = uploader.run(stop = { drop.staged[a]?.containsKey("VID00001.mov") == true })   // told once the file is with the server
+        assertEquals(UploadResult.Done(1), r)
+        assertEquals(Stage.COMMITTED to true, store.now.batch(a)!!.let { it.stage to it.closed })
+    }
+
+    @Test
+    fun `a file that joins a batch and is not what was collected is not told to the server`() {
+        paired()
+        event("park")
+        batch(a, "park", "VID00001.mov" to 10)
+        drop.onUpload = { name ->
+            if (name == "VID00001.mov") {
+                collector.addLog("dump.bbl", null, ::log)
+                val joined = store.now.batch(a)!!.items.single { it.kind == Kind.LOG }.name
+                File(store.dir(a), joined).writeBytes(ByteArray(3))             // and something writes over it
+            }
+        }
+        val r = uploader.run()
+        val joined = store.now.batch(a)!!.items.single { it.kind == Kind.LOG }.name
+        assertTrue(r is UploadResult.Broken && joined in r.message, r.toString())
+        assertFalse(drop.calls.any { joined in it }, drop.calls.toString())     // looked at before it is declared, in the round it joined too
+        assertNull(drop.committed[a])
+    }
+
+    @Test
+    fun `a batch closed by a run that did not get its commit through is named ahead again`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10)
+        drop.loseAnswer = true
+        uploader.run()
+        drop.handedIn.clear()                                                    // the commit never reached the server
+        drop.loseAnswer = false
+        drop.calls.clear()
+        assertTrue(store.now.batch(a)!!.closed)
+        assertEquals(UploadResult.Done(1), uploader.run())
+        assertEquals(listOf("put $a ${Names.SIDECAR}", "declare $a VID00001.mov", "upload $a VID00001.mov", "put $a ${Names.SIDECAR}", "commit $a"),
+            drop.calls.filter { it != "batches" })
+    }
+
+    @Test
     fun `the server hears what a batch is called and what it holds before its first byte`() {
         paired()
         batch(a, "whoop race", "VID00002.mov" to 20, "x.bbl" to 5, "VID00001.mov" to 10)
@@ -429,7 +496,8 @@ class UploaderTest {
             }
         }
         assertEquals(UploadResult.Done(1), uploader.run())
-        assertEquals("whoop race", Json.parseToJsonElement(called!!).jsonObject["session"]!!.jsonPrimitive.content)
+        val ahead = Json.parseToJsonElement(called!!).jsonObject
+        assertEquals(listOf("2026-12-12", "whoop race", "field phone"), listOf("date", "session", "host").map { ahead[it]!!.jsonPrimitive.content })
         assertEquals(mapOf("x.bbl" to 5L, "VID00001.mov" to 10L, "VID00002.mov" to 20L), holds)
     }
 
