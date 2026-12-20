@@ -6,6 +6,7 @@ root); skipped where the browser is not there, so the suite still runs anywhere.
 the installed app's own viewport on the phone, and how a gesture feels."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -281,6 +282,150 @@ class PlayerTest(unittest.TestCase):
           return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.innerText])); }""")
         self.assertIn("automatch failed (exit 1)", rows[b])
         self.assertNotIn("automatch", rows[ok])
+
+    def stage(self, device: str, batch: str, files: dict, quiet: float = 0, sidecar: dict | None = None, lengths: str | None = None) -> None:
+        """A batch as the drop stages one, {name: (bytes here, bytes declared)}: sparse files of those sizes and the
+        list of what was declared, last touched `quiet` seconds ago."""
+        d = self.data / "drop" / device / batch
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "files").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.data / "drop", True)
+        declared = {name: n for name, (_, n) in files.items()}
+        for name, (here, _) in files.items():
+            with open(d / "files" / name, "wb") as f:
+                f.truncate(here)
+        if sidecar is not None:
+            (d / "files" / "import.json").write_text(json.dumps(sidecar))
+            declared["import.json"] = (d / "files" / "import.json").stat().st_size
+        (d / "lengths.json").write_text(lengths if lengths is not None else json.dumps(declared))
+        at = time.time() - quiet
+        for f in (d, *d.rglob("*")):
+            os.utime(f, (at, at))
+
+    def inbox_rows(self, page) -> dict:
+        """The inbox tab's rows as they are drawn, the tab shown (a pane not shown has no layout to measure)."""
+        return page.evaluate("""async () => {
+          if (phoneQuery.matches) showMTab('inbox'); else document.querySelector('.tab[data-tab=inbox]').click();
+          await renderInbox();
+          return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent + ' ' + (e.dataset.device || ''), {
+            text: e.innerText, fits: e.scrollWidth <= e.clientWidth, right: e.getBoundingClientRect().right, inner: innerWidth,
+            bar: e.querySelector('.pg i') ? e.querySelector('.pg i').style.width : null, state: e.querySelector('.st').textContent}]));
+        }""")
+
+    def test_the_inbox_shows_a_batch_that_is_still_uploading(self):
+        """#112: a batch a device is sending through the drop is in the inbox tab before its commit: whose it is,
+        the session its sidecar plans, how many files are whole, the bytes here of the bytes declared with a bar, and
+        the file arriving. It counts as open. On the desktop and on the phone, where nothing spills out of the row."""
+        from acroscope.store.db import Db
+        db = Db(self.root / "t.db")
+        dev = db.add_device("Rudi's Pixel")["id"]
+        b = "20261219-101500-ab12"
+        for size in (DESKTOP, PHONE):
+            with self.subTest(size=size["viewport"]["width"]):
+                page = self.open("2026-10-13-phone", size)
+                before = page.evaluate("async () => { await renderInbox(); return $('#inboxCount').textContent; }")
+                self.stage(dev, b, {"x.bbl": (2_000_000, 2_000_000), "VID00059.mov": (400_000_000, 400_000_000), "VID00060.mov": (398_000_000, 398_000_000),
+                                    "VID00061.mov": (400_000_000, 1_000_000_000), "VID00062.mov": (0, 1_600_000_000)},
+                           sidecar={"date": "2026-12-19", "session": "park"})
+                row = self.inbox_rows(page)[f"{b} {dev}"]
+                lines = [" ".join(x.split()) for x in row["text"].splitlines() if x.strip()]
+                self.assertEqual(lines, ["20261219-101500-ab12 uploading from Rudi's Pixel → 2026-12-19-park (planned)",
+                                         "3 of 5 files · 1.2 of 3.4 GB · VID00061.mov 40 %"])
+                self.assertEqual((row["state"], row["bar"]), ("uploading", "35%"))
+                self.assertTrue(row["fits"] and row["right"] <= row["inner"] + 0.5, row)
+                count = lambda text: int(text.strip("()") or 0)
+                self.assertEqual(count(page.evaluate("() => $('#inboxCount').textContent")), count(before) + 1)      # open, like a batch arriving
+                shutil.rmtree(self.data / "drop")
+                self.assertNotIn(f"{b} {dev}", self.inbox_rows(page))
+                self.assertEqual(page.evaluate("() => $('#inboxCount').textContent"), before)
+
+    def test_the_inbox_says_when_an_upload_has_stopped(self):
+        """With no file arriving, the row says for how long nothing came, and from a day on when the batch is dropped.
+        Two devices under one id are two rows; a device no row knows is shown by its id; a batch whose list of
+        lengths cannot be read is a row of nothing, not a broken one."""
+        from acroscope.store.db import Db
+        db = Db(self.root / "t.db")
+        one, two = db.add_device("field phone")["id"], db.add_device("spare phone")["id"]
+        b = "20261219-090000-st0p"
+        self.stage(one, b, {"VID00001.mov": (300_000, 1_000_000)}, quiet=3 * 3600 + 120)
+        self.stage(two, b, {"VID00001.mov": (700_000, 1_000_000), "VID00002.mov": (0, 12_400_000)}, quiet=2 * 86400 + 3600)
+        self.stage("d00000000aa", "20261219-091000-n0ne", {"VID00001.mov": (5_000, 5_000)}, quiet=20)       # under a minute still at the second size's look
+        self.stage("d00000000aa", "20261219-092000-l0st", {"VID00001.mov": (5_000, 5_000)}, quiet=9 * 86400, lengths='{"VID00001.mov": 5')
+        for size in (DESKTOP, PHONE):
+            with self.subTest(size=size["viewport"]["width"]):
+                rows = self.inbox_rows(self.open("2026-10-13-phone", size))
+                text = lambda key: [" ".join(x.split()) for x in rows[key]["text"].splitlines() if x.strip()]
+                self.assertEqual(text(f"{b} {one}"), ["20261219-090000-st0p uploading from field phone", "0 of 1 files · 0.3 of 1.0 MB", "nothing for 3 h"])
+                self.assertEqual(text(f"{b} {two}"), ["20261219-090000-st0p uploading from spare phone", "0 of 2 files · 0.7 of 13.4 MB",
+                                                      "nothing for 2 days, dropped in 5 days"])
+                self.assertEqual(text("20261219-091000-n0ne d00000000aa"), ["20261219-091000-n0ne uploading from d00000000aa", "1 of 1 files · 5.0 of 5.0 kB"])
+                self.assertEqual(text("20261219-092000-l0st d00000000aa"), ["20261219-092000-l0st uploading from d00000000aa", "0 of 0 files · 0.0 of 0.0 kB",
+                                                                            "nothing for 9 days, dropped by the next housekeeping"])
+                self.assertEqual(rows["20261219-092000-l0st d00000000aa"]["bar"], "0%")
+                for key, row in rows.items():
+                    self.assertTrue(row["fits"] and row["right"] <= row["inner"] + 0.5, (key, row))
+
+    def test_a_file_a_piece_is_on_is_not_waited_for(self):
+        """A sender that has said nothing for a minute still holds its file until the server lets it go: the row
+        names the file, and does not say nothing came."""
+        page = self.open("2026-10-13-phone")
+        row = {"id": "20261219-101500-ab12", "status": "uploading", "device": "d0123456789", "device_name": "field phone", "files": 1, "complete": 0,
+               "clips": 1, "logs": 0, "bytes": 300, "declared": 1000, "current": {"name": "VID00001.mov", "bytes": 300, "declared": 1000}, "planned": None,
+               "last": "2026-12-19T10:20:00+00:00", "expires": "2026-12-26T10:20:00+00:00", "quiet": 7200}
+        text = lambda r: page.evaluate("r => { const d = document.createElement('div'); d.innerHTML = uploadingRow(r); return d.textContent; }", r)
+        self.assertIn("VID00001.mov 30 %", text(row))
+        self.assertNotIn("nothing for", text(row))
+        self.assertIn("nothing for 2 h", text(dict(row, current=None)))
+
+    def test_an_uploading_row_at_its_edges(self):
+        """The row says what `acroscope inbox` says of the batch (tests/test_cli.py), and is held at the same edges:
+        from when nothing is said to have come, the unit it is said in, when the batch is dropped, the unit of the
+        bytes. A percentage is the whole ones that are here, never rounded up to one that is not."""
+        page = self.open("2026-10-13-phone")
+        row = {"id": "20261219-101500-ab12", "status": "uploading", "device": "d0123456789", "device_name": "field phone", "files": 5, "complete": 3,
+               "clips": 4, "logs": 1, "bytes": 1_200_000_000, "declared": 3_400_000_000, "current": None, "planned": None,
+               "last": "2026-12-19T10:20:00+00:00", "expires": "2026-12-26T10:20:00+00:00", "quiet": 4}
+        look = lambda rows: page.evaluate("""rows => rows.map(r => { const d = document.createElement('div'); d.innerHTML = uploadingRow(r);
+            return {text: d.textContent, bar: d.querySelector('.pg i').style.width, made: d.querySelectorAll('img, b b').length}; })""", rows)
+        waits = {59: "", 60: "nothing for 1 min", 3599: "nothing for 59 min", 3600: "nothing for 1 h", 86399: "nothing for 23 h",
+                 86400: "nothing for 1 day, dropped in 6 days", 2 * 86400 + 7200: "nothing for 2 days, dropped in 5 days",
+                 6 * 86400 + 3600: "nothing for 6 days, dropped in 23 h", 7 * 86400 - 60: "nothing for 6 days, dropped in 1 min",
+                 7 * 86400: "nothing for 7 days, dropped by the next housekeeping", 9 * 86400: "nothing for 9 days, dropped by the next housekeeping"}
+        for (quiet, said), got in zip(waits.items(), look([dict(row, quiet=q) for q in waits])):
+            self.assertEqual(got["text"].split(" GB", 1)[1], said, quiet)
+        sizes = {(400, 6_252): "0.4 of 6.3 kB", (300_000, 999_999): "300.0 of 1000.0 kB", (300_000, 1_000_000): "0.3 of 1.0 MB",
+                 (12_000_000, 999_999_999): "12.0 of 1000.0 MB", (400_000_000, 1_000_000_000): "0.4 of 1.0 GB"}
+        for (size, said), got in zip(sizes.items(), look([dict(row, bytes=size[0], declared=size[1]) for size in sizes])):
+            self.assertIn(f"3 of 5 files · {said}", got["text"], size)
+        nearly, part = look([dict(row, bytes=996, declared=1000, current={"name": "VID00009.mov", "bytes": 399, "declared": 1000}),
+                             dict(row, bytes=3_399_999_999, current={"name": "VID00009.mov", "bytes": 999_999, "declared": 1_000_000})])
+        self.assertEqual((nearly["bar"], part["bar"]), ("99%", "99%"))        # not whole until it is
+        self.assertIn("VID00009.mov 39 %", nearly["text"])
+        self.assertIn("VID00009.mov 99 %", part["text"])
+        named = look([dict(row, planned="<img src=x><b>park</b>")])[0]         # ingest's naming never lets this through; the row would not either
+        self.assertIn("→ <img src=x><b>park</b> (planned)", named["text"])
+        self.assertEqual(named["made"], 0)
+
+    def test_an_uploading_row_is_text_whatever_the_device_sends(self):
+        """A device names itself when it is paired and names its files: both are shown as the text they are, and a
+        name as long as a name may be wraps inside the row."""
+        from acroscope.store.db import Db
+        dev = Db(self.root / "t.db").add_device('<img src=x onerror="window.pwned=1">')["id"]
+        b, long = "20261219-100000-xss1", "VID" + "0" * 190 + ".mov"
+        self.stage(dev, b, {'VID<img src=x onerror="window.pwned=2">.mov': (10, 1000)})
+        self.stage(dev, "20261219-100500-l0ng", {long: (10, 1000)})
+        for size in (DESKTOP, PHONE):
+            with self.subTest(size=size["viewport"]["width"]):
+                page = self.open("2026-10-13-phone", size)
+                rows = self.inbox_rows(page)
+                self.assertIn('from <img src=x onerror="window.pwned=1">', rows[f"{b} {dev}"]["text"])
+                self.assertIn('VID<img src=x onerror="window.pwned=2">.mov 1 %', rows[f"{b} {dev}"]["text"])
+                page.wait_for_timeout(100)
+                self.assertIsNone(page.evaluate("() => window.pwned ?? null"))
+                self.assertEqual(page.evaluate("() => document.querySelectorAll('#inbox img').length"), 0)
+                row = rows[f"20261219-100500-l0ng {dev}"]
+                self.assertIn(long, row["text"].replace("\n", ""))
+                self.assertTrue(row["fits"] and row["right"] <= row["inner"] + 0.5, row)
 
     def test_no_empty_row_between_the_controls_and_the_pane(self):
         """The readout under the controls is empty until the video reports a time: it takes no room then (it left

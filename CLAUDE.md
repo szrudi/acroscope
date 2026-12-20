@@ -58,7 +58,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
-  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) not at all, `drop._public`). The
+  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
+  What is staged shows in the inbox as `uploading` rows (#112: `drop.staged`, merged in by `ingest.list_inbox`) and
+  never through `/drop/`: the drop's own lookups (`_status`, `batches_of`) ask for `list_inbox(staged=False)`, which
+  is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
+  that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
   server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
