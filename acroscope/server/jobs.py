@@ -2,8 +2,9 @@
 client names sessions, clips and logs, never a path here) runs in a child process, at once or as a job the client
 polls. Decoding and the OSD reader are pure Python for seconds, so they run in a child too, never in a thread that
 would hold the GIL against every request; ffprobe is a subprocess, so a thread is fine. And the background: the data
-dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s, housekeeping once a day. (The OSD
-tab's look, osd_probe, runs its child from the handler's module, beside the request checks it shares with it.)
+dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s and after them one staged log
+decoded ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_probe, runs its child from the
+handler's module, beside the request checks it shares with it.)
 """
 import os
 import subprocess
@@ -13,7 +14,7 @@ import time
 import uuid
 
 from .. import ingest
-from ..ingest import trash
+from ..ingest import prepare, trash
 from ..sources import blackbox
 from ..store import sessions
 
@@ -221,9 +222,35 @@ def ingest_pending() -> None:
         _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last
 
 
+_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
+
+
+def prepare_staged() -> None:
+    """One staged log that is here whole decoded in a child, before its batch is committed (ingest.prepare): one a
+    turn, so a batch committed meanwhile waits a log's decode at most. A file is tried once a server's life: a child
+    that left nothing (killed, out of memory) is not started turn after turn, and ingest decodes the log anyway."""
+    for f in prepare.waiting():
+        key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
+        if key not in _prepared:
+            _prepared.add(key)
+            print(f"prepare {f['batch']}/{f['name']}", flush=True)
+            _cli("prepare", f["device"], f["batch"], f["name"], said=True)
+            return
+
+
+def inbox_turn() -> None:
+    """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving.
+    Neither's failure stops the other, or the loop."""
+    for what, step in (("ingest", ingest_pending), ("prepare", prepare_staged)):
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001
+            print(f"{what}: {type(e).__name__}: {e}", flush=True)
+
+
 def background_scans():
-    """Every INBOX_EVERY s: ingest complete batches. Every SCAN_EVERY s: walk the data dir. Once a day: originals
-    past retention go, the database is backed up into the data dir."""
+    """Every INBOX_EVERY s: ingest complete batches, prepare one staged file. Every SCAN_EVERY s: walk the data dir.
+    Once a day: originals past retention go, the database is backed up into the data dir."""
     def run():
         first_start()
         last_scan, last_day = 0.0, None
@@ -233,10 +260,7 @@ def background_scans():
                 scan_all()
                 print(f"scan done in {time.time() - t:.0f} s", flush=True)
                 last_scan = time.time()
-            try:
-                ingest_pending()
-            except Exception as e:  # noqa: BLE001
-                print(f"ingest: {type(e).__name__}: {e}", flush=True)
+            inbox_turn()
             day = time.strftime("%Y-%m-%d")
             if day != last_day:
                 _cli("housekeeping")

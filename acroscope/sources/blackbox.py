@@ -14,6 +14,8 @@ import array
 import json
 import logging
 import math
+import os
+import shutil
 import struct
 from bisect import bisect_left
 from pathlib import Path
@@ -240,8 +242,12 @@ def _decode(path: Path, index: int):
     return meta, t, cols
 
 
+def _bin_name(index: int) -> str:
+    return f"arm-{index:02d}.bin"
+
+
 def _bin_path(stem: str, index: int) -> Path:
-    return cache("arms", stem, f"arm-{index:02d}.bin")
+    return cache("arms", stem, _bin_name(index))
 
 
 def _save(meta: dict, t: array.array, cols: dict, path: Path):
@@ -286,9 +292,17 @@ def index_bbl(name: str, force: bool = False, progress=None, cached_only: bool =
             return idx
     if cached_only:
         return None
+    return decode_into(path, idx_path.parent, progress)
+
+
+def decode_into(path: Path, folder: Path, progress=None) -> dict:
+    """Every arm of the log at `path` decoded into `folder`, as the cache holds a log under arms/<stem>/: the arms'
+    files, then the index, which is written last. For a log that is not in blackbox/ (yet), too: the arms carry the
+    name the file has here."""
+    folder.mkdir(parents=True, exist_ok=True)
     if path.stat().st_size == 0:
         idx = {"v": INDEX_VERSION, "file": path.name, "stem": path.stem, "date": bbl_date(path), "arms": [], "empty": True}
-        idx_path.write_text(json.dumps(idx, indent=1))
+        (folder / "arms.json").write_text(json.dumps(idx, indent=1))
         return idx
     from orangebox.reader import Reader
     count = Reader(str(path)).log_count
@@ -298,12 +312,34 @@ def index_bbl(name: str, force: bool = False, progress=None, cached_only: bool =
             progress(f"{path.name}: decoding arm {i}/{count}")
         meta, t, cols = _decode(path, i)
         if meta["frames"]:
-            _save(meta, t, cols, _bin_path(path.stem, i))
+            _save(meta, t, cols, folder / _bin_name(i))
         arms.append({k: v for k, v in meta.items() if k not in ("fields", "events", "bbl", "file")}
                     | {"headers": {k: meta["headers"].get(k) for k in ("Craft name", "pitchPID", "rollPID", "yawPID", "gyro_notch1_hz")}})
     idx = {"v": INDEX_VERSION, "file": path.name, "stem": path.stem, "date": bbl_date(path), "arms": arms, "boots": boots(arms)}
-    idx_path.write_text(json.dumps(idx, indent=1))
+    (folder / "arms.json").write_text(json.dumps(idx, indent=1))
     return idx
+
+
+def adopt(folder: Path, path: Path) -> bool:
+    """The arms in `folder`, decoded (decode_into) from the log now at `path` in blackbox/, moved to where the cache
+    holds that log's. False, and the cache as it was, when they are not this version's, when they were decoded under
+    another name (every arm carries its log's), or when the cache has an index for the name already: index_bbl goes
+    by that one, adopted arms or not. Whether the bytes are the same is the caller's to know."""
+    def index(d: Path) -> dict:
+        try:
+            idx = json.loads((d / "arms.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        return idx if isinstance(idx, dict) and idx.get("v") == INDEX_VERSION else {}
+    dst = cache("arms", path.stem, "arms.json").parent
+    if index(folder).get("file") != path.name or index(dst):
+        return False
+    try:
+        shutil.rmtree(dst)                       # what a decode cut short left, or an older version's
+        os.rename(folder, dst)
+    except OSError:
+        return False
+    return True
 
 
 def segments(name: str) -> list[dict]:

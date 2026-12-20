@@ -92,6 +92,37 @@ A cut inside an arm or one DVR stall is not a fast clock, and a clip whose OSD c
 
 How automatch works is in [Matching clips to arms](matching.md).
 
+## Before the commit
+
+A batch a device sends through [the drop](drop.md) is ingested at its commit, as ever. What ingest does to one file
+that needs neither the session, a number nor the rest of the batch can be done while the batch is still arriving.
+So far that is one thing:
+
+- **A log is decoded as soon as it is here whole.** The server's turn (every 20 s, after the batches that are
+  complete) takes the oldest whole staged log nothing was prepared for and decodes its arms in a child, one log a
+  turn.
+- The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
+  are of: its fingerprint, which is the file itself (its inode), its length and when it was last written.
+- At the commit nothing changes for them. When ingest has moved the log to `blackbox/`, it takes the prepared arms
+  if they are of that very file (the fingerprint is the same: a rename keeps all three) and the log kept its name.
+  The batch's log line says `decoded ahead`, and no decode runs.
+- Anything else is decoded as ever: a log sent again since, one filed under another name because `blackbox/` held
+  another by that name, arms of another decoder version, a preparation that failed or was cut short.
+- The cache's own index for a log's name counts first, prepared or not: where the cache already has one, nothing
+  replaces it.
+
+What was prepared is a cache and nothing more:
+
+- No row is written, nothing in the library is touched, and the staged file is only read.
+- A batch comes out the same with or without it.
+- It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
+  at ingest once the batch's logs are filed. The daily housekeeping removes what is left for a batch that is neither
+  staged nor in the inbox.
+- A staged file is tried once in a server's life. A child that died leaves the log to ingest.
+- A pushed batch (the laptop's) has nothing prepared: the inbox is the push user's ground.
+
+`acroscope prepare <device> <batch> <name>` is the child the turn runs.
+
 ## When a batch fails
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.

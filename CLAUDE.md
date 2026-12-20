@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged log decoded before its commit), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -59,7 +59,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
   `error` from ingest is told without its folders, and the failure a retry answered (`retried`) not at all, `drop._public`). The
-  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
+  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. What is
+  prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms, so far) is made by a child from
+  the background turn (`server.jobs.prepare_staged`), only reads the staged file, lives in the cache's
+  `prep/<device>/<batch>/<name>/` and is a cache: ingest decides what it decided before and takes the arms only for
+  the file with the same `drop.fingerprint` (inode, size, mtime) under the same name, into a slot of the arms cache
+  that has no index; it goes with its file, batch or device (`terminate`, `expire`, `forget`, and ingest after the
+  logs); `tests/test_prepare.py` pins it, the with-and-without sameness first. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
   request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,

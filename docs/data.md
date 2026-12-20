@@ -64,6 +64,9 @@ The frames, probes, OSD readings and proxies are filed under the clip's session.
 clip move and a merge take them along, never over what is already there. Decoded arms are filed by the log's name
 and stay where they are.
 
+`prep/<device>/<batch>/<name>/` holds the arms of a log decoded while its batch was still arriving through the
+drop, until ingest takes them or their batch goes: see [Before the commit](ingest.md#before-the-commit).
+
 ## Settings
 
 All of them are environment variables.

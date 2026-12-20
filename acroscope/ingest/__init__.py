@@ -11,7 +11,8 @@ each original moved to originals/<session>/<id>.mov and compressed (no-signal st
 changing like noise; H.264 as the player wants it) into videos/<session>/<id>.mp4, verified against the kept stretches,
 re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
-beside the encodes, so a clip that fails does not keep them out. With a log in the session, each clip is automatched
+beside the encodes, so a clip that fails does not keep them out. (A log of a batch from the drop may have been
+decoded while the batch was still arriving: its arms are taken instead, see prepare.) With a log in the session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
 log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
@@ -42,7 +43,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock, drop, encode, intake, repair
+from . import clock, drop, encode, intake, prepare, repair
 from ..sources import blackbox, osd, video
 from ..store import sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
@@ -189,14 +190,19 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
+        device = (db.batch(batch) or {}).get("device")                   # a batch from the drop: a log of it may be decoded already
         for f in logs:
             dst = BLACKBOX_DIR / f.name
             if dst.exists() and dst.stat().st_size == os.lstat(f).st_size:
                 f.unlink()                                               # the same dump again
             else:
                 dst = intake._take(f, _unique(dst))
+                if device and prepare.adopt(device, batch, f.name, dst):
+                    log(f"{batch}: {dst.name}: decoded ahead")
             db.record_log(batch, f.name, session, dst.name)
             attached.append(dst.name)
+        if device:
+            prepare.clear(device, batch)                                 # taken or not: nothing after this looks for it
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now
