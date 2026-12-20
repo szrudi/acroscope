@@ -74,7 +74,7 @@ import org.acroscope.companion.core.Settings
 import org.acroscope.companion.core.Stage
 import java.time.LocalDate
 
-private val Scheme = darkColorScheme(
+internal val Scheme = darkColorScheme(
     primary = Color(0xFFF5A524), onPrimary = Color(0xFF1A1200), secondary = Color(0xFF4CC2FF), error = Color(0xFFFF6B6B),
     background = Color(0xFF14161A), surface = Color(0xFF14161A), surfaceContainerHighest = Color(0xFF1C1F25), surfaceVariant = Color(0xFF1C1F25),
     onSurface = Color(0xFFE6E8EC), onSurfaceVariant = Color(0xFF9AA3B2), outline = Color(0xFF3A404B),
