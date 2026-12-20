@@ -290,10 +290,12 @@ class DropApiTest(unittest.TestCase):
         told = self.c.commit(b, {log: len(LOG), "VID00001.mov": len(CLIP), "VID00002.mov": len(CLIP), "import.json": len(sidecar)})
         rows = [x for x in self.api("GET", "/api/inbox")[1] if x["id"] == b]
         self.assertEqual([(x["status"], x["clips"], x["logs"]) for x in rows], [("pending", 2, 1)])                   # the one batch, in the inbox
-        self.assertEqual(rows[0]["committed_at"], told["committed_at"])
-        self.assertLessEqual(before, datetime.fromisoformat(told["committed_at"]))
-        self.assertLessEqual(datetime.fromisoformat(told["committed_at"]), ingest.now())
-        self.assertEqual(self.db.batch(b)["committed_at"], told["committed_at"])
+        self.assertNotIn("committed_at", told)                               # the inbox's, not something a device hears
+        self.assertNotIn("committed_at", next(x for x in self.c.json("GET", "/drop/batches")[1] if x["id"] == b))
+        at = rows[0]["committed_at"]
+        self.assertLessEqual(before, datetime.fromisoformat(at))
+        self.assertLessEqual(datetime.fromisoformat(at), ingest.now())
+        self.assertEqual(self.db.batch(b)["committed_at"], at)
         self.assertIn(b, [x["id"] for x in Remote(self.url).batches()])
 
     def test_a_piece_cut_off_is_kept_and_resumed(self):

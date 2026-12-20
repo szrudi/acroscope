@@ -349,7 +349,7 @@ class PlayerTest(unittest.TestCase):
         b = "20261219-090000-st0p"
         self.stage(one, b, {"VID00001.mov": (300_000, 1_000_000)}, quiet=3 * 3600 + 120)
         self.stage(two, b, {"VID00001.mov": (700_000, 1_000_000), "VID00002.mov": (0, 12_400_000)}, quiet=2 * 86400 + 3600)
-        self.stage("d00000000aa", "20261219-091000-n0ne", {"VID00001.mov": (5_000, 5_000)}, quiet=45)
+        self.stage("d00000000aa", "20261219-091000-n0ne", {"VID00001.mov": (5_000, 5_000)}, quiet=20)       # under a minute still at the second size's look
         self.stage("d00000000aa", "20261219-092000-l0st", {"VID00001.mov": (5_000, 5_000)}, quiet=9 * 86400, lengths='{"VID00001.mov": 5')
         for size in (DESKTOP, PHONE):
             with self.subTest(size=size["viewport"]["width"]):
@@ -376,6 +376,35 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("VID00001.mov 30 %", text(row))
         self.assertNotIn("nothing for", text(row))
         self.assertIn("nothing for 2 h", text(dict(row, current=None)))
+
+    def test_an_uploading_row_at_its_edges(self):
+        """The row says what `acroscope inbox` says of the batch (tests/test_cli.py), and is held at the same edges:
+        from when nothing is said to have come, the unit it is said in, when the batch is dropped, the unit of the
+        bytes. A percentage is the whole ones that are here, never rounded up to one that is not."""
+        page = self.open("2026-10-13-phone")
+        row = {"id": "20261219-101500-ab12", "status": "uploading", "device": "d0123456789", "device_name": "field phone", "files": 5, "complete": 3,
+               "clips": 4, "logs": 1, "bytes": 1_200_000_000, "declared": 3_400_000_000, "current": None, "planned": None,
+               "last": "2026-12-19T10:20:00+00:00", "expires": "2026-12-26T10:20:00+00:00", "quiet": 4}
+        look = lambda rows: page.evaluate("""rows => rows.map(r => { const d = document.createElement('div'); d.innerHTML = uploadingRow(r);
+            return {text: d.textContent, bar: d.querySelector('.pg i').style.width, made: d.querySelectorAll('img, b b').length}; })""", rows)
+        waits = {59: "", 60: "nothing for 1 min", 3599: "nothing for 59 min", 3600: "nothing for 1 h", 86399: "nothing for 23 h",
+                 86400: "nothing for 1 day, dropped in 6 days", 2 * 86400 + 7200: "nothing for 2 days, dropped in 5 days",
+                 6 * 86400 + 3600: "nothing for 6 days, dropped in 23 h", 7 * 86400 - 60: "nothing for 6 days, dropped in 1 min",
+                 7 * 86400: "nothing for 7 days, dropped by the next housekeeping", 9 * 86400: "nothing for 9 days, dropped by the next housekeeping"}
+        for (quiet, said), got in zip(waits.items(), look([dict(row, quiet=q) for q in waits])):
+            self.assertEqual(got["text"].split(" GB", 1)[1], said, quiet)
+        sizes = {(400, 6_252): "0.4 of 6.3 kB", (300_000, 999_999): "300.0 of 1000.0 kB", (300_000, 1_000_000): "0.3 of 1.0 MB",
+                 (12_000_000, 999_999_999): "12.0 of 1000.0 MB", (400_000_000, 1_000_000_000): "0.4 of 1.0 GB"}
+        for (size, said), got in zip(sizes.items(), look([dict(row, bytes=size[0], declared=size[1]) for size in sizes])):
+            self.assertIn(f"3 of 5 files · {said}", got["text"], size)
+        nearly, part = look([dict(row, bytes=996, declared=1000, current={"name": "VID00009.mov", "bytes": 399, "declared": 1000}),
+                             dict(row, bytes=3_399_999_999, current={"name": "VID00009.mov", "bytes": 999_999, "declared": 1_000_000})])
+        self.assertEqual((nearly["bar"], part["bar"]), ("99%", "99%"))        # not whole until it is
+        self.assertIn("VID00009.mov 39 %", nearly["text"])
+        self.assertIn("VID00009.mov 99 %", part["text"])
+        named = look([dict(row, planned="<img src=x><b>park</b>")])[0]         # ingest's naming never lets this through; the row would not either
+        self.assertIn("→ <img src=x><b>park</b> (planned)", named["text"])
+        self.assertEqual(named["made"], 0)
 
     def test_an_uploading_row_is_text_whatever_the_device_sends(self):
         """A device names itself when it is paired and names its files: both are shown as the text they are, and a

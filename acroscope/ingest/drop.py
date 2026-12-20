@@ -16,8 +16,9 @@ database already has is refused.
 
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
-What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox: never
-to a device, which hears of the batches it handed in and of nothing else.
+What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
+staged batch is listed to a device: it hears of the batches it handed in, and of the staging only the total held
+against the quota (`usage`).
 """
 import errno
 import json
@@ -44,6 +45,7 @@ STALE_DAYS = 7             # a staged batch nothing was added to for this long i
 TAKEOVER = 5               # seconds a piece waits for the sender before it to let go of the file
 IN_FLIGHT = 60             # seconds: a file short of its length that was written to within this is taken as arriving
 SIDECAR_MAX = 1 << 16      # bytes of a staged sidecar read for the session it plans (one is a few hundred)
+NAME_MAX = 255             # bytes: the longest name a folder can have
 CHUNK = 1 << 20
 
 
@@ -169,15 +171,17 @@ def _stamp(t: float) -> str:
 def _planned(d: Path, lengths: dict, here: dict) -> str | None:
     """The session ingest would file a staged batch under as it stands: its sidecar's, once that is here whole with no
     piece arriving on it. The device may still send another (the app sends it anew before the commit). A sidecar
-    that cannot be read plans nothing: ingest says what is wrong with it, at the commit."""
+    that cannot be read plans nothing, nor does one naming a session no folder can be called: ingest says what is
+    wrong with it, at the commit."""
     f = d / "files" / "import.json"
     n = lengths.get("import.json")
-    if n is None or n > SIDECAR_MAX or here["import.json"][0] != n or f in _busy:
+    if not n or n > SIDECAR_MAX or here["import.json"][0] != n or f in _busy:      # none, or an empty one: its file may not even be there
         return None
     try:
-        return ingest.batch_date_session(d / "files", intake.sidecar(d / "files"))[1]
+        planned = ingest.batch_date_session(d / "files", intake.sidecar(d / "files"))[1]
     except (ValueError, OSError, RecursionError):
         return None
+    return planned if len(planned.encode()) <= NAME_MAX else None
 
 
 def staged(now: float | None = None) -> list[dict]:
@@ -185,15 +189,19 @@ def staged(now: float | None = None) -> list[dict]:
     declared and how many of those are whole, the bytes here of the bytes declared, the file arriving now, the
     session its sidecar plans, how long nothing came and when the batch is dropped if nothing does.
 
-    The file arriving is the one a piece is on. A process beside the server (the CLI's `inbox`) cannot see the
-    pieces: there it is the file short of its length that was written to last, within IN_FLIGHT seconds. The sidecar
-    is no file of the counts.
+    The file arriving is the one a piece is on. With a piece on none (between two pieces; or seen from beside the
+    server, as the CLI's `inbox` sees it, where the pieces do not show) it is the file short of its length that was
+    written to last, within IN_FLIGHT seconds. The sidecar is no file of the counts.
+
+    A staging with no files/ folder is what a commit cut short after its move left behind: no batch on its way.
 
     Read under the lock every change to the staging holds; nothing here is for a device to hear."""
     now = time.time() if now is None else now
     out = []
     with _meta:
         for d, lengths in _all_staged().items():
+            if not (d / "files").is_dir():
+                continue
             here = {}                                   # name -> (bytes here, when it was last written to)
             try:
                 last = _last(d)
@@ -391,7 +399,7 @@ def _public(b: dict) -> dict:
     """A batch as its device is told of it: not who handed it in, and what went wrong without where. Ingest keeps the
     system's own words for a failure and the inbox shows them whole; they name the folders the server keeps things
     in. Those come out, the file's own name stays, and it is kept short."""
-    told = {k: v for k, v in b.items() if k not in ("device", "retried")}      # a failure a retry answered: the inbox's
+    told = {k: v for k, v in b.items() if k not in ("device", "retried", "committed_at")}     # a failure a retry answered, when it was handed in: the inbox's
     if told.get("error"):
         said = _QUOTED.sub(lambda m: m[0][0] + (m[1] if m[1] is not None else m[2]) + m[0][0], str(told["error"]))
         for root in sorted({str(DATA_DIR), str(CACHE_DIR)}, key=len, reverse=True):     # by name: a space may be in one
@@ -444,7 +452,7 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
             f.write(json.dumps({"files": want}))
             f.flush()
             os.fsync(f.fileno())
-        db.set_batch(batch, device=device, committed_at=ingest.now().isoformat())    # the commit that moves it is the one that counts
+        db.set_batch(batch, device=device, committed_at=ingest.now().isoformat())    # noted before the move; the commit that moves it writes last
         ingest.INBOX_DIR.mkdir(parents=True, exist_ok=True)
         os.rename(files, target)         # onto a name that turned up meanwhile: a full folder or a link refuses, as it should
         _clear(d)

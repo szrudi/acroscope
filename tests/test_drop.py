@@ -4,6 +4,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -522,12 +523,15 @@ class CommitTest(_Drop):
             with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
                 with self.assertRaises(OSError):
                     drop.commit(DEV, B, man)
+        self.assertEqual(self.db.batch(B)["committed_at"], "2026-10-11T10:05:00+00:00")              # noted before the move: the time it was asked at
         with mock.patch.object(ingest, "now", return_value=datetime(2026, 10, 11, 10, 7, 30, tzinfo=timezone.utc)):
             told = drop.commit(DEV, B, man)                                  # the one that moved it
         self.assertEqual(self.db.batch(B)["committed_at"], "2026-10-11T10:07:30+00:00")
-        self.assertEqual(told["committed_at"], "2026-10-11T10:07:30+00:00")
+        self.assertNotIn("committed_at", told)                               # the inbox's, not something a device hears
+        self.assertNotIn("committed_at", drop.batches_of(DEV)[0])
         with mock.patch.object(ingest, "now", return_value=datetime(2026, 10, 11, 10, 9, 0, tzinfo=timezone.utc)):
-            self.assertEqual(drop.commit(DEV, B, man)["committed_at"], "2026-10-11T10:07:30+00:00")   # asked again: as it was
+            drop.commit(DEV, B, man)
+        self.assertEqual(self.db.batch(B)["committed_at"], "2026-10-11T10:07:30+00:00")              # asked again: as it was
         self.db.set_batch(B, status="running", progress={"step": "compress"})
         self.db.set_batch(B, status="done")
         self.assertEqual(self.db.batch(B)["committed_at"], "2026-10-11T10:07:30+00:00")              # through ingest's own updates
@@ -853,7 +857,7 @@ class StagedTest(_Drop):
         drop.create(dev, B, "VID00002.mov", 1000)
         drop.append(dev, B, "VID00002.mov", 0, io.BytesIO(b"a" * 400), 400)
         drop.create(dev, B, "VID00003.mov", 5000)                            # declared after it, nothing of it here
-        drop.create(dev, B, "x.bbl", len(LOG))
+        drop.create(dev, B, "LOUD.BBL", len(LOG))                             # a log by its ending, whatever its case
         self.put("import.json", SIDECAR, device=dev)
         now = time.time()
         rows = drop.staged(now)
@@ -934,6 +938,7 @@ class StagedTest(_Drop):
         drop.create(DEV, B, "import.json", len(SIDECAR))
         drop.append(DEV, B, "import.json", 0, io.BytesIO(SIDECAR[:10]), 10)
         self.assertIsNone(planned())                                         # half of one
+        self.assertIsNone(drop.staged()[0]["current"])                       # and it is no file arriving: the row's files are the clips and logs
         drop.append(DEV, B, "import.json", 10, io.BytesIO(SIDECAR[10:]), len(SIDECAR) - 10)
         self.assertEqual(planned(), "2026-10-11-park")
         drop.terminate(DEV, B, "import.json")
@@ -947,6 +952,8 @@ class StagedTest(_Drop):
         self.assertEqual(planned(), "2026-10-11-park")
         with mock.patch.dict(drop._busy, {self.staged("import.json"): None}):
             self.assertIsNone(planned())                                     # a piece is on it
+            self.assertIsNone(drop.staged()[0]["current"])
+        self.assertEqual(drop.SIDECAR_MAX, 64 * 1024)
         huge = json.dumps({"date": "2026-10-11", "session": "park", "host": "x" * (drop.SIDECAR_MAX)}).encode()
         deep = b"[" * 60_000                                                 # brackets nested this deep are a RecursionError, no ValueError
         with self.assertRaises(RecursionError):
@@ -964,6 +971,21 @@ class StagedTest(_Drop):
         self.assertEqual(planned(), ingest.batch_date_session(self.staging / DEV / B / "files", intake.sidecar(self.staging / DEV / B / "files"))[1])
         r = drop.staged()[0]
         self.assertEqual((r["files"], r["complete"], r["bytes"], r["declared"], r["current"]), (1, 1, len(CLIP), len(CLIP), None))   # the sidecar counts for nothing
+
+    def test_a_session_no_folder_can_be_called_is_not_planned(self):
+        """A sidecar may be 64 KiB and its session's name most of that. A name longer than a folder's can be is one
+        ingest could never file the batch under: the row does not carry it. And a sidecar that is declared and not
+        there plans nothing, as one with nothing in it."""
+        self.put("VID00001.mov", CLIP)
+        planned = lambda: drop.staged()[0]["planned"]
+        for n, fits in ((244, True), (245, False), (60_000, False)):         # with the date before it: 255 bytes, 256, a wall
+            self.put("import.json", json.dumps({"date": "2026-10-11", "session": "x" * n}).encode())
+            self.assertEqual(planned(), f"2026-10-11-{'x' * n}" if fits else None, n)
+            drop.terminate(DEV, B, "import.json")
+        drop.create(DEV, B, "import.json", 0)
+        self.assertIsNone(planned())                                         # nothing in it
+        self.staged("import.json").unlink()
+        self.assertIsNone(planned())                                         # gone from under its name: no session of today's either
 
     def test_a_batch_whose_list_cannot_be_read(self):
         """A staged batch whose list of lengths a crash cut short declares nothing: it is listed as that, until it is
@@ -1021,11 +1043,70 @@ class StagedTest(_Drop):
         self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()],
                          [("20261011-090000-77", "arriving"), (B, "uploading"), ("20261011-110000-9", "done")])
         self.assertEqual([b["id"] for b in ingest.list_inbox(staged=False)], ["20261011-090000-77", "20261011-110000-9"])
-        self.assertEqual(ingest.pending(), [])
+        with mock.patch.object(drop, "staged", side_effect=AssertionError("ingest's look at what is pending walks no staging")):
+            self.assertEqual(ingest.pending(), [])
         drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
         self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()],
                          [("20261011-090000-77", "arriving"), (B, "pending"), ("20261011-110000-9", "done")])
         self.assertEqual(ingest.pending(), [B])
+
+    def test_a_look_that_meets_a_commit_finds_the_batch_once(self):
+        """A look at the inbox reads the staging, the database and the inbox's folders one after the other, and a
+        commit may come between any two: the batch is uploading or handed in, never gone and never both."""
+        man = {"files": {"VID00001.mov": len(CLIP)}}
+        self.put("VID00001.mov", CLIP)
+        staged = drop.staged
+
+        def waited(*a, **k):                                                 # the look waited for the lock the commit held
+            drop.commit(DEV, B, man)
+            return staged(*a, **k)
+        with mock.patch.object(drop, "staged", waited):
+            self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()], [(B, "pending")])
+        other, last = "20261011-110000-cd34", "20261011-120000-ef56"
+        batches = self.db.batches
+
+        def before_the_database_is_read(what):                               # once: the commit's own answer reads the database too
+            def read():
+                if what:
+                    what.pop()()
+                return batches()
+            return mock.patch.object(self.db, "batches", read)
+        self.put("VID00001.mov", CLIP, other)
+        with before_the_database_is_read([lambda: drop.commit(DEV, other, man)]):                 # right after the look at the staging
+            self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()], [(B, "pending"), (other, "pending")])
+
+        def through():                                                       # and ingest was done with it by then
+            drop.commit(DEV, last, man)
+            self.db.set_batch(last, status="done", result={"clips": [], "logs": []})
+            shutil.rmtree(self.inbox / last)
+        self.put("VID00001.mov", CLIP, last)
+        with before_the_database_is_read([through]):
+            self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()], [(B, "pending"), (other, "pending"), (last, "done")])
+
+    def test_what_a_commit_left_of_the_staging_is_no_upload(self):
+        """The server died after the move and before the staging was cleared: the list of lengths that is left, with
+        no files beside it, is no batch on its way."""
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop, "_clear", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        self.assertEqual(self.tree(self.staging), [DEV, f"{DEV}/{B}", f"{DEV}/{B}/lengths.json"])
+        self.assertEqual(drop.staged(), [])
+        self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()], [(B, "pending")])
+
+    def test_a_look_waits_for_a_change_to_the_staging(self):
+        """What is staged is read under the lock every change to the staging holds: a look that comes during one
+        waits, and reads what is there after it."""
+        self.put("VID00001.mov", CLIP)
+        out = []
+        t = threading.Thread(target=lambda: out.append(drop.staged()), daemon=True)
+        with drop._meta:
+            t.start()
+            t.join(0.3)
+            self.assertTrue(t.is_alive(), "the look did not wait for the lock")
+            self.assertEqual(out, [])
+        t.join(5)
+        self.assertEqual([r["id"] for r in out[0]], [B])
 
     def test_a_commit_cut_short_shows_what_is_still_staged(self):
         """The server died between noting the batch and moving it: the inbox has the noted batch, and what is still

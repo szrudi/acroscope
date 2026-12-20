@@ -121,5 +121,12 @@ And, by the names they came in under:
 
 `automatch` is there when the batch's last automatch failed: its exit code.
 
-`committed_at` is when a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox). From it to
-`finished_at` is what the batch waited and what ingest took. A pushed batch has none.
+Beside its `result`, a batch carries its times:
+
+| Key | When |
+|---|---|
+| `committed_at` | a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox); a pushed batch has none |
+| `started_at` | ingest began with it, the last time |
+| `finished_at` | ingest was done with it, or failed |
+
+From `committed_at` to `finished_at` is what the batch waited and what ingest took.

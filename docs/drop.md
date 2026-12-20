@@ -38,12 +38,12 @@ The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the c
 
 Until the commit the files are staged under `drop/<device>/<batch>/`, outside the inbox. The commit checks every file
 against the manifest, writes `.done` with it and renames the folder to `inbox/<batch>/`. Nothing half-arrived is
-ever in the inbox.
+ever in the `inbox/` folder.
 
 ## An upload in the inbox
 
-A batch on its way shows in the inbox before its commit, as `uploading` (#112): on the player's **inbox** tab, in
-`acroscope inbox` and in `GET /api/inbox`. Its row says what the server has of it:
+A batch on its way shows in the inbox's list before its commit, as `uploading` (#112): on the player's **inbox**
+tab, in `acroscope inbox` and in `GET /api/inbox`. Its row says what the server has of it:
 
 | Key | What it says |
 |---|---|
@@ -58,13 +58,26 @@ A batch on its way shows in the inbox before its commit, as `uploading` (#112): 
 - The sidecar is no file of the counts.
 - The total is what the device has declared so far. A device that declares each file as it sends it shows a total
   that grows.
-- The file arriving is the one a piece is on. `acroscope inbox` runs beside the server and does not see the pieces:
-  there it is the file short of its length that was written to last, within a minute.
+- The file arriving is the one a piece is on. With a piece on none, it is the file short of its length that was
+  written to last, within a minute.
+- `acroscope inbox` runs beside the server and does not see the pieces: there the file arriving is always found that
+  second way.
 - `planned` is provisional: the device may send another sidecar before the commit.
+- A sidecar that names a session longer than a folder's name can be (255 bytes) plans nothing.
 - Two devices may stage the same batch id. Each is a row of its own, told apart by `device`.
-- None of this goes through `/drop/`: a device hears of the batches it handed in, and of nothing staged.
+- A look that meets a commit shows the batch once: uploading, or handed in.
+- A staging with no files left in it is no row: a commit that was cut short after its move leaves one behind, until
+  it is dropped.
+- No staged batch is listed through `/drop/`: a device hears of the batches it handed in.
+- Of the staging a device hears one number, as before: the bytes all devices have staged together
+  (`GET /drop/device`).
 
-The commit's time is kept on the batch as `committed_at`. A batch the laptop pushed has none.
+The commit's time is kept on the batch as `committed_at`:
+
+- A batch the laptop pushed has none.
+- It is noted before the move. A commit cut short leaves the time it was asked at, and the commit that finishes it
+  writes its own.
+- A device is not told it.
 
 ## What a device may do
 

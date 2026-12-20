@@ -66,8 +66,13 @@ def now() -> datetime:
 def list_inbox(staged: bool = True) -> list[dict]:
     """Every batch dir in inbox/: complete (has .done) or still arriving, with what the database knows about it. And,
     with `staged`, the batches a device is still sending through the drop, as `uploading` (drop.staged): not in the
-    inbox yet, and told apart by their device, since an id is one device's own until its commit."""
+    inbox yet, and told apart by their device, since an id is one device's own until its commit.
+
+    The staging is read first: a commit takes a batch out of it and into what is read after, so a look that meets a
+    commit finds the batch handed in, and what it had read as staged of it is left out. Never neither."""
+    ups = drop.staged() if staged else []
     rows = {b["id"]: b for b in sessions.store().batches()}
+    known = dict(rows)
     out = []
     if INBOX_DIR.is_dir():
         for d in sorted(p for p in INBOX_DIR.iterdir() if p.is_dir()):
@@ -78,12 +83,18 @@ def list_inbox(staged: bool = True) -> list[dict]:
     for b in rows.values():             # done or failed batches whose dir is gone: what they produced
         r = b.get("result") or {}
         out.append(dict(b, clips=len(r.get("clips", [])), logs=len(r.get("logs", []))))
-    if staged:
-        out += drop.staged()
+    here = {b["id"] for b in out if "files" in b}
+    for u in ups:
+        # handed in by its device since the look at the staging: in the inbox now, or through ingest already. (A batch
+        # noted and not moved, its commit cut short, is pending with no folder: that one is still staged.)
+        r = known.get(u["id"])
+        if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
+            out.append(u)
     # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
     # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
-    # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them.
-    return sorted(out, key=lambda b: (b["id"], b["status"] == "uploading"))
+    # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them:
+    # it was added last, and the sort keeps what is equal in its order.
+    return sorted(out, key=lambda b: b["id"])
 
 
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
