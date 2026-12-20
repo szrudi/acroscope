@@ -111,13 +111,37 @@ class DropContractTest {
     fun `an upload that stopped goes on from where the server has it`() {
         val b = batch()
         val f = file(8_000)
-        var pieces = 0
-        assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", f, stop = { pieces++ >= 3 }) }
+        // told once the server has three pieces: `stop` is asked more often than once a piece
+        assertFailsWith<DropStopped> { client.upload(b, "VID00001.mov", f, stop = { staged(b, "VID00001.mov").length() >= 3000 }) }
         assertEquals(3000L, staged(b, "VID00001.mov").length())                               // three pieces went up before the stop
         val progress = mutableListOf<Long>()
         client.upload(b, "VID00001.mov", f, progress = { progress += it })
         assertEquals(3000L, progress.first())                                                 // asked the server, did not start over
         assertEquals(f.readBytes().toList(), staged(b, "VID00001.mov").readBytes().toList())
+    }
+
+    @Test
+    fun `a run stopped in the middle of a piece ends stopped, and the next goes on from what the server has of it`() {
+        val store = Store(Files.createTempDirectory("mid").toFile())
+        store.update { it.copy(settings = it.settings.copy(url = url, token = device.second, device = "contract phone")) }
+        val b = batch()
+        val size = 600_000
+        File(store.dir(b).apply { mkdirs() }, "VID00001.mov").writeBytes(bytes(size))
+        store.update { it.copy(batches = it.batches + Batch(b, "park", "2026-12-12", "2026-12-12T09:05:07+01:00", listOf(Item("VID00001.mov", size.toLong(), Kind.CLIP, "2026-12-12T09:06:00+01:00")))) }
+        val whole = DropClient(Pairing(url, device.second), piece = 1L shl 20, pause = { Thread.sleep(20) })   // the file is one piece
+        val told = java.util.concurrent.atomic.AtomicBoolean()
+        val first = Uploader(store) { whole }.run(progress = { if (it.done >= 200_000) told.set(true) }, stop = { told.get() })
+        assertEquals(UploadResult.Stopped, first)
+        assertEquals(Stage.PENDING to false, store.now.batch(b)!!.let { it.stage to it.closed })
+        val end = System.currentTimeMillis() + 10_000                                         // what was on its way arrives
+        while (staged(b, "VID00001.mov").length() < 100_000) {
+            check(System.currentTimeMillis() < end) { "the server kept ${staged(b, "VID00001.mov").length()} bytes of the piece that was cut off" }
+            Thread.sleep(20)
+        }
+        val seen = mutableListOf<Long>()
+        assertEquals(UploadResult.Done(1), Uploader(store) { whole }.run(progress = { seen += it.done }))
+        assertTrue(seen.first() in 100_000 until size, "the next run began at ${seen.first()}")   // not all of the piece went, and none of it again
+        assertEquals(bytes(size).toList(), File(root, "data/inbox/$b/VID00001.mov").readBytes().toList())
     }
 
     @Test

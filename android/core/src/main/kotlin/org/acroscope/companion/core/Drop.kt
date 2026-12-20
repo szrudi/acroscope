@@ -13,6 +13,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,6 +23,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URLEncoder
 import java.util.Base64
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** The server refused: its HTTP status and what it said. 401: this device is not paired (any more). 507: no room
@@ -29,7 +31,7 @@ import java.util.concurrent.TimeUnit
  *  the name). */
 class DropException(val status: Int, message: String) : IOException(message)
 
-/** The upload was told to stop between two pieces; what went up stays up. */
+/** The upload was told to stop, between two pieces or with one on its way; what went up stays up. */
 class DropStopped : IOException("stopped")
 
 /** Who the server takes this device for, and the room at the drop. */
@@ -41,7 +43,8 @@ interface Drop {
     fun events(): List<String>
     /** This device's batches as the server has them, by id. */
     fun batches(): Map<String, ServerStatus>
-    /** A file of a batch, from wherever the server has it to its end. `progress` hears the bytes that are up. */
+    /** A file of a batch, from wherever the server has it to its end. `progress` hears the bytes that are up. `stop`
+     *  is asked between two pieces and while one is on its way, then from another thread too: that piece is let go. */
     fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit = {}, stop: () -> Boolean = { false })
     /** A small file sent whole, in place of whatever is staged under its name. */
     fun put(batch: String, name: String, bytes: ByteArray)
@@ -70,11 +73,18 @@ class DropClient(
         private val JSON = "application/json".toMediaType()
         /** The server lets a silent sender go after 60 s: a file busy for longer than this is held by something else. */
         private const val BUSY_TRIES = 45
+        /** How often a piece on its way asks whether to stop. */
+        private const val STOP_EVERY_MS = 50L
+        /** Who asks: the thread sending the piece cannot, while it sits in a write the network no longer takes or
+         *  waits for an answer that does not come. */
+        private val watcher by lazy { Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "drop-stop").apply { isDaemon = true } } }
 
         /** One HTTP client for every `DropClient`: the app makes one per call, and a client each would open a
-         *  connection each, leave it idle and drop it, where one client keeps a connection and uses it again. */
+         *  connection each, leave it idle and drop it, where one client keeps a connection and uses it again.
+         *  HTTP/1.1 only: a request given up closes its connection there, which frees a write the network no longer
+         *  takes. Over HTTP/2 only the request's stream is reset, and that write stays where it is. */
         val shared: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            OkHttpClient.Builder().protocols(listOf(Protocol.HTTP_1_1))
                 .connectTimeout(10, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(false).build()
         }
@@ -82,12 +92,22 @@ class DropClient(
 
     private class Answer(val status: Int, val headers: Map<String, String>, val body: String)
 
-    private fun call(method: String, path: String, body: RequestBody? = null, headers: Map<String, String> = emptyMap()): Answer {
+    /** One request and its answer. With `stop`, the request is given up as soon as that says so, wherever it is:
+     *  [DropStopped]. Without, it ends when the server answers or a timeout says it will not. */
+    private fun call(method: String, path: String, body: RequestBody? = null, headers: Map<String, String> = emptyMap(), stop: (() -> Boolean)? = null): Answer {
         val request = Request.Builder().url(pairing.url + path).method(method, body)
             .header("Authorization", "Bearer ${pairing.token}").header("Tus-Resumable", "1.0.0")
         headers.forEach { (k, v) -> request.header(k, v) }
-        http.newCall(request.build()).execute().use { r ->
-            return Answer(r.code, r.headers.names().associate { it.lowercase() to r.header(it).orEmpty() }, r.body.string())
+        val call = http.newCall(request.build())
+        val asking = stop?.let { watcher.scheduleWithFixedDelay({ if (it()) call.cancel() }, STOP_EVERY_MS, STOP_EVERY_MS, TimeUnit.MILLISECONDS) }
+        try {
+            call.execute().use { r ->
+                return Answer(r.code, r.headers.names().associate { it.lowercase() to r.header(it).orEmpty() }, r.body.string())
+            }
+        } catch (e: IOException) {
+            throw if (call.isCanceled()) DropStopped() else e
+        } finally {
+            asking?.cancel(false)
         }
     }
 
@@ -151,7 +171,7 @@ class DropClient(
         return read("asking where $upload ends") { a.headers["upload-offset"]!!.toLong() }
     }
 
-    private fun slice(file: File, at: Long, count: Long, sent: (Long) -> Unit) = object : RequestBody() {
+    private fun slice(file: File, at: Long, count: Long, sent: (Long) -> Unit, stop: () -> Boolean) = object : RequestBody() {
         override fun contentType() = OCTETS
         override fun contentLength() = count
         override fun writeTo(sink: BufferedSink) {
@@ -160,6 +180,7 @@ class DropClient(
                 val buf = ByteArray(64 shl 10)
                 var left = count
                 while (left > 0) {
+                    if (stop()) throw DropStopped()                           // the rest of the piece is not sent
                     val n = f.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                     if (n < 0) throw IOException("${file.name} ends before byte ${at + count}")
                     sink.write(buf, 0, n)
@@ -178,7 +199,7 @@ class DropClient(
         progress(at)
         while (at < length) {
             if (stop()) throw DropStopped()
-            val a = call("PATCH", upload, slice(file, at, minOf(piece, length - at), progress), mapOf("Upload-Offset" to at.toString()))
+            val a = call("PATCH", upload, slice(file, at, minOf(piece, length - at), progress, stop), mapOf("Upload-Offset" to at.toString()), stop)
             when (a.status) {
                 204 -> {
                     val next = read("sending $name") { a.headers["upload-offset"]!!.toLong() }

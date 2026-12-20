@@ -1,11 +1,40 @@
 """Phase 1's commands: inbox, ingest, recut, and the devices that may hand a batch in through the drop.
 """
+import math
 import sys
+from datetime import datetime
 
 from .. import ingest
 from ..ingest import recut, trash
 from ..store import sessions
 from .common import _session, out
+
+
+def _span(seconds: float, up: bool = False) -> str:
+    """A stretch of time in the unit that says it: 12 min, 3 h, 2 days. Whole units, the one begun counted with `up`."""
+    for unit, name in ((86400, "day"), (3600, "h"), (60, "min")):
+        if seconds >= unit or name == "min":
+            n = max(1, math.ceil(seconds / unit) if up else int(seconds // unit))
+            return f"{n} {name}{'s' if name == 'day' and n != 1 else ''}"
+
+
+def _uploading(b: dict) -> str:
+    """The line of a batch a device is still sending: its files whole of its files declared, the bytes here of the
+    bytes declared in the unit of the whole, whose it is, the file arriving and the session its sidecar plans. With
+    no file arriving for a minute: for how long nothing came, and from a day on, when the batch is dropped."""
+    unit, name = (1e9, "GB") if b["declared"] >= 1e9 else (1e6, "MB") if b["declared"] >= 1e6 else (1e3, "kB")
+    c = b.get("current")
+    now = f"  {c['name']} {c['bytes'] * 100 // c['declared']}%" if c else ""
+    plan = f"  -> {b['planned']} (planned)" if b.get("planned") else ""
+    wait = ""
+    if not c and b["quiet"] >= 60:
+        left = (datetime.fromisoformat(b["expires"]) - datetime.fromisoformat(b["last"])).total_seconds() - b["quiet"]
+        wait = f"  (nothing for {_span(b['quiet'])}"
+        if b["quiet"] >= 86400:
+            wait += f", dropped in {_span(left, up=True)}" if left > 0 else ", dropped by the next housekeeping"
+        wait += ")"
+    return (f"  {b['id']:30} {b['status']:9} {b['complete']} of {b['files']} files  {b['bytes'] / unit:.1f} of {b['declared'] / unit:.1f} {name}"
+            f"  from {b.get('device_name') or b['device']}{now}{plan}{wait}")
 
 
 def cmd_inbox(a):
@@ -15,6 +44,9 @@ def cmd_inbox(a):
     if not rows:
         return print(f"inbox empty ({ingest.INBOX_DIR})")
     for b in rows:
+        if b["status"] == "uploading":       # not in the inbox yet: what has arrived of it
+            print(_uploading(b))
+            continue
         extra = f"  -> {b['session']}" if b.get("session") else ""
         prog = b.get("progress") or {}
         p = f"  {prog.get('step', '')} {prog.get('clip', '')} {prog.get('pct', '')}%".rstrip(" %") if prog else ""

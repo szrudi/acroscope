@@ -45,6 +45,13 @@ Deep log reading stays in the Betaflight App's blackbox viewer.
 
 **Inbox** shows the batches and what became of them (see [Ingest](ingest.md#the-batchs-record)).
 
+A batch a device is still uploading is in the inbox too, before its commit (see
+[The drop](drop.md#an-upload-in-the-inbox)):
+
+- the device it comes from, and the session its sidecar plans;
+- the files whole of the files declared, the bytes here of the bytes declared, and the file arriving;
+- when nothing arrives: for how long nothing came, and from a day on, when the batch is dropped.
+
 ## Older clips
 
 Chrome on Linux has no HEVC decoder: clips before the H.264 switch need `acroscope transcode <session>` (proxies in

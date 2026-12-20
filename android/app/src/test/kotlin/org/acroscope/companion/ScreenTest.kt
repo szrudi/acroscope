@@ -80,6 +80,14 @@ class ScreenTest {
         return tag(t).fetchSemanticsNode().config.first { it.key.name == "Text" }.value.toString()
     }
 
+    /** The colour a line is drawn in. */
+    private fun colour(t: String): androidx.compose.ui.graphics.Color {
+        if (!seen(t)) bring(t)
+        val drawn = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        tag(t).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(drawn)
+        return drawn.single().layoutInput.style.color
+    }
+
     /** What a text field holds. */
     private fun typed(t: String) = tag(t).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
 
@@ -1310,15 +1318,53 @@ class ScreenTest {
             w.drop.fail = failure
             click("upload")
             assertTrue(said in text("upload-status"), text("upload-status"))
+            assertEquals(Scheme.error, colour("upload-status"))                 // the pilot's to put right, or to press Upload again
             assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
         }
+        w.drop.fail = null
+        w.session.uploadNow { true }                                            // stopped under way: said as it was, in red (WorkManager runs a stopped job again; the line does not say so)
+        wait { "[stopped; Upload goes on from where it stopped]" in text("upload-status") }
+        assertEquals(Scheme.error, colour("upload-status"))
         w.store.update { it.copy(settings = it.settings.copy(autoUpload = true)) }
         w.drop.fail = java.io.IOException("Software caused connection abort")
         click("upload")                                                         // with uploading by itself on, the next step is the app's
-        assertTrue("it goes on by itself when the phone is back on Wi-Fi" in text("upload-status"), text("upload-status"))
+        assertTrue("[paused: the server could not be reached (Software caused connection abort); it goes on by itself]" in text("upload-status"), text("upload-status"))
         w.drop.fail = null
         click("upload")
         wait { seen("sent-$id") }
+    }
+
+    @Test
+    fun `with uploading by itself on, a run cut short is a pause in the screen's own colour, and what the pilot must do stays red`() {
+        val id = collected()
+        w.paired()
+        w.store.update { it.copy(settings = it.settings.copy(autoUpload = true)) }
+        show()
+        bring("upload")
+        w.drop.fail = java.io.IOException("Software caused connection abort")   // the phone dozed and took the network away
+        w.session.uploadNow { false }                                           // as the job by itself runs it
+        wait { seen("upload-status") }
+        assertTrue("[paused: the server could not be reached (Software caused connection abort); it goes on by itself]" in text("upload-status"), text("upload-status"))
+        assertEquals(Scheme.onSurface, colour("upload-status"))
+        w.drop.fail = null
+        w.session.uploadNow { true }                                            // the phone stopped the job
+        wait { "paused by the phone" in text("upload-status") }
+        assertTrue("[paused by the phone; it goes on by itself]" in text("upload-status"), text("upload-status"))
+        assertEquals(Scheme.onSurface, colour("upload-status"))
+        assertFalse("Wi-Fi" in text("upload-status"))                           // it may never have left it; when it goes on is the line under this one
+        assertTrue("goes up by itself on Wi-Fi that costs nothing" in text("by-itself-upload"))
+        w.session.left()                                                        // nothing went wrong: seen, it goes with the screen
+        wait { !seen("upload-status") }
+        w.refused(401, "this door takes a paired device's token")
+        w.session.uploadNow { false }
+        wait { seen("upload-status") }
+        assertTrue("pair it again" in text("upload-status"), text("upload-status"))
+        assertEquals(Scheme.error, colour("upload-status"))                     // only the pilot can put this right
+        w.refused(507, "the drop is full: 1 of 2 bytes")
+        w.session.uploadNow { false }
+        wait { "no room right now" in text("upload-status") }
+        assertEquals(Scheme.error, colour("upload-status"))                     // tried again by itself, and still worth a look
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
     }
 
     @Test

@@ -67,7 +67,7 @@ An error is `{"error": "..."}`. The status says what kind:
 
 | Route | Body, and what it does |
 |---|---|
-| `GET /api/inbox` | The batches and their status. |
+| `GET /api/inbox` | The batches and their status. A batch a device is still uploading is listed as `uploading`, with what has arrived of it (see [The drop](drop.md#an-upload-in-the-inbox)). |
 | `POST /api/inbox/<batch>/retry` | A failed batch, tried again. |
 | `GET /api/bin` | The clips in `trash/` by id: kind, why, size, session, days left, asked/error. |
 | `GET /api/bin/<id>/play` | The clip as the browser plays it (an H.264 copy of one that is not). |

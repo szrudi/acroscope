@@ -63,9 +63,16 @@ def now() -> datetime:
 
 # ---- the inbox ------------------------------------------------------------------------------------------------
 
-def list_inbox() -> list[dict]:
-    """Every batch dir in inbox/: complete (has .done) or still arriving, with what the database knows about it."""
+def list_inbox(staged: bool = True) -> list[dict]:
+    """Every batch dir in inbox/: complete (has .done) or still arriving, with what the database knows about it. And,
+    with `staged`, the batches a device is still sending through the drop, as `uploading` (drop.staged): not in the
+    inbox yet, and told apart by their device, since an id is one device's own until its commit.
+
+    The staging is read first: a commit takes a batch out of it and into what is read after, so a look that meets a
+    commit finds the batch handed in, and what it had read as staged of it is left out. Never neither."""
+    ups = drop.staged() if staged else []
     rows = {b["id"]: b for b in sessions.store().batches()}
+    known = dict(rows)
     out = []
     if INBOX_DIR.is_dir():
         for d in sorted(p for p in INBOX_DIR.iterdir() if p.is_dir()):
@@ -76,8 +83,23 @@ def list_inbox() -> list[dict]:
     for b in rows.values():             # done or failed batches whose dir is gone: what they produced
         r = b.get("result") or {}
         out.append(dict(b, clips=len(r.get("clips", [])), logs=len(r.get("logs", []))))
+    here = {b["id"]: b for b in out if "files" in b}
+    for u in ups:
+        # handed in by its device since the look at the staging: in the inbox now, or through ingest already. (A batch
+        # noted and not moved, its commit cut short, is pending with no folder: that one is still staged.)
+        r = known.get(u["id"])
+        if u["id"] in here and not (r and r.get("device") == u["device"]):
+            # its folder is in the inbox and the rows read before do not say it is this device's: a commit notes its
+            # row before it moves the folder, so the row as it is now says whose the folder is
+            r = sessions.store().batch(u["id"])
+            if r and r.get("device") == u["device"]:
+                here[u["id"]].update(r)
+        if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
+            out.append(u)
     # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
-    # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone)
+    # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
+    # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them:
+    # it was added last, and the sort keeps what is equal in its order.
     return sorted(out, key=lambda b: b["id"])
 
 
@@ -366,7 +388,7 @@ def _bin(batch: str, source: str, taken: Path, session: str, length: float | Non
 
 def pending() -> list[str]:
     """Batch dirs with a .done marker that are pending (a failed one waits for a retry, which sets it pending)."""
-    return [b["id"] for b in list_inbox() if b.get("status") == "pending" and (INBOX_DIR / b["id"] / ".done").exists()]
+    return [b["id"] for b in list_inbox(staged=False) if b.get("status") == "pending" and (INBOX_DIR / b["id"] / ".done").exists()]
 
 
 # ---- housekeeping ---------------------------------------------------------------------------------------------------
