@@ -73,8 +73,8 @@ What it does now (0.3):
   declares every file it holds with its length, then sends them. A server that lists what is arriving shows the
   batch with its whole size and its event; a drop with no room for the batch says so then, not an hour into the
   upload. A file that joins the batch later is declared when its turn comes. The sidecar goes again last: an event
-  or a date changed meanwhile is what the server files the batch under. A run told to stop stops between two
-  files being declared too.
+  or a date changed meanwhile is what the server files the batch under. A run that is told to stop declares no
+  further file.
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
   screen; what went wrong stays until the next try.

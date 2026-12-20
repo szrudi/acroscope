@@ -18,7 +18,7 @@ sealed interface UploadResult {
     /** The server said no: 401 not paired any more, 507 no room, 409 the batch id is taken. */
     data class Refused(val status: Int, val message: String) : UploadResult
     /** A batch on the phone is not what was collected (a file gone or changed): it is not handed in. Seen as the
-     *  batch's turn begins, the server heard nothing of it; seen later, what went up before stays staged. */
+     *  batch's turn begins, this run told the server nothing of it; seen later, what went up before stays staged. */
     data class Broken(val message: String) : UploadResult
 }
 
@@ -27,8 +27,8 @@ sealed interface UploadResult {
  * stops the run, so they arrive in the order they were made (ingest numbers a day's clips in that order). Nothing
  * about an upload is remembered here: a run sends everything pending again, and the client asks the server where
  * each file ends before it sends a byte. Before a batch's first byte the server hears what the batch is called (its
- * sidecar) and what it holds (every file declared with its length): its inbox shows the batch arriving with its whole
- * size, and a drop with no room for it says so then, not an hour into the upload. The sidecar goes again last and
+ * sidecar) and what it holds (every file declared with its length): a server that lists what is arriving shows the
+ * batch with its whole size, and a drop with no room for it says so then, not an hour into the upload. The sidecar goes again last and
  * whole, so an event or a date changed meanwhile is what the server gets. The phone's copy of a batch is deleted
  * when the server reports the batch done, not when the upload ends.
  *
@@ -77,11 +77,11 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                     named = true
                 }
                 // every file not yet sent, with its length, before the first of them goes: one that joined the batch
-                // later is declared in the round that sends it. A request each, so a run told to stop stops between two
+                // later is declared in the round that sends it. A request or three each, so a run told to stop stops
+                // between two files; asked first, so nothing comes between the look at the batch and the declare
                 for (i in inOrder) {
-                    if (!held(i)) continue
                     if (stop()) throw DropStopped()
-                    server.declare(id, i.name, i.size)
+                    if (held(i)) server.declare(id, i.name, i.size)
                 }
                 for (i in inOrder) {
                     if (!held(i)) continue

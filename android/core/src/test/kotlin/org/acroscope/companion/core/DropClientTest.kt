@@ -71,7 +71,7 @@ class DropClientTest {
 
     @Test
     fun `the file taken back is named as a path can name it`() {
-        val name = "BTFL my quad #2.bbl"                                         // a craft's name goes into its log's
+        val name = "BTFL my quad #2.bbl"                                         // a name the drop takes: a space and a hash are plain to it
         var posts = 0
         respond = { x, _ ->
             when (x.requestMethod) {

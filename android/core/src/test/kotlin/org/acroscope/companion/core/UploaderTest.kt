@@ -437,7 +437,7 @@ class UploaderTest {
         val r = uploader.run(stop = { if (asked++ == 0) Batches(store).remove(a, "VID00001.mov"); false })
         assertEquals(UploadResult.Done(0), r)
         assertNull(store.now.batch(a))
-        assertEquals(emptyList<String>(), drop.calls)                            // a name for nothing would sit in the drop for a week
+        assertEquals(emptyList<String>(), drop.calls)                            // no name for nothing, which would sit in the drop for a week
     }
 
     @Test
@@ -545,7 +545,23 @@ class UploaderTest {
         val r = uploader.run(stop = { if (asked++ == 0) Batches(store).remove(a, "VID00002.mov"); false })
         assertEquals(UploadResult.Done(1), r)
         assertFalse(drop.calls.any { "VID00002.mov" in it }, drop.calls.toString())
+        assertEquals("put $a ${Names.SIDECAR}", drop.calls.first())               // named ahead all the same: it still holds a file
         assertEquals(setOf("VID00001.mov", Names.SIDECAR), drop.committed[a]!!.keys)
+    }
+
+    @Test
+    fun `a batch that holds nothing as its turn begins and gains a file is named before that file is declared`() {
+        paired()
+        event("park")
+        batch(a, "park", "VID00001.mov" to 10)
+        var asked = 0
+        val r = uploader.run(stop = {
+            if (asked++ == 0) { collector.addLog("dump.bbl", null, ::log); Batches(store).remove(a, "VID00001.mov") }   // a log joins, the clip is taken out
+            false
+        })
+        assertEquals(UploadResult.Done(1), r)
+        val log = store.now.batch(a)!!.items.single().name
+        assertEquals(listOf("put $a ${Names.SIDECAR}", "declare $a $log", "upload $a $log", "put $a ${Names.SIDECAR}", "commit $a"), drop.calls.filter { it != "batches" })
     }
 
     @Test
