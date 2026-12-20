@@ -171,8 +171,8 @@ def _stamp(t: float) -> str:
 def _planned(d: Path, lengths: dict, here: dict) -> str | None:
     """The session ingest would file a staged batch under as it stands: its sidecar's, once that is here whole with no
     piece arriving on it. The device may still send another (the app sends it anew before the commit). A sidecar
-    that cannot be read plans nothing, nor does one naming a session no folder can be called: ingest says what is
-    wrong with it, at the commit."""
+    that cannot be read plans nothing, nor does one naming a session longer than a folder's name can be (no clip
+    could be filed under it): ingest says what is wrong with it, at the commit."""
     f = d / "files" / "import.json"
     n = lengths.get("import.json")
     if not n or n > SIDECAR_MAX or here["import.json"][0] != n or f in _busy:      # none, or an empty one: its file may not even be there

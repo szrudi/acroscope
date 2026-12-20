@@ -127,6 +127,6 @@ Beside its `result`, a batch carries its times:
 |---|---|
 | `committed_at` | a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox); a pushed batch has none |
 | `started_at` | ingest began with it, the last time |
-| `finished_at` | ingest was done with it, or failed |
+| `finished_at` | ingest was done with it, or failed in it; a batch failed by a restart of the server keeps the time it had |
 
 From `committed_at` to `finished_at` is what the batch waited and what ingest took.

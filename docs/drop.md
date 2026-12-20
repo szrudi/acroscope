@@ -66,11 +66,11 @@ tab, in `acroscope inbox` and in `GET /api/inbox`. Its row says what the server 
 - A sidecar that names a session longer than a folder's name can be (255 bytes) plans nothing.
 - Two devices may stage the same batch id. Each is a row of its own, told apart by `device`.
 - A look that meets a commit shows the batch once: uploading, or handed in.
-- A staging with no files left in it is no row: a commit that was cut short after its move leaves one behind, until
-  it is dropped.
+- A look that falls between a commit's note and its move shows both for that one look, as a commit cut short does.
+- A staging whose `files/` folder is gone is no row: a commit that was cut short after its move leaves one behind,
+  until it is dropped.
 - No staged batch is listed through `/drop/`: a device hears of the batches it handed in.
-- Of the staging a device hears one number, as before: the bytes all devices have staged together
-  (`GET /drop/device`).
+- Of the staging a device hears one number: the bytes all devices have staged together (`GET /drop/device`).
 
 The commit's time is kept on the batch as `committed_at`:
 

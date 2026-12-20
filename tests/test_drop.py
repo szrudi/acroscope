@@ -974,8 +974,8 @@ class StagedTest(_Drop):
 
     def test_a_session_no_folder_can_be_called_is_not_planned(self):
         """A sidecar may be 64 KiB and its session's name most of that. A name longer than a folder's can be is one
-        ingest could never file the batch under: the row does not carry it. And a sidecar that is declared and not
-        there plans nothing, as one with nothing in it."""
+        no clip could be filed under: the row does not carry it. And a sidecar that is declared and not there plans
+        nothing, as one with nothing in it."""
         self.put("VID00001.mov", CLIP)
         planned = lambda: drop.staged()[0]["planned"]
         for n, fits in ((244, True), (245, False), (60_000, False)):         # with the date before it: 255 bytes, 256, a wall
@@ -1052,7 +1052,8 @@ class StagedTest(_Drop):
 
     def test_a_look_that_meets_a_commit_finds_the_batch_once(self):
         """A look at the inbox reads the staging, the database and the inbox's folders one after the other, and a
-        commit may come between any two: the batch is uploading or handed in, never gone and never both."""
+        commit may come between any two: the batch is uploading or handed in, never gone and never both. (A commit
+        the later two reads both fall inside, between its note and its move, reads as one cut short.)"""
         man = {"files": {"VID00001.mov": len(CLIP)}}
         self.put("VID00001.mov", CLIP)
         staged = drop.staged
@@ -1082,6 +1083,20 @@ class StagedTest(_Drop):
         self.put("VID00001.mov", CLIP, last)
         with before_the_database_is_read([through]):
             self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()], [(B, "pending"), (other, "pending"), (last, "done")])
+
+        def after_the_database_is_read(what):                                # the rows the look goes by do not have the batch yet
+            def read():
+                rows = batches()
+                if what:
+                    what.pop()()
+                return rows
+            return mock.patch.object(self.db, "batches", read)
+        late = "20261011-130000-ab78"
+        self.put("VID00001.mov", CLIP, late)
+        with after_the_database_is_read([lambda: drop.commit(DEV, late, man)]):                   # between the database and the folders
+            got = ingest.list_inbox()
+        self.assertEqual([(b["id"], b["status"]) for b in got], [(B, "pending"), (other, "pending"), (last, "done"), (late, "pending")])
+        self.assertEqual((got[-1]["device"], got[-1]["committed_at"], got[-1]["files"]), (DEV, self.db.batch(late)["committed_at"], 1))   # as its row has it now
 
     def test_what_a_commit_left_of_the_staging_is_no_upload(self):
         """The server died after the move and before the staging was cleared: the list of lengths that is left, with

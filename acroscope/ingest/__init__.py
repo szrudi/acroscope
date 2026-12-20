@@ -83,11 +83,17 @@ def list_inbox(staged: bool = True) -> list[dict]:
     for b in rows.values():             # done or failed batches whose dir is gone: what they produced
         r = b.get("result") or {}
         out.append(dict(b, clips=len(r.get("clips", [])), logs=len(r.get("logs", []))))
-    here = {b["id"] for b in out if "files" in b}
+    here = {b["id"]: b for b in out if "files" in b}
     for u in ups:
         # handed in by its device since the look at the staging: in the inbox now, or through ingest already. (A batch
         # noted and not moved, its commit cut short, is pending with no folder: that one is still staged.)
         r = known.get(u["id"])
+        if u["id"] in here and not (r and r.get("device") == u["device"]):
+            # its folder is in the inbox and the rows read before do not say it is this device's: a commit notes its
+            # row before it moves the folder, so the row as it is now says whose the folder is
+            r = sessions.store().batch(u["id"])
+            if r and r.get("device") == u["device"]:
+                here[u["id"]].update(r)
         if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
             out.append(u)
     # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
