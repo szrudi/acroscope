@@ -1255,6 +1255,154 @@ encode.compress = compress"""
         self.assertEqual(db.batches()[-1]["result"], {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [LOG]})   # both runs'
         self.assertFalse(b.exists())
 
+    # ---- #118: a run that stops on a log ----
+
+    # the decode child stood in for: every call noted
+    CALLS_NOTED = """import json
+def _cli(*a):
+    with open(os.environ["CALLS"], "a") as f:
+        f.write(json.dumps(a) + "\\n")
+    return 0
+ingest._cli = _cli
+"""
+
+    # a run stops at a log's record: the database refuses it and the run fails, or the server dies there
+    STOPS_AT_THE_RECORD = {
+        "the database refuses the record": """def record_log(self, *a, **k):
+    raise sqlite3.OperationalError("database is locked")
+db.Db.record_log = record_log""",
+        "the server dies before the record": """def record_log(self, *a, **k):
+    os._exit(9)
+db.Db.record_log = record_log""",
+        "the server dies after the record": """recorded = db.Db.record_log
+def record_log(self, *a, **k):
+    recorded(self, *a, **k)
+    os._exit(9)
+db.Db.record_log = record_log""",
+    }
+
+    def lone_log(self, batch: str, session: str, log: str, data: bytes = b"H Product:Blackbox flight data recorder\n",
+                 manifest: bool = True) -> Path:
+        """A batch of one log, with a sidecar and, with `manifest`, a manifest (the laptop's marker may be empty)."""
+        b = self.data / "inbox" / batch
+        b.mkdir(parents=True, exist_ok=True)
+        (b / log).write_bytes(data)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": session}))
+        sizes = {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}
+        (b / ".done").write_text(json.dumps({"files": sizes}) if manifest else "")
+        self.env["CALLS"] = str(self.root / f"calls-{batch}")
+        return b
+
+    def logs_held(self) -> list[str]:
+        """Every log under the data dir, wherever a run left it."""
+        return sorted(str(p.relative_to(self.data)) for p in self.data.rglob("*.bbl"))
+
+    def test_a_log_the_run_stopped_on_is_finished_by_the_retry(self):
+        """#118: a log was moved into blackbox/ and recorded after. A run that stopped between the two left a log in
+        blackbox/ that no row named and the batch no longer held: the retry failed its size check on a manifest that
+        names it, or (no manifest) never saw it, so the dump was not attached to its session nor decoded for it.
+        Wherever the run stops, the retry finishes it: the log in blackbox/ once, attached, decoded, the batch's."""
+        data = b"H Product:Blackbox flight data recorder\n"
+        cases = [(where, patch, manifest) for where, patch in self.STOPS_AT_THE_RECORD.items() for manifest in (True, False)]
+        for i, (where, patch, manifest) in enumerate(cases):
+            with self.subTest(where, manifest=manifest):
+                batch, S, LOG = f"stop{i}", f"2026-10-11-stop{i}", f"BTFL_BLACKBOX_LOG_X_20261011_12000{i}_B.bbl"
+                b = self.lone_log(batch, f"stop{i}", LOG, data, manifest)
+                r = self.run_patched(batch, self.CALLS_NOTED + patch)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(r.returncode == 9, "dies" in where, r.stderr)
+                self.assertEqual(self.calls(), [])                         # stopped before any decode
+                r = self.run_patched(batch, self.CALLS_NOTED)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                db = Db(self.root / "t.db")
+                self.assertEqual(db.load(S)["blackbox"], [LOG])
+                self.assertEqual([p for p in self.logs_held() if LOG[:-4] in p], [f"blackbox/{LOG}"])   # once, and nowhere else
+                self.assertEqual((self.data / "blackbox" / LOG).read_bytes(), data)
+                self.assertEqual(self.calls(), [["arms", LOG]])           # decoded for its session
+                rec = db.batch(batch)
+                self.assertEqual((rec["status"], rec["session"], rec["result"]), ("done", S, {"clips": [], "logs": [LOG]}))
+                self.assertFalse(b.exists())
+                self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())   # nothing left on root's side
+
+    def test_a_clip_is_matched_to_the_log_the_run_stopped_on(self):
+        """The batch a device sends: a clip, a log and a manifest naming both. The run dies on the log; the retry
+        has the log attached before the clip is compressed and the clip automatched against it."""
+        LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        b, S = self.log_batch("stopclip", "stopclip", 1)
+        r = self.run_patched("stopclip", self.LOG_FIRST + "\n" + self.STOPS_AT_THE_RECORD["the server dies before the record"])
+        self.assertEqual(r.returncode, 9, r.stderr)
+        self.assertEqual(self.calls(), [])
+        r = self.run_patched("stopclip", self.LOG_FIRST)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        c1 = db.load(S)["videos"][0]["file"]
+        ran = self.calls()
+        self.assertIn(["compress", "VID0001.mov", [LOG]], ran)
+        self.assertIn(["arms", LOG], ran)
+        self.assertEqual(ran[-1], ["automatch", S, c1, "--write"])
+        self.assertEqual([(m["video"], m["bbl"], m["arm"]) for m in db.load(S)["matches"]], [(c1, LOG, 1)])
+        self.assertEqual(self.logs_held(), [f"blackbox/{LOG}"])
+        self.assertEqual(db.batch("stopclip")["result"], {"clips": ["2026-10-11_001"], "logs": [LOG]})
+        self.assertFalse(b.exists())
+        self.assertFalse((self.data / "originals" / ".ingest" / "stopclip").exists())
+
+    def test_a_log_pushed_again_replaces_the_one_the_run_stopped_on(self):
+        """The run dies on a log, and the sender pushes the batch's log again (a dump read anew, its manifest with
+        it) before the retry: as with a clip taken and pushed again, the new push is the batch's log. One log by
+        that name comes of the batch, not the first try's and the second's beside it."""
+        LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        b = self.lone_log("again", "again", LOG, b"H the first read\n")
+        r = self.run_patched("again", self.CALLS_NOTED + self.STOPS_AT_THE_RECORD["the server dies before the record"])
+        self.assertEqual(r.returncode, 9, r.stderr)
+        self.assertFalse((b / LOG).exists())                             # taken
+        self.lone_log("again", "again", LOG, b"H the second read, whole\n")
+        r = self.run_patched("again", self.CALLS_NOTED)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(self.logs_held(), [f"blackbox/{LOG}"])
+        self.assertEqual((self.data / "blackbox" / LOG).read_bytes(), b"H the second read, whole\n")
+        self.assertEqual(db.load("2026-10-11-again")["blackbox"], [LOG])
+        self.assertEqual(db.batch("again")["result"], {"clips": [], "logs": [LOG]})
+
+    def test_a_log_swapped_for_a_link_is_never_recorded(self):
+        """The inbox is the push user's: a log swapped for a link between the look at the batch and the take is
+        refused as it was, and with the record now before the move into blackbox/, before any row names it: no
+        link in blackbox/, no log attached, nothing kept on root's side."""
+        LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        b = self.lone_log("swap", "swap", LOG, manifest=False)
+        r = self.run_patched("swap", self.CALLS_NOTED + """took = ingest.intake._take
+def take(src, dst):
+    if src.name.endswith(".bbl"):
+        src.unlink()
+        os.symlink("/etc/hostname", src)
+    return took(src, dst)
+ingest.intake._take = take""")
+        self.assertIn("swapped for a link", r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.batch("swap")["status"], "failed")
+        self.assertEqual(db.batch_clips("swap"), {})
+        self.assertFalse(db.exists("2026-10-11-swap") and db.load("2026-10-11-swap")["blackbox"])
+        left = sorted(str(p.relative_to(self.data)) for p in self.data.rglob("*") if p.is_symlink() or p.name.endswith(".bbl"))
+        self.assertEqual(left, [])
+        self.assertEqual(self.calls(), [])
+
+    def test_the_same_dump_again_is_one_file(self):
+        """A log that is in blackbox/ already, by its name and size (the dump pushed with another batch), is not
+        kept twice: the batch is given the one there. Another dump under that name is kept beside it."""
+        LOG, data = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl", b"H Product:Blackbox flight data recorder\n"
+        for batch, session, sent, kept in (("one", "one", data, LOG), ("two", "two", data, LOG),
+                                           ("three", "three", data + b"more\n", LOG[:-4] + "-2.bbl")):
+            with self.subTest(batch):
+                self.lone_log(batch, session, LOG, sent)
+                r = self.run_patched(batch, self.CALLS_NOTED)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                db = Db(self.root / "t.db")
+                self.assertEqual(db.load(f"2026-10-11-{session}")["blackbox"], [kept])
+                self.assertEqual(db.batch(batch)["result"], {"clips": [], "logs": [kept]})
+                self.assertEqual((self.data / "blackbox" / kept).read_bytes(), sent)
+                self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())
+        self.assertEqual(self.logs_held(), [f"blackbox/{LOG[:-4]}-2.bbl", f"blackbox/{LOG}"])
+
 
     # ---- #76: a clip that cannot be read ----
 

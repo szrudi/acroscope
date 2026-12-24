@@ -11,7 +11,9 @@ each original moved to originals/<session>/<id>.mov and compressed (no-signal st
 changing like noise; H.264 as the player wants it) into videos/<session>/<id>.mp4, verified against the kept stretches,
 re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
-beside the encodes, so a clip that fails does not keep them out. With a log in the session, each clip is automatched
+beside the encodes, so a clip that fails does not keep them out. (A log is taken to root's side of the batch,
+recorded, then moved into blackbox/: a run that stops on one leaves it where the retry finds it.) With a log in the
+session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
 log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
@@ -176,7 +178,7 @@ def _place(taken: Path, part: Path, dst: Path, orig: Path) -> None:
 
 def _tidy(work: Path) -> None:
     """The batch's work dir goes once nothing is left in it."""
-    for sub in (work / "out", work / "repaired", work / "taken", work):
+    for sub in (work / "out", work / "repaired", work / "taken", work / "logs", work):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
 
@@ -187,13 +189,15 @@ def process_batch(batch: str, log=print) -> dict:
     d = INBOX_DIR / intake.plain_name(batch)
     if not d.is_dir() or d.is_symlink():
         raise FileNotFoundError(f"inbox/{batch}: no such batch")
-    work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each clip is in place
+    work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each file is in place
     db.run_batch(batch, now().isoformat())
     try:
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
+        # the logs an earlier attempt took and stopped on, before they were in blackbox/
+        held = {f.name: f for f in intake.batch_entries(work / "logs")} if (work / "logs").is_dir() else {}
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
-        intake.check_sizes(d, man, set(done_clips) | set(staged))
+        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
         session = db.file_batch(batch, batch_date_session(d, sc)[1])
         date = session[:10]                                              # a session's name begins with its date
 
@@ -211,14 +215,22 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
-        for f in logs:
-            dst = BLACKBOX_DIR / f.name
-            if dst.exists() and dst.stat().st_size == os.lstat(f).st_size:
-                f.unlink()                                               # the same dump again
+        for f in logs:                   # out of the push user's reach first (a new push of a held log replaces the held copy)
+            held[f.name] = intake._take(f, work / "logs" / f.name)
+        for name, f in sorted(held.items()):
+            dst = BLACKBOX_DIR / name
+            again = dst.exists() and dst.stat().st_size == f.stat().st_size      # the same dump again
+            if not again:
+                dst = _unique(dst)
+            # the record, then the move, as a clip's row comes before its files: a run that stops between the two
+            # leaves the log held, where the retry finds it (one in blackbox/ that no row names, no retry finds)
+            db.record_log(batch, name, session, dst.name)
+            if again:
+                f.unlink()
             else:
-                dst = intake._take(f, _unique(dst))
-            db.record_log(batch, f.name, session, dst.name)
-            attached.append(dst.name)
+                os.rename(f, dst)
+            if dst.name not in attached:
+                attached.append(dst.name)
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now
