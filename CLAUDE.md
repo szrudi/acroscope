@@ -126,10 +126,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `-ss` seek to t. The aligner (`match/`: pairing, planner, automatch): length and
   total alignment, then the boot's uptime (offset can only go down along a boot; a line video = a·uptime + b per
   boot, the two clocks differ by ~0.3 %), then arms with no run derived along the line. `OSD_LAG` = 0.25 s.
-  The arms a run may be (decoded, motors not known to have stayed still: `motors_spun` None, a log with no motor
-  data, counts as flown) come from `pairing.flown_arms`, each with the boot's armed time before it: every decoded
-  arm counts in that total, as it does in the OSD's, also one whose motors never spun (#111). A boot there is an
-  uptime run, so two power cycles can read as one (#125).
+  The arms a run may be come from `pairing.flown_arms`, each with the boot's armed time before it: every decoded
+  arm counts in that total, as it does in the OSD's, also one whose motors never spun (#111). Only
+  `motors_spun` False keeps an arm from a run: None (a log with no motor data) counts as flown, as in the player.
+  A boot there is an uptime run, so two power cycles can read as one (#125).
 - Trick detection (`acroscope/tricks/`, #22): an engine (`segments.py` cuts an arm into windows, `features.py` measures
   them in `metrics.summary`'s vocabulary, `expr.py` is the condition language, never `eval`) plus the shipped
   `tricks.toml`, one entry per trick with `[params]` for the numbers; `library.py` loads and refuses a bad file at
