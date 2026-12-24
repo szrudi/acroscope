@@ -148,7 +148,7 @@ def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
 
 
 def _unique(dst: Path) -> Path:
-    """dst, or dst with the first counter free (`<stem>-2<suffix>`, ...) when anything already sits there: it never
+    """dst, or dst with the first counter free (`<stem>-2<suffix>`, ...) when a file already sits there: it never
     compares what is in them."""
     if not dst.exists():
         return dst

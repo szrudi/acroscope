@@ -117,7 +117,8 @@ class DigitsTest(unittest.TestCase):
     def test_a_clips_place_in_time(self):
         """planner.clip_order: only a readable name <date>_NNN has a place."""
         self.assertEqual(planner.clip_order("2026-10-11_001"), "2026-10-11_001")
-        for name in (*(f"{date}_001" for date in OTHER), "2026-10-11_００１", "2026-10-11_٠٠١"):
+        for name in (*(f"{date}_001" for date in OTHER), "2026-10-11_００１", "2026-10-11_٠٠١",
+                     "2026-10-11_0０1"):                       # the whole name: not 2026-10-11_0
             self.assertIsNone(planner.clip_order(name), name)
 
     def test_a_logs_place_in_time_and_its_craft(self):
