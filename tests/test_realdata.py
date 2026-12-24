@@ -86,6 +86,7 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(len(real), 3)
         self.assertEqual([r["timer_max"] for r in real], [12, 7, 24])
         logs = pairing.flown_arms(idx)
+        self.assertIn(16, [l["index"] for l in logs])                               # offered, so not taking it is the aligner's call
         pairs = pairing.consistent_pairs(runs, logs, pairing.align(runs, logs))
         # arm 16 (2.1 s, 30 s further on in the boot than the stray run) must not be taken
         self.assertEqual(sorted(logs[li]["index"] for _, li in pairs), [14, 15, 17])
