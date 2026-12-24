@@ -19,6 +19,8 @@ The boot's cumulative length is the armed time of the power cycle before the arm
 shows. Every decoded arm of the boot counts in it, also one whose motors never spun. No run is matched to such an
 arm.
 
+An arm from a log with neither eRPM nor a motor column says nothing about its motors: it is matched like any other.
+
 Offsets come out within about half a second, and the method carries across the static stretches the compression
 cuts out.
 

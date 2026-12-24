@@ -679,7 +679,7 @@ class FlownArmsTest(unittest.TestCase):
                         {"index": 2, "length": 4.0, "frames": 40, "motors_spun": False, "uptime_start": 20.0},     # armed on the ground
                         {"index": 3, "length": 30.0, "frames": 300, "motors_spun": True, "uptime_start": 30.0},
                         {"index": 4, "length": 0.0, "frames": 0},                                                  # not decoded: in no boot
-                        {"index": 5, "length": 7.0, "frames": 70, "uptime_start": 3.0},                            # no eRPM, no motor column
+                        {"index": 5, "length": 7.0, "frames": 70, "motors_spun": None, "uptime_start": 3.0},       # no eRPM, no motor column: unknown, taken as flown
                         {"index": 6, "length": 8.0, "frames": 80, "motors_spun": True, "uptime_start": 15.0}]}
         got = pairing.flown_arms(idx)
         self.assertEqual([(l["index"], l["boot"], l["cum_before"]) for l in got], [(1, 0, 0.0), (3, 0, 14.0), (5, 1, 0.0), (6, 1, 7.0)])
