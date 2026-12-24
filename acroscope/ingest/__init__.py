@@ -12,7 +12,8 @@ changing like noise; H.264 as the player wants it) into videos/<session>/<id>.mp
 re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
 beside the encodes, so a clip that fails does not keep them out. (A log is taken to root's side of the batch,
-recorded, then moved into blackbox/: a run that stops on one leaves it where the retry finds it.) With a log in the
+linked into blackbox/ under the name it gets there, recorded, and then let go of on root's side: a run that stops
+on one leaves it where the retry finds it, and a row never names a log that is not there.) With a log in the
 session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
@@ -38,6 +39,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -185,6 +187,56 @@ def _tidy(work: Path) -> None:
             sub.rmdir()
 
 
+def _held(d: Path) -> dict[str, Path]:
+    """The logs a run before this one took to root's side of the batch and stopped on: {name: file}."""
+    return {f.name: f for f in sorted(d.iterdir())} if d.is_dir() else {}
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    """Whether two files hold the same bytes: by their sizes first, then read."""
+    if os.lstat(a).st_size != os.lstat(b).st_size:
+        return False
+    with open(a, "rb") as x, open(b, "rb") as y:
+        while True:
+            p, q = x.read(1 << 20), y.read(1 << 20)
+            if p != q:
+                return False
+            if not p:
+                return True
+
+
+def _to_blackbox(f: Path, name: str) -> str:
+    """A log on root's side of a batch given its name in blackbox/, and that name: `name`, or `name` with a counter
+    when another dump sits under it. The log is linked there, never renamed: a link is refused on a name that is
+    taken, where a rename replaces what is there without a word, so from that moment the name is this log's and
+    no other ingest's. The same dump there already, byte for byte, is the one kept, and nothing is linked.
+
+    `f` keeps its name on root's side until the log is recorded (process_batch). A run that stops in between leaves
+    a log with two names, and the one in blackbox/ is found by its being the very same file. Every name of a log is
+    root's own: a log that is no plain file, or has a name anywhere else, is refused as the inbox's files are."""
+    st = os.lstat(f)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{name}: not a regular file")
+    if st.st_nlink > 1:
+        there = sorted(e.name for e in os.scandir(BLACKBOX_DIR) if os.path.samestat(e.stat(follow_symlinks=False), st))
+        if len(there) != st.st_nlink - 1:
+            raise ValueError(f"{name}: has {st.st_nlink} links")
+        return there[0]
+    i, dst = 1, BLACKBOX_DIR / name
+    while True:
+        if os.path.lexists(dst):
+            if _same_bytes(f, dst):
+                return dst.name                                          # the same dump again
+            i += 1
+            dst = BLACKBOX_DIR / f"{Path(name).stem}-{i}{Path(name).suffix}"
+            continue
+        try:
+            os.link(f, dst)
+            return dst.name
+        except FileExistsError:
+            pass                                                         # taken this instant: a look at what took it
+
+
 def process_batch(batch: str, log=print) -> dict:
     """Consume inbox/<batch>/. Idempotent: a clip already recorded for this batch is not imported twice."""
     db = sessions.store()
@@ -196,8 +248,7 @@ def process_batch(batch: str, log=print) -> dict:
     try:
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
-        # the logs an earlier attempt took and stopped on, before they were in blackbox/
-        held = {f.name: f for f in intake.batch_entries(work / "logs")} if (work / "logs").is_dir() else {}
+        held = _held(work / "logs")
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
         intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
         session = db.file_batch(batch, batch_date_session(d, sc)[1])
@@ -217,22 +268,19 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
-        for f in logs:                   # out of the push user's reach first (a new push of a held log replaces the held copy)
-            held[f.name] = intake._take(f, work / "logs" / f.name)
-        for name, f in sorted(held.items()):
-            dst = BLACKBOX_DIR / name
-            again = dst.exists() and dst.stat().st_size == f.stat().st_size      # the same dump again
-            if not again:
-                dst = _unique(dst)
-            # the record, then the move, as a clip's row comes before its files: a run that stops between the two
-            # leaves the log held, where the retry finds it (one in blackbox/ that no row names, no retry finds)
-            db.record_log(batch, name, session, dst.name)
-            if again:
-                f.unlink()
-            else:
-                os.rename(f, dst)
-            if dst.name not in attached:
-                attached.append(dst.name)
+
+        def keep(name: str, f: Path) -> None:
+            """A log on root's side into blackbox/, then its record, and only then its name here let go: wherever
+            a run stops, the retry finds the log by that name (one in blackbox/ alone, with no row, no retry finds)."""
+            kept = _to_blackbox(f, name)
+            db.record_log(batch, name, session, kept)
+            f.unlink()
+            if kept not in attached:
+                attached.append(kept)
+        for name, f in held.items():                 # what a run before this one stopped on, first
+            keep(name, f)
+        for f in logs:                               # one at a time, each out of the push user's reach first: a log that
+            keep(f.name, intake._take(f, work / "logs" / f.name))        # is refused leaves the ones before it in
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now

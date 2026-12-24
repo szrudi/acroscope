@@ -17,7 +17,7 @@ have several matches.
 | `inbox/<batch>/` | What arrives, until [ingest](ingest.md#a-batch) consumes it. |
 | `drop/<device>/<batch>/` | What a paired device has sent of a batch so far (see [The drop](drop.md)). Whole and committed, it becomes `inbox/<batch>/` in one step. |
 | `originals/<session>/<id>.mov` | The originals, kept 90 days after the compressed clip verified. |
-| `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. Its logs (`logs/`), until each is recorded and in `blackbox/`. What a crashed ingest left there, the retry finishes. |
+| `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. Its logs (`logs/`), until each is in `blackbox/` and recorded. What a crashed ingest left there, the retry finishes. |
 | `originals/.bin/<run>/` | The encode of a clip being brought back out of the bin, until it is in place. One that a run that died left, housekeeping clears after a day. |
 | `trash/<date>/<session>/` | Deleted clips (the clip and its original); under `short/` the clips ingest found too short to keep, under `broken/` the ones it could not read. See [The Bin](bin.md). |
 | `state/acroscope-<date>.db` | Nightly copies of the database (seven kept). |
