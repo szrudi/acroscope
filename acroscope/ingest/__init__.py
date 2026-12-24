@@ -11,8 +11,9 @@ each original moved to originals/<session>/<id>.mov and compressed (no-signal st
 changing like noise; H.264 as the player wants it) into videos/<session>/<id>.mp4, verified against the kept stretches,
 re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
-beside the encodes, so a clip that fails does not keep them out. (A log of a batch from the drop may have been
-decoded while the batch was still arriving: its arms are taken instead, see prepare.) With a log in the session, each clip is automatched
+beside the encodes, so a clip that fails does not keep them out. (A file of a batch from the drop may have been
+prepared while the batch was still arriving, a log decoded, a clip looked at, compressed and its clock set right:
+that is taken instead of doing it again, see prepare.) With a log in the session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
 log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
@@ -190,7 +191,17 @@ def process_batch(batch: str, log=print) -> dict:
         raise FileNotFoundError(f"inbox/{batch}: no such batch")
     work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each clip is in place
     db.run_batch(batch, now().isoformat())
+    device = (db.batch(batch) or {}).get("device")                       # a batch from the drop: files of it may be prepared already
+
+    def ahead(step, *args):
+        """What was prepared is a cache: whatever goes wrong with it is said, and the batch goes on as without it."""
+        try:
+            return step(device, batch, *args)
+        except Exception as e:  # noqa: BLE001
+            log(f"{batch}: what was prepared is left aside: {type(e).__name__}: {e}")
     try:
+        if device:
+            ahead(prepare.settle)                                        # before any look at the batch's files: see there
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
@@ -212,14 +223,6 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
-        device = (db.batch(batch) or {}).get("device")                   # a batch from the drop: a log of it may be decoded already
-
-        def ahead(step, *args):
-            """What was prepared is a cache: whatever goes wrong with it is said, and the batch goes on as without it."""
-            try:
-                return step(device, batch, *args)
-            except Exception as e:  # noqa: BLE001
-                log(f"{batch}: what was prepared is left aside: {type(e).__name__}: {e}")
         for f in logs:
             dst = BLACKBOX_DIR / f.name
             again = dst.exists() and dst.stat().st_size == os.lstat(f).st_size
@@ -232,8 +235,6 @@ def process_batch(batch: str, log=print) -> dict:
             # after the log's record: a log moved and not recorded is one no retry finds
             if device and not again and ahead(prepare.adopt, f.name, dst):
                 log(f"{batch}: {dst.name}: decoded ahead")
-        if device:
-            ahead(prepare.clear)                                         # taken or not: nothing after this looks for it
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now
@@ -256,12 +257,14 @@ def process_batch(batch: str, log=print) -> dict:
             src = d / source
             # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
-            kept = _triage(batch, source, taken, session, work, db, log)
+            # what was made of this very file while its batch was arriving: the look at it, and its encode moved in here
+            ready = ahead(prepare.take, source, taken, work / "out") if device else None
+            kept = _triage(batch, source, taken, session, work, db, log, ready)
             if kept is None:
                 continue
             use, fixed = kept                                            # the file to compress: a rebuilt one, or the one that came
             cid, name = new_id(), names.pop(0)
-            prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
+            prog = {"clip": name, "source": source, "step": "prepared" if ready else "compress", "done": i, "total": len(todo), "pct": None if ready else 0}
             db.set_batch(batch, progress=prog)
             log(f"{batch}: {source} -> {session}/{cid}.mp4 ({name})")
             orig = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}"
@@ -271,13 +274,12 @@ def process_batch(batch: str, log=print) -> dict:
             def pct(x, prog=prog):
                 prog["pct"] = round(x * 100)
                 db.set_batch(batch, progress=prog)
-            try:
-                res = encode.compress(use, part, pct)
-                # the clock on the encode, before the clip is recorded: a crash here is redone by the retry
+
+            def clocking(prog=prog):
                 tick = {**prog, "step": "clock", "pct": 0}       # the step's own count: reading the OSD takes minutes
                 db.set_batch(batch, progress=tick)
 
-                def read(x, tick=tick):
+                def read(x):
                     at = round(x * 100)
                     if at != tick["pct"]:
                         tick["pct"] = at
@@ -285,14 +287,20 @@ def process_batch(batch: str, log=print) -> dict:
                             db.set_batch(batch, progress=tick)
                         except Exception:  # noqa: BLE001  (a database locked past its timeout: the next write tries again)
                             pass
-                k = clock.fix_clock(part, res["kept"], lambda m: log(f"{batch}: {m}"), read)
-                k = None if k in (None, 1.0) else k
-                duration = video.probe(part)["duration"] if k else res["duration"]
+                return read
+            try:
+                if ready:
+                    os.rename(ready["clip"], part)
+                    made = ready
+                    log(f"{batch}: {name}: prepared ahead")
+                else:
+                    made = _encoded(use, part, lambda m: log(f"{batch}: {m}"), pct, clocking)
+                k = made["timescale"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
-                db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
+                db.record_ingested(batch, source, session, dst.name, name, made["duration"], made["codec"], repair=fixed, cuts=made["kept"], timescale=k,
                                    original=str(orig.relative_to(DATA_DIR)),
-                                   original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
+                                   original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if made["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:
@@ -305,9 +313,10 @@ def process_batch(batch: str, log=print) -> dict:
             if use != taken:
                 use.unlink(missing_ok=True)
             if not k:
-                osd.carry_reading(part, dst)        # the reading was taken on the encode: automatch reuses it there
-            if not res["verified"]:
-                log(f"{batch}: {name}: compressed clip is {res['duration']} s, kept stretches add up to {sum(e - s for s, e in res['kept']):.1f} s: original kept")
+                # the reading was taken on the encode (ahead: where it was made): automatch reuses it there
+                osd.carry_reading(ready["read"] if ready else part, dst)
+            if not made["verified"]:
+                log(f"{batch}: {name}: compressed clip is {made['encoded']} s, kept stretches add up to {sum(e - s for s, e in made['kept']):.1f} s: original kept")
             imported.append(dst.name)
             # its arms to see while the next clip compresses: the clip alone, bounded by the matches before it
             if db.load(session)["blackbox"]:
@@ -351,6 +360,8 @@ def process_batch(batch: str, log=print) -> dict:
         result = db.batch(batch)["result"] or {"clips": [], "logs": []}
         if rc:                               # the batch says its automatch failed (the log has the child's own words)
             result["automatch"] = f"exit {rc}"
+        if device:
+            ahead(prepare.clear)             # taken or not: nothing looks for it any more (a batch that failed keeps it for its retry)
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
         return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
@@ -359,24 +370,51 @@ def process_batch(batch: str, log=print) -> dict:
         raise
 
 
-def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, log) -> tuple[Path, str | None] | None:
+def _look(clip: Path, source: str, rebuilt: Path) -> dict:
+    """What a clip is, by ffprobe: {length, repair: None}; one it cannot read, rebuilt into `rebuilt` when it is a
+    recording that never finished: {length, repair: how}; one that cannot be: {error: what ffprobe said and why
+    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe killed, the disk) is
+    raised, as it is no word on the clip."""
+    try:
+        return {"length": video.probe(clip)["duration"], "repair": None}
+    except video.Unreadable as e:
+        e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
+        said = str(e)                                             # before its lines are cut to length
+        try:
+            r = repair.rebuild(clip, rebuilt)
+        except repair.NotRepairable as why:
+            return {"error": f"{said} ({why})"}
+        return {"length": r["duration"], "repair": repair.said(r)}
+
+
+def _encoded(use: Path, part: Path, log, pct=None, clocking=None) -> dict:
+    """A clip's encode made at `part` and its clock set right: {kept, codec, verified, encoded: the encode's
+    length, duration: the clip's as it is left, timescale: what it was re-timed by or None}. `pct` hears how far
+    the compression is; `clocking` is asked, once that is done, for what hears how far the OSD's reading is."""
+    res = encode.compress(use, part, pct)
+    # the clock on the encode, before the clip is recorded: a crash here is redone by the retry
+    k = clock.fix_clock(part, res["kept"], log, clocking() if clocking else None)
+    k = None if k in (None, 1.0) else k
+    return {"kept": res["kept"], "codec": res["codec"], "verified": res["verified"], "encoded": res["duration"],
+            "duration": video.probe(part)["duration"] if k else res["duration"], "timescale": k}
+
+
+def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, log, seen: dict | None = None) -> tuple[Path, str | None] | None:
     """What a clip goes on as: (the file to compress, how it was rebuilt or None), or None when it went into the
     trash. One ffprobe cannot read is rebuilt when it is a recording that never finished, and set aside into broken/
     with what ffprobe said when it cannot be; one under SHORT_CLIP seconds goes into short/ (a rebuilt one as
-    rebuilt: it plays there and can come back, the DVR's bytes go)."""
-    fixed = None
-    try:
-        use, length = taken, video.probe(taken)["duration"]
-    except video.Unreadable as e:
-        e.stderr = (e.stderr or "").replace(str(taken), source)   # by the clip's own name, never the server's folders,
-        said = str(e)                                             # before its lines are cut to length
-        use = work / "repaired" / source
-        try:
-            r = repair.rebuild(taken, use)
-        except repair.NotRepairable as why:
-            _bin(batch, source, taken, session, None, db, log, error=f"{said} ({why})")
-            return None
-        fixed, length = repair.said(r), r["duration"]
+    rebuilt: it plays there and can come back, the DVR's bytes go). `seen`: the look at it, when that was taken
+    ahead (prepare.take: never of a rebuilt clip that is short, so there is no rebuild to put in its place)."""
+    use = taken
+    if seen is None:
+        seen = _look(taken, source, work / "repaired" / source)
+        if seen.get("repair"):
+            use = work / "repaired" / source
+    if "error" in seen:
+        _bin(batch, source, taken, session, None, db, log, error=seen["error"])
+        return None
+    fixed, length = seen["repair"], seen["length"]
+    if fixed:
         log(f"{batch}: {source}: {fixed}")
     if length < SHORT_CLIP:
         if fixed:

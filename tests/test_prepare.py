@@ -1,7 +1,7 @@
 """A staged log decoded before its batch's commit (#112): which staged files are whole, the decode into the cache's
 prep folder, ingest taking it when the very same file reaches it, and what was prepared going with what it was
 prepared for. orangebox is stood in for here (a log's arms follow from its bytes); tests/test_drop_api.py runs the
-real one through the CLI's children."""
+real one through the CLI's children. A staged clip's preparation is in tests/test_prepare_clips.py."""
 import errno
 import io
 import json
@@ -124,8 +124,7 @@ class WholeTest(_Prep):
         drop.append(DEV, B, NAME, 30, io.BytesIO(LOG[30:]), len(LOG) - 30)
         self.assertEqual(drop.whole_files(), [{"device": DEV, "batch": B, "name": NAME, "fingerprint": self.print_of(self.staged())}])
 
-    def test_only_logs_so_far(self):
-        self.put("VID00001.mov", CLIP)
+    def test_the_sidecar_is_never_among_them(self):
         self.put("import.json", SIDECAR)
         self.assertEqual(drop.whole_files(), [])
         self.put("dump.BBL", LOG)                                            # a log by its ending, however it is written
@@ -153,14 +152,17 @@ class WholeTest(_Prep):
         self.assertEqual(self.files(self.cache), [])
 
     def test_the_paths_are_built_from_checked_names(self):
-        self.assertEqual(drop.prep(DEV, B), self.cache / "prep" / DEV / B)
         self.assertEqual(drop.prep(DEV, B, NAME), self.cache / "prep" / DEV / B / NAME)
         self.assertEqual(drop.staged_file(DEV, B, NAME), (self.staged(), None))
-        for device, batch, name in (("..", B, None), (DEV, "..", None), (DEV, B, ".."), (DEV, B, "a/b.bbl"), ("d012345678/", B, NAME), (None, B, NAME)):
+        for device, batch, name in (("..", B, NAME), (DEV, "..", NAME), (DEV, B, ".."), (DEV, B, "a/b.bbl"), ("d012345678/", B, NAME), (None, B, NAME)):
             with self.subTest(device=device, batch=batch, name=name), self.assertRaises(ValueError):
                 drop.prep(device, batch, name)
             with self.subTest(staged=(device, batch, name)), self.assertRaises(ValueError):
-                drop.staged_file(device, batch, name or "..")
+                drop.staged_file(device, batch, name)
+            with self.subTest(cleared=(device, batch, name)), self.assertRaises(ValueError):
+                drop.unprepare(device, batch) if name == NAME else drop.unprepare(device, batch, name)
+            with self.subTest(settled=(device, batch)), self.assertRaises(ValueError):
+                drop.settle(device, batch) if name == NAME else drop.prep(device, batch, name)
 
     def test_the_oldest_batch_first_whoever_sent_it(self):
         self.put(NAME, LOG, LATER, DEV)
@@ -241,10 +243,10 @@ class PrepareTest(_Prep):
         self.assertIsNone(prepare.prepare(DEV, LATER, NAME))                 # nor a batch that is not staged
         self.assertEqual(self.tree(self.cache), [])
 
-    def test_only_a_log_is_prepared(self):
-        self.put("VID00001.mov", CLIP)
-        self.assertIsNone(prepare.prepare(DEV, B, "VID00001.mov"))
-        self.assertEqual(self.tree(self.cache), [])
+    def test_a_sidecar_is_not_prepared(self):
+        self.put("import.json", SIDECAR)
+        self.assertIsNone(prepare.prepare(DEV, B, "import.json"))
+        self.assertEqual((self.tree(self.cache), self.tree(self.data / "prep")), ([], []))
 
     def test_names_are_checked_before_a_path_is_built(self):
         self.put(NAME, LOG)
@@ -395,16 +397,16 @@ class PrepareTest(_Prep):
         self.put(NAME, LOG)
         with mock.patch.object(prepare.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1000)) as asked:
             with mock.patch.object(prepare, "PREP_MIN_FREE", 1001):
-                self.assertFalse(prepare.room())
+                self.assertFalse(prepare.room(NAME, 0))
                 self.assertIsNone(prepare.prepare(DEV, B, NAME))
             self.assertEqual(self.tree(self.cache), [])                      # not a folder made for it
             asked.assert_called_with(Path(self.tmp.name))                    # asked of the disk the cache will be on, before it is there
             with mock.patch.object(drop, "CACHE_DIR", self.cache / "not" / "there" / "yet"), mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
-                self.assertTrue(prepare.room())                              # the room kept free is there: just enough is enough
+                self.assertTrue(prepare.room(NAME, 1 << 40))                 # the room kept free is there: just enough is enough, whatever the log's size
             asked.assert_called_with(Path(self.tmp.name))                    # however deep the folder that is not there
             with mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
                 self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
-                self.assertTrue(prepare.room())
+                self.assertTrue(prepare.room(NAME, 0))
                 asked.assert_called_with(self.cache)                         # and of the cache itself once it is there
 
     def test_what_was_prepared_under_another_version_is_prepared_again(self):
@@ -834,7 +836,7 @@ class BackgroundTest(_Prep):
         self.ran = []
         self.cli = jobs._cli
         for p in (mock.patch.object(jobs, "_cli", lambda *a, **k: self.ran.append((a, k)) or self.child(*a)),
-                  mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", False)):
+                  mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", set())):
             p.start()
             self.addCleanup(p.stop)
         self.child = lambda *a: 0                                            # a child that ends without having done anything
@@ -920,11 +922,12 @@ class BackgroundTest(_Prep):
                 with mock.patch.object(self.jobs, "_prepared", set()), mock.patch("builtins.print"):
                     self.assertFalse(self.jobs.prepare_staged())             # the next server
         self.assertEqual(len(self.ran), 2)
-        with mock.patch.object(self.jobs.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+        with mock.patch.object(self.jobs, "_run", return_value=0) as run:
             self.assertEqual(self.cli("prepare", DEV, B, "a.bbl", said=True, timeout=7), 0)
-            self.assertEqual(run.call_args[1]["timeout"], 7)
+            self.assertEqual(run.call_args[0][0][1:], ["-m", "acroscope.cli", "prepare", DEV, B, "a.bbl"])
+            self.assertEqual(run.call_args[0][1:], (True, 7))
             self.cli("housekeeping")
-            self.assertIsNone(run.call_args[1]["timeout"])                   # every other child takes the time it takes
+            self.assertEqual(run.call_args[0][1:], (False, None))            # every other child takes the time it takes
 
     def test_a_child_that_cannot_be_started_is_not_tried_every_turn(self):
         self.put("a.bbl", LOG)
@@ -1033,8 +1036,9 @@ class CommandTest(_Prep):
 
         def reader(path):
             raise ValueError("not a blackbox log")
-        with mock.patch.object(orangebox.reader, "Reader", reader):
+        with mock.patch.object(orangebox.reader, "Reader", reader), mock.patch("builtins.print") as why:
             self.assertEqual(self.run_it("bad.bbl"), [{"batch": B, "name": "bad.bbl", "prepared": False, "error": "ValueError: not a blackbox log"}])
+        self.assertEqual(why.call_args[0][0], f"prepare {B}/bad.bbl: ValueError: not a blackbox log")   # and why, into the server's log
 
     def test_it_runs_where_the_data_is(self):
         self.put(NAME, LOG)

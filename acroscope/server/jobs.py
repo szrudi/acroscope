@@ -2,11 +2,12 @@
 client names sessions, clips and logs, never a path here) runs in a child process, at once or as a job the client
 polls. Decoding and the OSD reader are pure Python for seconds, so they run in a child too, never in a thread that
 would hold the GIL against every request; ffprobe is a subprocess, so a thread is fine. And the background: the data
-dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s and after them one staged log
-decoded ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_probe, runs its child from the
+dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s and after them one staged file
+prepared ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_probe, runs its child from the
 handler's module, beside the request checks it shares with it.)
 """
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ import time
 import uuid
 
 from .. import ingest
-from ..ingest import prepare, trash
+from ..ingest import drop, prepare, trash
 from ..sources import blackbox
 from ..store import sessions
 
@@ -52,9 +53,26 @@ def _cli(*args: str, said: bool = False, timeout: float | None = None) -> int:
     30 s per file inside this server; a child process keeps requests responsive and uses another core. With
     `said`, what the child says on stderr goes into the server's log. Its exit code. With `timeout`, a child still
     running after that many seconds is killed, and subprocess.TimeoutExpired raised."""
+    return _run([sys.executable, "-m", "acroscope.cli", *args], said, timeout)
+
+
+def _run(cmd: list[str], said: bool = False, timeout: float | None = None) -> int:
+    """_cli's child. One with a `timeout` runs in a session of its own, so that past its time it is stopped with
+    everything it started: ffmpeg is the child's child, and would go on compressing for nobody."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
-    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
-                          stderr=None if said else subprocess.DEVNULL, env=env, timeout=timeout).returncode
+    out = dict(stdout=subprocess.DEVNULL, stderr=None if said else subprocess.DEVNULL, env=env)
+    if timeout is None:
+        return subprocess.run(cmd, check=False, **out).returncode
+    p = subprocess.Popen(cmd, start_new_session=True, **out)
+    try:
+        return p.wait(timeout)
+    except BaseException:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
+        raise
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -192,6 +210,7 @@ def first_start() -> None:
         return
     for b in sessions.store().fail_interrupted(INTERRUPTED):
         print(f"ingest {b}: {INTERRUPTED}", flush=True)
+    drop.settle()                                   # what a preparation left that stopped with the server before this one
     if not sessions.store().sessions():
         done = sessions.import_json()
         if done:
@@ -224,51 +243,59 @@ def ingest_pending() -> None:
 
 
 PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
+PREPARE_CLIP_TIMEOUT = 1800      # and a staged clip's preparation, which takes about as long as the clip plays
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
-_no_room = False                 # a log was held back for the cache's disk being short of room: said once, not every turn
+_no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn
+_SHORT = {True: "the cache's disk is short of room, no staged log is decoded ahead",
+          False: "the data's disk is short of room, no staged clip is prepared ahead"}
 
 
 def prepare_staged() -> bool:
-    """One staged log that is here whole decoded in a child, before its batch is committed (ingest.prepare): one a
-    turn, so a batch committed meanwhile waits a log's decode at most, and that no longer than PREPARE_TIMEOUT. True
+    """One staged file that is here whole prepared in a child, before its batch is committed (ingest.prepare: a
+    log decoded, a clip compressed and its clock read): one a turn, so a batch committed meanwhile waits for one
+    file's work at most, and that no longer than PREPARE_TIMEOUT for a log, PREPARE_CLIP_TIMEOUT for a clip. True
     when a child ran.
 
     A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
     a server started later does not try it either; one that left nothing at all is not started again by this
-    server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room (the child
-    asks too: the disk can fill between the two), and tried when there is room again."""
-    global _no_room
+    server. Ingest does the work anyway. A file is held back while its disk is short of room (the child asks too:
+    the disk can fill between the two), and tried when there is room again; a log held back holds no clip back,
+    nor a clip a log: they are on two disks."""
+    held = set()
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
-        if key in _prepared:
+        log = drop.is_log(f["name"])
+        if key in _prepared or log in held:
             continue
-        if not prepare.room():
-            if not _no_room:
-                print("prepare: the cache's disk is short of room, no staged log is decoded ahead", flush=True)
-            _no_room = True
-            return False
-        _no_room = False
+        if not prepare.room(f["name"], f["fingerprint"][1]):
+            if log not in _no_room:
+                print(f"prepare: {_SHORT[log]}", flush=True)
+            _no_room.add(log)
+            held.add(log)
+            continue
+        _no_room.discard(log)
         _prepared.add(key)
         print(f"prepare {f['batch']}/{f['name']}", flush=True)
+        what, limit = ("the decode", PREPARE_TIMEOUT) if log else ("it", PREPARE_CLIP_TIMEOUT)
         try:
-            code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=PREPARE_TIMEOUT)
-            why = f"the decode ended with {code}" if code else None
+            code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=limit)
+            why = f"{what} ended with {code}" if code else None
         except subprocess.TimeoutExpired:
-            why = f"the decode took over {PREPARE_TIMEOUT} s"
+            why = f"{what} took over {limit} s"
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
             prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
-        elif not prepare.room():
+        elif not prepare.room(f["name"], f["fingerprint"][1]):
             _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
         return True
-    _no_room = False                                # nothing is held back any more: the next one that is, is said
+    _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
     return False
 
 
-def inbox_turn() -> None:
+def inbox_turn() -> bool:
     """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving,
-    and after a log was decoded the complete batches again: one committed meanwhile does not wait a turn more.
-    Neither's failure stops the other, or the loop."""
+    and after a file was prepared the complete batches again: one committed meanwhile does not wait a turn more.
+    Neither's failure stops the other, or the loop. True when a file was prepared: the next may be waiting."""
     def step(what: str, do):
         try:
             return do()
@@ -277,11 +304,14 @@ def inbox_turn() -> None:
     step("ingest", ingest_pending)
     if step("prepare", prepare_staged):
         step("ingest", ingest_pending)
+        return True
+    return False
 
 
 def background_scans():
-    """Every INBOX_EVERY s: ingest complete batches, prepare one staged file. Every SCAN_EVERY s: walk the data dir.
-    Once a day: originals past retention go, the database is backed up into the data dir."""
+    """Every INBOX_EVERY s: ingest complete batches, prepare one staged file, and the next without that pause for as
+    long as one was prepared. Every SCAN_EVERY s: walk the data dir. Once a day: originals past retention go, the
+    database is backed up into the data dir."""
     def run():
         first_start()
         last_scan, last_day = 0.0, None
@@ -291,10 +321,11 @@ def background_scans():
                 scan_all()
                 print(f"scan done in {time.time() - t:.0f} s", flush=True)
                 last_scan = time.time()
-            inbox_turn()
+            busy = inbox_turn()
             day = time.strftime("%Y-%m-%d")
             if day != last_day:
                 _cli("housekeeping")
                 last_day = day
-            time.sleep(INBOX_EVERY)
+            if not busy:
+                time.sleep(INBOX_EVERY)
     threading.Thread(target=run, name="scan", daemon=True).start()

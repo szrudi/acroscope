@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged log decoded before its commit), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged file's work done before its commit), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -64,15 +64,28 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
   that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
   server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. What is
-  prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms, so far) is made by a child from
-  the background turn (`server.jobs.prepare_staged`), only reads the staged file, lives in the cache's
-  `prep/<device>/<batch>/<name>/` and is a cache: ingest decides what it decided before and takes the arms only for
-  the file with the same `drop.fingerprint` (inode, size, mtime) under the same name, into a slot of the arms cache
-  that has no index; it goes with its file, batch or device (`terminate`, `expire`, `forget`, and ingest after the
-  logs); `tests/test_prepare.py` pins it, the with-and-without sameness first. Ingest records a log before it looks
-  for its prepared arms, and nothing about them may fail a batch (`process_batch`'s `ahead`); the child has
-  `jobs.PREPARE_TIMEOUT`, a decode that failed or was stopped is noted with the file and not tried again
-  (`prepare.failed`), and nothing is prepared while the cache's disk has less than `ACROSCOPE_PREP_MIN_FREE` free. Tokens are
+  prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms; a whole staged clip's look, encode
+  and clock) is made by a child from the background turn (`server.jobs.prepare_staged`), only reads the staged file,
+  lives under `prep/<device>/<batch>/<name>/` (`drop.prep`: a log's in the cache, a clip's in the data dir beside the
+  staging, each one rename from where it ends up) and is a cache: ingest decides what it decided before and takes
+  what was prepared only for the file with the same `drop.fingerprint` (inode, size, mtime) under the same name:
+  a log's arms into a slot of the arms cache that has no index (`prepare.adopt`), a clip's look and encode when
+  they were made as they would be made now (`prepare.take`: the numbers in `prepare._made`, the OSD's
+  `osd.stamp`, `prepare.VERSION`, which goes up with any other change to what a clip comes out as). Ingest and the
+  preparation run the same two functions on a clip (`ingest._look`, `ingest._encoded`): a step added to a clip's
+  ingest goes into one of them, or the two paths part. What was prepared goes with its file, batch or device
+  (`terminate`, `expire`, `forget`, and ingest at the end of a batch that is done; one that failed keeps it for its
+  retry); `tests/test_prepare.py` and `tests/test_prepare_clips.py` pin it, the with-and-without sameness first (the
+  latter's last class with the real ffmpeg). Ingest records a log before it looks for its prepared arms, and nothing
+  about what was prepared may fail a batch (`process_batch`'s `ahead`); the child has `jobs.PREPARE_TIMEOUT`
+  (`PREPARE_CLIP_TIMEOUT` for a clip) and is stopped with the ffmpeg it started (`jobs._run`), a preparation that
+  failed or was stopped is noted with the file and not tried again (`prepare.failed`), and nothing is prepared
+  without room (`prepare.room`: `ACROSCOPE_PREP_MIN_FREE` on the cache's disk for a log, the clip's own size spare on
+  the data's for a clip). A clip is prepared on a hard link of the preparation's own (the commit and ingest move
+  the other name), and the inbox's rules refuse a file with two links (`intake.batch_entries`, `_take`): so the work
+  folders a killed preparation left (the names with a dot before them) are cleared by a server that starts
+  (`jobs.first_start`) and by ingest before it looks at a batch's files (`prepare.settle`), and that order stays.
+  `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
   request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,

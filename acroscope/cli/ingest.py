@@ -78,6 +78,8 @@ def cmd_prepare(a):
     if sessions.remote():
         sys.exit("prepare runs where the data is: on the server (unset ACROSCOPE_URL there)")
     rec = prepare.prepare(a.device, a.batch, a.name, progress=lambda m: print(m, file=sys.stderr))
+    if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
+        print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)
     out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))
 
 
@@ -148,7 +150,7 @@ def add(sp) -> None:
     p = sp.add_parser("inbox", help="the batches in inbox/ and their status"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_inbox)
     p = sp.add_parser("ingest", help="consume inbox batches now (all pending ones, or the named ones); the server does this on its own")
     p.add_argument("batches", nargs="*"); p.set_defaults(f=cmd_ingest)
-    p = sp.add_parser("prepare", help="decode a log a device has staged, ahead of its batch's commit; the server does this on its own")
+    p = sp.add_parser("prepare", help="prepare a file a device has staged, ahead of its batch's commit (a log decoded, a clip compressed and its clock read); the server does this on its own")
     p.add_argument("device"); p.add_argument("batch"); p.add_argument("name"); p.set_defaults(f=cmd_prepare)
     p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> asks one back, "
                                   "and the server brings it in on its next turn")

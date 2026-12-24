@@ -1,0 +1,927 @@
+"""A staged clip prepared before its batch's commit (#112): looked at, compressed and its clock read while the batch
+is still arriving, on a link of the preparation's own, and ingest taking that when the very same file reaches it.
+ffmpeg, ffprobe and the OSD reader are stood in for here (a clip's bytes say what it is); the last class runs the
+real ones through the CLI's children, the same batch with and without preparing."""
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from acroscope import ingest
+from acroscope.ingest import clock, drop, encode, intake, prepare, repair
+from acroscope.sources import osd, video
+from acroscope.store.db import Db
+
+from tests.test_ingest import make_clip, make_short_clip, make_unfinished
+from tests.test_prepare import B, DEV, HEAD, LATER, LOG, NAME, OTHER, _Prep
+
+
+def clip(kind: str, n: int = 0) -> bytes:
+    """A clip whose bytes say what it is: GOOD (30 s), SHRT (5 s), FAST (20 s, its OSD clock at 2.2 x), BRKN (cannot
+    be read or rebuilt), UNFN (never finished: 20 s rebuilt), UNSH (never finished: 4 s rebuilt)."""
+    return b"\x00\x00\x00\x14ftypqt  " + kind.encode() + bytes([n]) * 60
+
+
+LENGTH = {b"GOOD": 30.0, b"SHRT": 5.0, b"FAST": 20.0}
+REBUILT = {b"UNFN": 20.0, b"UNSH": 4.0}
+SAID = "not finalised (the recording stopped without its index): rebuilt from 600 frames at 30 fps; the last frame was cut off"
+
+
+def kind(data: bytes) -> bytes:
+    return data[12:16]
+
+
+def notes(db, batch: str) -> dict:
+    """What a batch noted of each clip it brought, by the name it came under: whether it was kept, where in the
+    trash it went (short/ or broken/, and its name there), its length, what ffprobe said of it (without the address
+    it said it from) and how it was rebuilt."""
+    return {r["source"]: {"kept": bool(r["file"]), "trash": r["trash"] and "/".join(r["trash"].split("/")[-2:]), "length": r["length"],
+                          "error": r["error"] and re.sub(r"0x[0-9a-f]+", "0x", r["error"]), "repair": r["repair"]}
+            for r in db.c.execute("SELECT source, file, trash, length, error, repair FROM batch_clips WHERE batch = ?", (batch,))}
+
+
+class _Clips(_Prep):
+    """_Prep, with a clip's look, its encode and its clock stood in for."""
+    def setUp(self):
+        super().setUp()
+        self.probed, self.compressed, self.clocked, self.rebuilt, self.fresh = [], [], [], [], []
+        self.during = lambda src: None                                     # what happens while a clip is compressed
+        self.stamp = "one"
+        self.said = []
+
+        def cache(*parts):
+            p = self.cache.joinpath(*parts)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            return p
+
+        def probe(path, cached_only=False):
+            data = Path(path).read_bytes()
+            self.probed.append(Path(path))
+            if data.startswith(b"h264:"):
+                return {"duration": float(data.split(b":")[1]), "codec": "h264"}
+            if data.startswith(b"REBUILT"):
+                return {"duration": REBUILT[kind(data[7:])], "codec": "mjpeg"}
+            if kind(data) in LENGTH:
+                return {"duration": LENGTH[kind(data)], "codec": "mjpeg"}
+            raise video.Unreadable(1, ["ffprobe", str(path)], "", f"{path}: Invalid data found when processing input")
+
+        def rebuild(src, dst):
+            data = Path(src).read_bytes()
+            self.rebuilt.append(Path(src))
+            if kind(data) not in REBUILT:
+                raise repair.NotRepairable("no frame in it")
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            Path(dst).write_bytes(b"REBUILT" + data)
+            return {"frames": 600, "fps": 30, "duration": REBUILT[kind(data)], "cut": True, "sound": False}
+
+        def compress(src, dst, progress=None):
+            data = Path(src).read_bytes()
+            self.compressed.append(Path(src))
+            self.during(Path(src))
+            d = probe(src)["duration"]
+            self.probed.pop()
+            fast = b"FAST" if b"FAST" in data[:30] else b"EVEN"
+            Path(dst).write_bytes(b"h264:%.1f:%s:%s" % (d - 5, fast, hashlib.sha1(data).hexdigest().encode()))
+            return {"kept": [[0.0, 4.0], [9.0, d]], "source_duration": d, "duration": d - 5, "codec": "h264", "verified": d != 20.0 or fast == b"FAST"}
+
+        def fix_clock(path, kept, log=print, progress=None):
+            self.clocked.append(Path(path))
+            osd._timers_cache(Path(path), 2.0).write_text(json.dumps({"layout": "x", "read of": Path(path).read_bytes().decode()}))
+            length, fast, digest = Path(path).read_bytes().split(b":")[1:]
+            if fast != b"FAST":
+                return 1.0
+            log(f"{Path(path).name}: the OSD clock runs 2.2x the clip's")
+            Path(path).write_bytes(b"h264:%.1f:%s:%s" % (float(length) * 2.2, fast, digest))        # re-timed: another file
+            return 2.2
+        for p in (mock.patch.object(video, "probe", probe), mock.patch.object(video, "cache", cache),
+                  mock.patch.object(repair, "rebuild", rebuild), mock.patch.object(encode, "compress", compress),
+                  mock.patch.object(clock, "fix_clock", fix_clock),
+                  mock.patch.object(osd, "layouts", lambda fresh=False: self.fresh.append(fresh) or {}), mock.patch.object(osd, "_templates_stamp", lambda: self.stamp),
+                  mock.patch.object(prepare, "PREP_CLIPS", True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def clip_prep(self, name: str = "VID0001.mov", batch: str = B, device: str = DEV) -> Path:
+        return self.data / "prep" / device / batch / name
+
+    def hand_in(self, *names: str, batch: str = B, device: str = DEV, date: str = "2026-10-11") -> None:
+        """The batch committed with its sidecar: every file named, as the app does."""
+        sidecar = json.dumps({"date": date, "session": "park"}).encode()
+        self.put("import.json", sidecar, batch, device)
+        drop.commit(device, batch, {"files": {n: self.staged(n, batch, device).stat().st_size for n in (*names, "import.json")}})
+
+    def ingest(self, batch: str = B) -> dict:
+        return ingest.process_batch(batch, log=self.said.append)
+
+    def outcome(self, batch: str = B) -> dict:
+        """What a batch became, as far as it does not depend on the ids and numbers given: its clips' rows in card
+        order, what went to the trash and why, the batch's own record, the files that are there."""
+        row = self.db.batch(batch)
+        s = self.db.load(row["session"]) if row.get("session") and row["session"] in [x["session"] for x in self.db.sessions()] else {"videos": []}
+        clips = self.db.batch_clips(batch)
+        by_file = {file: source for source, file in clips.items()}
+        vids = sorted(({"source": by_file.get(v["file"]), "number": v["name"][-4:], "duration": v["duration"], "codec": v["codec"], "cuts": v["cuts"],
+                        "timescale": v.get("timescale"), "kept": bool(v.get("original_until")),
+                        "encode": (self.data / "videos" / row["session"] / v["file"]).read_bytes(),
+                        "original": hashlib.sha1((self.data / v["original"]).read_bytes()).hexdigest(),
+                        "reading": sorted(p.read_text() for p in (self.cache / "osd" / row["session"]).glob(v["file"] + ".*.json"))}
+                       for v in s["videos"] if v["file"] in by_file), key=lambda v: v["source"])
+        trash = sorted(f"{p.parent.name}/{p.name}:{hashlib.sha1(p.read_bytes()).hexdigest()}" for p in (self.data / "trash").rglob("*") if p.is_file()
+                       and f"/{row['session']}/" in str(p))
+        return {"status": (row["status"], row["error"]), "result": {k: len(v) if k == "clips" else v for k, v in (row["result"] or {}).items()},
+                "clips": vids, "notes": notes(self.db, batch), "trash": trash}
+
+
+class WholeClipsTest(_Clips):
+    def test_a_whole_clip_can_be_prepared_and_a_log_goes_first(self):
+        self.put("VID0002.mov", clip("GOOD", 2))
+        self.put("VID0001.mov", clip("GOOD", 1))
+        self.put("import.json", b"{}")
+        self.assertEqual([f["name"] for f in drop.whole_files()], ["VID0001.mov", "VID0002.mov"])        # never the sidecar
+        self.put("z.bbl", LOG)                                              # seconds of work, and every clip's match waits for it
+        self.assertEqual([f["name"] for f in drop.whole_files()], ["z.bbl", "VID0001.mov", "VID0002.mov"])
+        self.put("VID0000.mov", clip("GOOD"), LATER)
+        self.assertEqual([(f["batch"], f["name"]) for f in drop.whole_files()],
+                         [(B, "z.bbl"), (B, "VID0001.mov"), (B, "VID0002.mov"), (LATER, "VID0000.mov")])   # a batch at a time, the oldest first
+
+    def test_a_clip_still_arriving_is_not_whole(self):
+        drop.create(DEV, B, "VID0001.mov", 100)
+        drop.append(DEV, B, "VID0001.mov", 0, io.BytesIO(b"x" * 60), 60)
+        self.assertEqual(drop.whole_files(), [])
+        self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+    def test_where_a_clips_and_a_logs_are_kept(self):
+        """Each on the disk where it ends up, one rename away: a log's arms in the cache, a clip's encode on the
+        data's disk beside the staging."""
+        self.assertEqual(drop.prep(DEV, B, "VID0001.mov"), self.data / "prep" / DEV / B / "VID0001.mov")
+        self.assertEqual(drop.prep(DEV, B, "a.BBL"), self.cache / "prep" / DEV / B / "a.BBL")
+        for bad in ("../x.mov", ".VID1.mov", "import.json/x"):
+            with self.assertRaises(ValueError):
+                drop.prep(DEV, B, bad)
+
+
+class PrepareClipTest(_Clips):
+    def test_a_whole_clip_is_compressed_and_its_clock_read_ahead(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        before = (self.print_of(f), f.read_bytes(), os.lstat(f).st_nlink)
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        folder = self.clip_prep()
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["prep.json", rec["clip"]]))
+        self.assertEqual(json.loads((folder / "prep.json").read_text()), rec)
+        self.assertEqual({k: rec[k] for k in ("name", "fingerprint", "length", "repair", "kept", "codec", "verified", "encoded", "duration", "timescale", "osd")},
+                         {"name": "VID0001.mov", "fingerprint": self.print_of(f), "length": 30.0, "repair": None, "kept": [[0.0, 4.0], [9.0, 30.0]],
+                          "codec": "h264", "verified": True, "encoded": 25.0, "duration": 25.0, "timescale": None, "osd": f"v{osd.OSD_VERSION}-one"})
+        self.assertTrue((folder / rec["clip"]).read_bytes().startswith(b"h264:25.0:EVEN:"))
+        self.assertEqual(self.fresh[:1], [True])                            # the layouts as they are stored when the work starts
+        self.assertEqual(self.tree(self.cache / "prep"), [])                # a clip's is on the data's disk
+        self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", f"VID0001.mov/{rec['clip']}", "VID0001.mov/prep.json"])
+        # the staged file is only read, and nothing of the library is touched
+        self.assertEqual((self.print_of(f), f.read_bytes(), os.lstat(f).st_nlink), before)
+        self.assertEqual((self.db.batches(), self.db.sessions(), self.tree(self.data / "videos"), self.tree(self.inbox)), ([], [], [], []))
+        self.assertEqual(prepare.waiting(), [])
+
+    def test_the_work_is_done_on_a_link_of_its_own(self):
+        """The commit and ingest move the staged file; the preparation reads the same bytes under a name nothing
+        else moves, on the disk where its encode ends up."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        seen = []
+
+        def during(src):
+            seen.append((src.parent.parent, src.parent.name, src.suffix, os.lstat(src).st_ino == os.lstat(f).st_ino, os.lstat(f).st_nlink))
+        self.during = during
+        prepare.prepare(DEV, B, "VID0001.mov")
+        (root, work, suffix, same, links), = seen
+        self.assertEqual((root, suffix, same, links), (self.data / "prep" / DEV / B, ".mov", True, 2))
+        self.assertRegex(work, r"^\.VID0001\.mov\.[a-z0-9_]{8}$")
+        self.assertEqual(os.lstat(f).st_nlink, 1)                           # and the link is gone with the work
+        self.assertEqual([p for p in self.tree(self.data / "prep" / DEV / B) if "/." in f"/{p}"], [])
+
+    def test_a_file_that_came_under_the_name_before_the_link_leaves_nothing(self):
+        """Between the look at the staged file and the link to it, the file was taken back and another sent under
+        its name: the link is of that one, and what would be made of it is not of the file the record would name."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        self.put("VID0002.mov", clip("GOOD", 2))
+        real = os.link
+
+        def link(src, dst):
+            drop.terminate(DEV, B, "VID0001.mov")
+            self.put("VID0001.mov", clip("FAST"))
+            return real(src, dst)
+        with mock.patch.object(prepare.os, "link", link):
+            self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
+        self.assertEqual((self.compressed, self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], [], 1))
+
+    def test_a_commit_while_a_clip_is_prepared_costs_nothing(self):
+        """The batch is handed in while its last clip is being compressed: the preparation goes on with the bytes
+        it holds, and ingest, which comes after it, takes what it made."""
+        self.put("VID0001.mov", clip("GOOD"))
+        self.during = lambda src: self.hand_in("VID0001.mov")
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(rec["duration"], 25.0)
+        self.assertEqual(os.lstat(self.inbox / B / "VID0001.mov").st_nlink, 1)
+        self.during = lambda src: None
+        del self.compressed[:]
+        r = self.ingest()
+        self.assertEqual((len(r["clips"]), self.compressed), (1, []))
+        self.assertEqual(self.outcome()["status"], ("done", None))
+
+    def test_a_clip_taken_back_while_it_was_prepared_leaves_nothing(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        self.during = lambda src: drop.terminate(DEV, B, "VID0001.mov")
+        self.put("VID0002.mov", clip("GOOD", 2))                            # the batch stays: only the file goes
+        self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
+        self.assertFalse(f.exists())
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+    def test_a_clip_sent_again_while_it_was_prepared_leaves_nothing(self):
+        def again(src):
+            drop.terminate(DEV, B, "VID0001.mov")
+            self.put("VID0001.mov", clip("GOOD", 9))
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put("VID0002.mov", clip("GOOD", 2))
+        self.during = again
+        self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
+        self.assertEqual(self.tree(self.data / "prep"), [])
+        self.assertEqual([f["name"] for f in prepare.waiting()], ["VID0001.mov", "VID0002.mov"])       # the new one waits its turn
+
+    def test_a_short_clip_is_looked_at_and_not_compressed(self):
+        self.put("VID0001.mov", clip("SHRT"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((rec["length"], rec["repair"], self.compressed, self.clocked), (5.0, None, [], []))
+        self.assertNotIn("clip", rec)
+        self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
+
+    def test_a_clip_that_cannot_be_read_is_noted_as_ingest_would_say_it(self):
+        self.put("VID0001.mov", clip("BRKN"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(rec["broken"], "ffprobe exited 1: VID0001.mov: Invalid data found when processing input (no frame in it)")   # by its name
+        self.assertNotIn("error", rec)                                      # a verdict, not a preparation that failed
+        self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
+        self.assertEqual(self.compressed, [])
+
+    def test_an_unfinished_recording_is_rebuilt_and_its_rebuild_compressed(self):
+        self.put("VID0001.mov", clip("UNFN"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((rec["length"], rec["repair"], rec["duration"]), (20.0, SAID, 15.0))
+        self.assertTrue(self.compressed[0].read_bytes().startswith(b"REBUILT") if self.compressed[0].exists() else True)
+        self.assertEqual(sorted(p.name for p in self.clip_prep().iterdir()), sorted(["prep.json", rec["clip"]]))   # the rebuild itself is not kept
+
+    def test_a_clock_that_runs_off_is_set_right_ahead(self):
+        self.put("VID0001.mov", clip("FAST"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((rec["timescale"], rec["encoded"], rec["duration"]), (2.2, 15.0, 33.0))
+        self.assertTrue((self.clip_prep() / rec["clip"]).read_bytes().startswith(b"h264:33.0:FAST:"))
+
+    def test_the_reading_of_a_clip_that_was_re_timed_is_not_filed_under_it(self):
+        """A reading is of the encode before its clock was set right, and it is filed by the file's name, size and
+        second: the re-timed file can have all three."""
+        self.put("VID0001.mov", clip("FAST"))
+        re_time = clock.fix_clock
+
+        def same_size_and_second(path, kept, log=print, progress=None):
+            st = Path(path).stat()
+            k = re_time(path, kept, log, progress)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual(Path(path).stat().st_size, st.st_size)
+            return k
+        with mock.patch.object(clock, "fix_clock", same_size_and_second):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(rec["timescale"], 2.2)
+        self.assertFalse(osd._timers_cache(self.clip_prep() / rec["clip"], 2.0).exists())
+
+    def test_a_preparation_that_fails_is_noted_and_not_tried_again(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        def full(src, dst, progress=None):
+            Path(dst).write_bytes(b"half an encode")
+            raise video.Failed(1, "ffmpeg", stderr=f"{src}: No space left on device")
+        with mock.patch.object(encode, "compress", full):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(rec["error"], "Failed: ffmpeg exited 1: VID0001.mov: No space left on device")   # the file by its own name
+        self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
+        self.assertEqual((prepare.waiting(), os.lstat(f).st_nlink), ([], 1))
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))   # and ingest does it itself
+
+    def test_a_preparation_cut_short_leaves_no_record(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+
+        def killed(src):
+            raise KeyboardInterrupt
+        self.during = killed
+        with self.assertRaises(KeyboardInterrupt):
+            prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], 1))
+        self.assertEqual([x["name"] for x in prepare.waiting()], ["VID0001.mov"])
+
+    def test_the_reading_is_filed_where_ingest_finds_it(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        made = self.clip_prep() / rec["clip"]
+        self.assertTrue(osd._timers_cache(made, 2.0).exists())
+        self.assertEqual(json.loads(osd._timers_cache(made, 2.0).read_text())["read of"], made.read_bytes().decode())
+
+    def test_no_clip_is_prepared_without_room_for_it(self):
+        """A clip's encode and a rebuild are no larger than the clip: that much must be spare on the data's disk
+        beyond what is kept free and what the declared files still to come will take."""
+        data = clip("GOOD")
+        self.put("VID0001.mov", data)
+        drop.create(DEV, B, "VID0002.mov", 1000)                            # declared, 1000 bytes still to come
+        with mock.patch.object(drop, "DROP_MIN_FREE", 5000):
+            for free, want in ((5000 + 1000 + len(data) - 1, False), (5000 + 1000 + len(data), True)):
+                with self.subTest(free=free), mock.patch.object(drop, "_free", lambda: free):
+                    self.assertEqual(prepare.room("VID0001.mov", len(data)), want)
+                    self.assertEqual(prepare.prepare(DEV, B, "VID0001.mov") is not None, want)
+        with mock.patch.object(drop, "_free", lambda: 0):
+            self.assertTrue(prepare.room("a.bbl", 10))                      # a log's room is the cache's
+
+    def test_clips_can_be_left_out(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put(NAME, LOG)
+        with mock.patch.object(prepare, "PREP_CLIPS", False):
+            self.assertEqual([f["name"] for f in prepare.waiting()], [NAME])
+            self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
+            self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+    def test_what_was_made_with_other_numbers_is_made_again(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(prepare.waiting(), [])
+        for mod, name, value in ((encode, "THRESHOLD", 34), (encode, "CHANGE", 9.0), (encode, "MIN_GAP", 4.0), (encode, "PAD", 2.0), (encode, "RATE", 4),
+                                 (clock, "CLOCK_TOL", 0.1), (clock, "CLOCK_EVEN", 0.05), (prepare, "H264_ARGS", ["-c:v", "libx264", "-crf", "20"]),
+                                 (prepare, "VERSION", prepare.VERSION + 1)):
+            with self.subTest(number=name), mock.patch.object(mod, name, value):
+                self.assertEqual([f["name"] for f in prepare.waiting()], ["VID0001.mov"])
+
+
+class TakeTest(_Clips):
+    def both(self, *clips: bytes, prepared=None) -> tuple[dict, dict]:
+        """The same clips handed in twice, once prepared ahead: what each batch became."""
+        names = [f"VID000{i + 1}.mov" for i in range(len(clips))]
+        for batch, date, ahead in ((B, "2026-10-11", True), (LATER, "2026-10-12", False)):
+            for n, data in zip(names, clips):
+                self.put(n, data, batch)
+            if ahead:
+                for n in names if prepared is None else prepared:
+                    prepare.prepare(DEV, batch, n)
+                del self.compressed[:], self.probed[:], self.clocked[:], self.rebuilt[:]
+                self.at_ingest = None
+            self.hand_in(*names, batch=batch, date=date)
+            self.ingest(batch)
+            if ahead:
+                self.at_ingest = (list(self.compressed), list(self.probed), list(self.clocked), list(self.rebuilt))
+        return self.outcome(B), self.outcome(LATER)
+
+    def test_ingest_takes_what_was_prepared(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        made = self.clip_prep() / rec["clip"]
+        ino = os.lstat(made).st_ino
+        self.hand_in("VID0001.mov")
+        del self.compressed[:], self.probed[:], self.clocked[:], self.fresh[:]
+        r = self.ingest()
+        self.assertEqual((self.compressed, self.probed, self.clocked), ([], [], []))    # nothing of it done again
+        self.assertEqual(self.fresh[:1], [True])                            # compared with the layouts as they are stored now
+        v, = self.db.load("2026-10-11-park")["videos"]
+        self.assertEqual((v["name"], v["duration"], v["codec"], v["cuts"], v.get("timescale")), ("2026-10-11_001", 25.0, "h264", [[0.0, 4.0], [9.0, 30.0]], None))
+        self.assertEqual(os.lstat(self.data / "videos" / "2026-10-11-park" / v["file"]).st_ino, ino)   # moved, not made again
+        self.assertEqual(r["clips"], [v["file"]])
+        self.assertIn(f"{B}: 2026-10-11_001: prepared ahead", self.said)
+        self.assertEqual((self.tree(self.data / "prep"), self.tree(self.data / "originals" / ".ingest")), ([], []))   # and nothing of it is left
+
+    def test_prepared_or_not_a_batch_comes_out_the_same(self):
+        ahead, plain = self.both(clip("GOOD", 1), clip("SHRT"), clip("UNFN"), clip("BRKN"), clip("FAST"), clip("UNSH"), clip("GOOD", 7))
+        self.assertEqual(ahead, plain)
+        self.assertEqual(ahead["status"], ("done", None))
+        self.assertEqual([(v["source"], v["number"], v["timescale"], v["kept"]) for v in ahead["clips"]],
+                         [("VID0001.mov", "_001", None, True), ("VID0003.mov", "_002", None, False), ("VID0005.mov", "_003", 2.2, True),
+                          ("VID0007.mov", "_004", None, True)])
+        self.assertEqual({k: (v["kept"], v["trash"] and v["trash"].split("/")[0], v["length"], v["repair"]) for k, v in ahead["notes"].items()},
+                         {"VID0001.mov": (True, None, None, None), "VID0002.mov": (False, "short", 5.0, None), "VID0003.mov": (True, None, None, SAID),
+                          "VID0004.mov": (False, "broken", None, None), "VID0005.mov": (True, None, None, None),
+                          "VID0006.mov": (False, "short", 4.0, SAID), "VID0007.mov": (True, None, None, None)})
+        self.assertEqual(ahead["notes"]["VID0004.mov"]["error"], "ffprobe exited 1: VID0004.mov: Invalid data found when processing input (no frame in it)")
+        self.assertEqual(ahead["result"], {"clips": 4, "logs": [], "short": ["VID0002.mov", "VID0006.mov"], "broken": ["VID0004.mov"],
+                                           "repaired": ["VID0003.mov", "VID0006.mov"]})
+        self.assertEqual([len(v["reading"]) for v in ahead["clips"]], [1, 1, 0, 1])          # a re-timed clip's reading is of a file that is no more
+        # and of the work, only an unfinished short clip's rebuild was left to ingest (a second or two)
+        compressed, probed, clocked, rebuilt = self.at_ingest
+        self.assertEqual((compressed, clocked, [p.name for p in rebuilt], [p.name for p in probed]), ([], [], ["VID0006.mov"], ["VID0006.mov"]))
+
+    def test_only_what_was_prepared_is_taken(self):
+        ahead, plain = self.both(clip("GOOD", 1), clip("GOOD", 2), clip("GOOD", 3), prepared=["VID0002.mov"])
+        self.assertEqual(ahead, plain)
+        self.assertEqual([p.name for p in self.at_ingest[0]], ["VID0001.mov", "VID0003.mov"])
+        self.assertEqual(self.db.batch_clips(B).keys(), {"VID0001.mov", "VID0002.mov", "VID0003.mov"})
+
+    def test_the_progress_says_prepared(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put("VID0002.mov", clip("GOOD", 2))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        self.hand_in("VID0001.mov", "VID0002.mov")
+        seen, real = [], Db.set_batch
+
+        def set_batch(db, batch, **fields):
+            if fields.get("progress"):
+                seen.append((fields["progress"].get("step"), fields["progress"].get("clip"), fields["progress"].get("pct")))
+            return real(db, batch, **fields)
+        with mock.patch.object(Db, "set_batch", set_batch):
+            self.ingest()
+        self.assertEqual(seen[:3], [("prepared", "2026-10-11_001", None), ("compress", "2026-10-11_002", 0), ("clock", "2026-10-11_002", 0)])
+
+    def test_another_file_under_the_name_is_compressed_by_ingest(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        other = clip("GOOD", 5)
+        st = os.lstat(f)
+        f.unlink()
+        f.write_bytes(other)                                                # as long, written when the first was: another file all the same
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.hand_in("VID0001.mov")
+        self.ingest()
+        self.assertEqual(len(self.compressed), 2)
+        v, = self.db.load("2026-10-11-park")["videos"]
+        self.assertTrue((self.data / "videos" / "2026-10-11-park" / v["file"]).read_bytes().endswith(hashlib.sha1(other).hexdigest().encode()))
+        self.assertEqual(self.tree(self.data / "prep"), [])                 # what was prepared for the first went with the batch
+
+    def test_what_was_prepared_under_other_layouts_or_numbers_is_not_taken(self):
+        cases = {"layouts": lambda: setattr(self, "stamp", "two"), "threshold": lambda: mock.patch.object(encode, "THRESHOLD", 34).start(),
+                 "version": lambda: mock.patch.object(prepare, "VERSION", prepare.VERSION + 1).start(),
+                 "reader": lambda: mock.patch.object(osd, "OSD_VERSION", osd.OSD_VERSION + 1).start()}
+        self.addCleanup(mock.patch.stopall)
+        for i, (what, change) in enumerate(cases.items()):
+            with self.subTest(changed=what):
+                batch = f"20261011-10000{i}-ab12"
+                self.put("VID0001.mov", clip("GOOD", i), batch)
+                prepare.prepare(DEV, batch, "VID0001.mov")
+                self.hand_in("VID0001.mov", batch=batch)
+                del self.compressed[:]
+                change()
+                self.ingest(batch)
+                self.assertEqual([p.name for p in self.compressed], ["VID0001.mov"])
+                self.assertEqual(self.db.batch(batch)["status"], "done")
+
+    def test_a_record_without_its_encode_is_not_taken(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        made = self.clip_prep() / rec["clip"]
+        encode_of_another = made.read_bytes()
+        made.unlink()
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        elsewhere = self.data / "videos" / "x.mp4"                         # a clip of the library's
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.write_bytes(encode_of_another)
+        made.symlink_to(elsewhere)                                          # a link where the encode should be
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        made.unlink()
+        for bad in ("../../../../videos/x.mp4", "", None, 7):
+            with self.subTest(clip=bad):
+                (self.clip_prep() / "prep.json").write_text(json.dumps(rec | {"clip": bad}))
+                try:
+                    self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+                except (ValueError, TypeError):
+                    pass                                                    # ingest takes that for nothing prepared too
+        self.assertEqual((self.tree(self.data / "out"), elsewhere.read_bytes()), ([], encode_of_another))   # and nothing was moved
+
+    def test_a_clip_a_higher_bar_calls_short_goes_to_the_trash_with_its_encode_left_behind(self):
+        """What counts as short is ingest's to say when it runs: a clip prepared as one to keep and short by then is
+        binned, and one prepared as short and long enough by then is compressed."""
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put("VID0002.mov", clip("SHRT"))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        prepare.prepare(DEV, B, "VID0002.mov")
+        self.hand_in("VID0001.mov", "VID0002.mov")
+        del self.compressed[:]
+        with mock.patch.object(ingest, "SHORT_CLIP", 35.0):
+            self.ingest()
+        self.assertEqual((sorted(self.db.short_clips(B)), self.compressed), (["VID0001.mov", "VID0002.mov"], []))
+        self.assertEqual((self.tree(self.data / "prep"), self.tree(self.data / "originals" / ".ingest")), ([], []))
+        self.put("VID0003.mov", clip("SHRT", 3), LATER)
+        prepare.prepare(DEV, LATER, "VID0003.mov")
+        self.hand_in("VID0003.mov", batch=LATER, date="2026-10-12")
+        with mock.patch.object(ingest, "SHORT_CLIP", 4.0):
+            self.ingest(LATER)
+        self.assertEqual(([p.name for p in self.compressed], len(self.db.load("2026-10-12-park")["videos"])), (["VID0003.mov"], 1))
+
+    def test_nothing_about_what_was_prepared_fails_a_batch(self):
+        for i, step in enumerate(("settle", "take", "clear")):
+            with self.subTest(step=step):
+                batch = f"20261011-10000{i}-ab12"
+                self.put("VID0001.mov", clip("GOOD", i), batch)
+                prepare.prepare(DEV, batch, "VID0001.mov")
+                self.hand_in("VID0001.mov", batch=batch)
+                del self.said[:], self.compressed[:]
+                with mock.patch.object(prepare, step, side_effect=RuntimeError("the disk is gone")):
+                    self.ingest(batch)
+                row = self.db.batch(batch)
+                self.assertEqual((row["status"], row["error"], row["result"]["clips"]), ("done", None, [f"2026-10-11_00{i + 1}"]))
+                self.assertIn(f"{batch}: what was prepared is left aside: RuntimeError: the disk is gone", self.said)
+                self.assertEqual(len(self.compressed), 1 if step == "take" else 0)
+
+    def test_a_retry_takes_what_the_failed_run_left_prepared(self):
+        """A batch that fails keeps what was prepared for it: the clips its retry still has to do are taken then."""
+        for n in (1, 2):
+            self.put(f"VID000{n}.mov", clip("GOOD", n))
+            prepare.prepare(DEV, B, f"VID000{n}.mov")
+        self.hand_in("VID0001.mov", "VID0002.mov")
+        del self.compressed[:]
+        real, n = Db.record_ingested, [0]
+
+        def record(db, *a, **k):
+            n[0] += 1
+            if n[0] == 1:
+                raise RuntimeError("database is locked")
+            return real(db, *a, **k)
+        with mock.patch.object(Db, "record_ingested", record), self.assertRaises(RuntimeError):
+            self.ingest()
+        self.assertEqual(self.db.batch(B)["status"], "failed")
+        self.assertTrue((self.inbox / B / "VID0001.mov").exists())           # back in the batch, as any clip that failed
+        self.assertEqual(sorted(p.name for p in self.clip_prep("VID0002.mov").iterdir())[-1], "prep.json")
+        self.db.retry_batch(B)
+        self.ingest()
+        self.assertEqual(self.db.batch(B)["status"], "done")
+        self.assertEqual([p.name for p in self.compressed], ["VID0001.mov"])   # its encode went with the failure; the second clip's was still there
+        self.assertEqual([v["name"] for v in self.db.load("2026-10-11-park")["videos"]], ["2026-10-11_001", "2026-10-11_002"])
+        self.assertEqual((self.tree(self.data / "prep"), self.tree(self.data / "originals" / ".ingest")), ([], []))
+
+    def test_a_pushed_batch_takes_nothing(self):
+        """The laptop's push has no device: what a device prepared under that batch id and name is not looked at."""
+        self.put("VID0001.mov", clip("GOOD"))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        d = self.inbox / "20261011-120000-push"
+        d.mkdir(parents=True)
+        shutil.copy2(self.staged("VID0001.mov"), d / "VID0001.mov")
+        (d / ".done").write_text("")
+        del self.compressed[:]
+        with mock.patch.object(prepare, "take") as take, mock.patch.object(prepare, "settle") as settle:
+            self.ingest(d.name)
+        self.assertEqual((take.called, settle.called, len(self.compressed)), (False, False, 1))
+
+    def test_two_devices_under_one_batch_id_each_have_their_own(self):
+        self.put("VID0001.mov", clip("GOOD", 1))
+        self.put("VID0001.mov", clip("FAST", 2), device=OTHER)
+        prepare.prepare(DEV, B, "VID0001.mov")
+        prepare.prepare(OTHER, B, "VID0001.mov")
+        self.hand_in("VID0001.mov", device=OTHER)
+        del self.compressed[:]
+        self.ingest()
+        v, = self.db.load("2026-10-11-park")["videos"]
+        self.assertEqual((v["timescale"], self.compressed), (2.2, []))      # the other device's clip, with what was prepared of it
+        self.assertEqual(self.tree(self.data / "prep" / OTHER), [])
+        self.assertEqual(len(self.tree(self.data / "prep" / DEV / B / "VID0001.mov")), 2)   # the first device's batch is still on its way
+
+
+class LeftoverTest(_Clips):
+    """A preparation that was killed leaves its work folder, and in it a second name for the staged file: the inbox
+    takes no file with two."""
+    def killed(self, name: str = "VID0001.mov", batch: str = B) -> Path:
+        f = self.put(name, clip("GOOD"), batch)
+        self.clip_prep(name, batch).parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=self.clip_prep(name, batch).parent))
+        os.link(f, work / "source.mov")
+        (work / "half.mp4").write_bytes(b"half an encode")
+        return f
+
+    def test_ingest_clears_what_a_killed_preparation_left_before_it_looks_at_the_batch(self):
+        self.killed()
+        self.hand_in("VID0001.mov")
+        self.assertEqual(os.lstat(self.inbox / B / "VID0001.mov").st_nlink, 2)
+        self.ingest()
+        self.assertEqual(self.outcome()["status"], ("done", None))
+        self.assertEqual((len(self.compressed), self.tree(self.data / "prep")), (1, []))
+
+    def test_a_server_that_starts_clears_what_the_one_before_left(self):
+        from acroscope.server import jobs
+        f = self.killed()
+        other = self.killed("VID0009.mov", LATER)
+        self.put("VID0002.mov", clip("GOOD", 2))
+        prepare.prepare(DEV, B, "VID0002.mov")
+        log = self.put(NAME, LOG)
+        prepare.prepare(DEV, B, NAME)
+        cut = self.cache / "prep" / DEV / B / f".{NAME}.abcdefgh"
+        (cut / "arms").mkdir(parents=True)
+        with mock.patch("builtins.print"):
+            jobs.first_start()
+        self.assertEqual((os.lstat(f).st_nlink, os.lstat(other).st_nlink, cut.exists()), (1, 1, False))
+        self.assertEqual(sorted(p.name for p in (self.data / "prep" / DEV / B).iterdir()), ["VID0002.mov"])   # what was finished stays
+        self.assertTrue((self.cache / "prep" / DEV / B / NAME / "prep.json").exists())
+        self.assertFalse((self.data / "prep" / DEV / LATER).exists())       # and an emptied folder goes
+
+    def test_a_preparation_the_server_gave_up_on_leaves_no_link(self):
+        f = self.killed()
+        prepare.failed(DEV, B, "VID0001.mov", self.print_of(f), "the preparation took over 1800 s")
+        self.assertEqual(os.lstat(f).st_nlink, 1)
+        self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", "VID0001.mov/prep.json"])
+        self.assertEqual(prepare.waiting(), [])
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+
+
+class CleanupClipsTest(_Clips):
+    def prepared(self, *names: str, batch: str = B, device: str = DEV) -> None:
+        for i, n in enumerate(names):
+            self.put(n, LOG if n.endswith(".bbl") else clip("GOOD", i), batch, device)
+            prepare.prepare(device, batch, n)
+
+    def test_a_clip_taken_back_takes_what_was_prepared_for_it(self):
+        self.prepared("VID0001.mov", "VID0002.mov", NAME)
+        drop.terminate(DEV, B, "VID0001.mov")
+        self.assertEqual(sorted(p.name for p in (self.data / "prep" / DEV / B).iterdir()), ["VID0002.mov"])
+        self.assertTrue((self.cache / "prep" / DEV / B / NAME).is_dir())
+        drop.terminate(DEV, B, NAME)
+        drop.terminate(DEV, B, "VID0002.mov")                               # the last file: the batch, and both its folders
+        self.assertEqual((self.tree(self.data / "prep"), self.tree(self.cache / "prep"), (self.data / "prep").exists()), ([], [], False))
+
+    def test_a_batch_nobody_finishes_and_a_device_revoked(self):
+        self.prepared("VID0001.mov", NAME)
+        self.prepared("VID0001.mov", batch=LATER, device=OTHER)
+        old = time.time() + 8 * 86400
+        with mock.patch.object(drop, "_last", lambda d: old if d.parent.name == OTHER else 0.0):
+            self.assertEqual(drop.expire(now=old, log=lambda m: None), [f"{DEV}/{B}"])
+        self.assertEqual((self.tree(self.data / "prep" / DEV), self.tree(self.cache / "prep")), ([], []))
+        self.assertEqual(len(self.tree(self.data / "prep" / OTHER)), 4)
+        drop.forget(OTHER)
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+    def test_the_housekeeping_keeps_what_a_batch_in_the_inbox_may_still_take(self):
+        self.prepared("VID0001.mov")
+        self.hand_in("VID0001.mov")
+        drop.expire(log=lambda m: None)
+        self.assertEqual(len(self.tree(self.clip_prep())), 2)
+        shutil.rmtree(self.inbox / B)                                       # the batch removed by hand, never ingested
+        drop.expire(log=lambda m: None)
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+    def test_what_the_commit_leaves_out_goes_with_the_batch(self):
+        self.prepared("VID0001.mov", "VID0002.mov")
+        self.hand_in("VID0001.mov")                                         # the second clip is not in the manifest
+        self.ingest()
+        self.assertEqual(self.tree(self.data / "prep"), [])
+
+
+class BackgroundClipsTest(_Clips):
+    def setUp(self):
+        super().setUp()
+        from acroscope.server import jobs
+        self.jobs = jobs
+        self.ran = []
+        for p in (mock.patch.object(jobs, "_cli", lambda *a, **k: self.ran.append((a, k)) or self.child(*a)),
+                  mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", set())):
+            p.start()
+            self.addCleanup(p.stop)
+        self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
+
+    def test_a_clip_has_longer_than_a_log(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put(NAME, LOG)
+        with mock.patch("builtins.print") as said:
+            self.assertTrue(self.jobs.prepare_staged())
+            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual(self.ran, [(("prepare", DEV, B, NAME), {"said": True, "timeout": self.jobs.PREPARE_TIMEOUT}),
+                                    (("prepare", DEV, B, "VID0001.mov"), {"said": True, "timeout": self.jobs.PREPARE_CLIP_TIMEOUT})])
+        self.assertGreater(self.jobs.PREPARE_CLIP_TIMEOUT, self.jobs.PREPARE_TIMEOUT)
+        self.assertEqual([c.args[0] for c in said.call_args_list], [f"prepare {B}/{NAME}", f"prepare {B}/VID0001.mov"])
+
+    def test_a_clip_that_took_too_long_is_noted_and_its_link_gone(self):
+        f = self.put("VID0001.mov", clip("GOOD"))
+
+        def hung(cmd, device, batch, name):
+            work = self.clip_prep().parent / ".VID0001.mov.abcdefgh"
+            work.mkdir(parents=True)
+            os.link(f, work / "source.mov")
+            raise subprocess.TimeoutExpired("acroscope", self.jobs.PREPARE_CLIP_TIMEOUT)
+        self.child = hung
+        with mock.patch("builtins.print") as said:
+            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual(said.call_args_list[-1].args[0], f"prepare {B}/VID0001.mov: it took over {self.jobs.PREPARE_CLIP_TIMEOUT} s")
+        self.assertEqual((os.lstat(f).st_nlink, len(self.ran)), (1, 1))
+        self.assertEqual(json.loads((self.clip_prep() / "prep.json").read_text())["error"], f"it took over {self.jobs.PREPARE_CLIP_TIMEOUT} s")
+
+    def test_each_disk_short_of_room_holds_back_its_own_and_is_said_once(self):
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put(NAME, LOG)
+        room = {"log": True, "clip": False}
+        with mock.patch.object(prepare, "room", lambda name, size: room["log" if name.endswith(".bbl") else "clip"]), mock.patch("builtins.print") as said:
+            self.assertTrue(self.jobs.prepare_staged())                     # the log: the cache has room
+            self.assertFalse(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
+            self.assertEqual([c.args[0] for c in said.call_args_list],
+                             [f"prepare {B}/{NAME}", "prepare: the data's disk is short of room, no staged clip is prepared ahead"])
+            room["clip"] = True
+            self.assertTrue(self.jobs.prepare_staged())
+            room["clip"] = False
+            self.put("VID0002.mov", clip("GOOD", 2))
+            self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual([c.args[0] for c in said.call_args_list][2:],
+                         [f"prepare {B}/VID0001.mov", "prepare: the data's disk is short of room, no staged clip is prepared ahead"])   # said again: it was not so in between
+        self.assertEqual([a[3] for a, k in self.ran], [NAME, "VID0001.mov"])
+
+    def test_the_room_is_asked_for_the_file_itself(self):
+        data = clip("GOOD")
+        self.put("VID0001.mov", data)
+        asked = []
+        with mock.patch.object(prepare, "room", lambda name, size: asked.append((name, size)) or True), mock.patch("builtins.print"):
+            self.assertTrue(self.jobs.prepare_staged())
+        self.assertEqual(asked, [("VID0001.mov", len(data))] * 3)           # the turn before the child, the child, the turn after it
+
+    def test_a_clip_held_back_does_not_hold_a_log_back(self):
+        self.put("VID0001.mov", clip("GOOD"), B)
+        self.put(NAME, LOG, LATER)
+        with mock.patch.object(prepare, "room", lambda name, size: name.endswith(".bbl")), mock.patch("builtins.print"):
+            self.assertTrue(self.jobs.prepare_staged())
+        self.assertEqual([a[2:] for a, k in self.ran], [(LATER, NAME)])
+
+    def test_a_clip_held_back_holds_back_the_clips_behind_it(self):
+        """On a disk too short for one clip nothing more is put there ahead, a smaller clip neither: what is prepared
+        takes room the upload may need."""
+        self.put("VID0001.mov", clip("GOOD") * 2)
+        self.put("VID0002.mov", clip("GOOD", 2))
+        small, asked = len(clip("GOOD")), []
+        with mock.patch.object(prepare, "room", lambda name, size: asked.append(name) or size <= small), mock.patch("builtins.print") as said:
+            self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual((asked, self.ran, len(said.call_args_list)), (["VID0001.mov"], [], 1))
+
+    def test_the_loop_does_not_rest_after_a_file_it_prepared(self):
+        """One file a turn, the batches before and after each; the pause between two looks at the inbox is for when
+        there was nothing to prepare."""
+        turns, slept = iter([True, True, False]), []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(s):
+            slept.append(s)
+            raise Stop
+        steps = []
+        with mock.patch.object(self.jobs, "first_start"), mock.patch.object(self.jobs, "scan_all"), mock.patch.object(self.jobs, "_cli"), \
+                mock.patch.object(self.jobs, "ingest_pending", lambda: steps.append("ingest")), \
+                mock.patch.object(self.jobs, "prepare_staged", lambda: steps.append("prepare") or next(turns)), \
+                mock.patch.object(self.jobs.time, "sleep", sleep), mock.patch("builtins.print"), \
+                mock.patch.object(self.jobs.threading, "Thread", lambda target, **k: mock.Mock(start=lambda: self.assertRaises(Stop, target))):
+            self.jobs.background_scans()
+        self.assertEqual(steps, ["ingest", "prepare", "ingest"] * 2 + ["ingest", "prepare"])
+        self.assertEqual(slept, [self.jobs.INBOX_EVERY])
+
+    def test_a_child_past_its_time_is_stopped_with_everything_it_started(self):
+        """ffmpeg is the child's child: stopping the one and leaving the other would go on compressing for nobody."""
+        pidfile = Path(self.tmp.name) / "pid"
+        code = f"import subprocess, time; p = subprocess.Popen(['sleep', '20']); open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(20)"
+        t = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.jobs._run([sys.executable, "-c", code], timeout=3)
+        self.assertLess(time.monotonic() - t, 10)
+        pid = int(pidfile.read_text())
+
+        def running() -> bool:
+            try:
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"    # not one only waiting to be collected
+            except (FileNotFoundError, ProcessLookupError):                                  # gone, also between the open and the read
+                return False
+        for _ in range(50):
+            if not running():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            self.fail("the child's own child was left running")
+        self.assertEqual(self.jobs._run([sys.executable, "-c", "raise SystemExit(3)"], timeout=30), 3)   # one that ends in time says how
+        self.assertEqual(self.jobs._run([sys.executable, "-c", "raise SystemExit(4)"]), 4)
+
+
+class CommandClipTest(_Clips):
+    def test_it_says_what_became_of_a_clip(self):
+        from acroscope.cli import ingest as cli
+        self.put("VID0001.mov", clip("GOOD"))
+        self.put("VID0002.mov", clip("BRKN"))
+        out = []
+        for name in ("VID0001.mov", "VID0002.mov", "VID0003.mov"):
+            with mock.patch.object(cli, "out", out.append), mock.patch.object(cli.sessions, "remote", lambda: False):
+                cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name=name))
+        self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": True}, {"batch": B, "name": "VID0002.mov", "prepared": True},
+                               {"batch": B, "name": "VID0003.mov", "prepared": False}])
+
+
+    def test_a_preparation_that_failed_says_why_where_the_server_logs_it(self):
+        from acroscope.cli import ingest as cli
+        self.put("VID0001.mov", clip("GOOD"))
+        out, err = [], io.StringIO()
+        with mock.patch.object(cli, "out", out.append), mock.patch.object(cli.sessions, "remote", lambda: False), mock.patch.object(sys, "stderr", err), \
+                mock.patch.object(encode, "compress", side_effect=OSError(28, "No space left on device")):
+            cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name="VID0001.mov"))
+        why = "OSError: [Errno 28] No space left on device"
+        self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "error": why}])
+        self.assertEqual(err.getvalue(), f"prepare {B}/VID0001.mov: {why}\n")
+
+    def test_the_switch_is_read_from_the_environment(self):
+        for value, want in ((None, "True"), ("0", "False"), (" 0 ", "False"), ("1", "True"), ("", "True")):
+            with self.subTest(value=value):
+                env = {k: v for k, v in os.environ.items() if k != "ACROSCOPE_PREP_CLIPS"} | ({} if value is None else {"ACROSCOPE_PREP_CLIPS": value})
+                r = subprocess.run([sys.executable, "-c", "from acroscope.config import PREP_CLIPS; print(PREP_CLIPS)"], env=env, capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), want, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class RealClipsTest(unittest.TestCase):
+    """The real encoder, ffprobe and rebuild, through the CLI's children: one batch handed in twice through the drop,
+    once with every file prepared before the commit. The two come out the same but for the ids."""
+    DEVICE = "d0123456789"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = tempfile.TemporaryDirectory()
+        d = Path(cls.src.name)
+        make_clip(d / "VID0001.mov")                                        # 13 s, 7 s of static cut out of its middle
+        make_short_clip(d / "VID0002.mov", 3)                               # under 8.5 s: the trash
+        make_unfinished(d / "VID0003.mov", 12)                              # never finished: rebuilt, compressed
+        (d / "VID0004.mov").write_bytes(b"\x00\x00\x00\x14ftypqt  " + bytes(4000))   # no clip at all: set aside
+        make_unfinished(d / "VID0005.mov", 3)                               # never finished and short: rebuilt into the trash
+        (d / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "park"}))
+        cls.files = sorted(p.name for p in d.iterdir())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.src.cleanup()
+
+    def run_batch(self, root: Path, ahead: bool) -> tuple[dict, str]:
+        data, batch = root / "data", "20261011-100000-ab12"
+        fonts = root / "fonts"
+        fonts.mkdir(parents=True)                                           # no font, no layout: the clock cannot be told, with and without
+        env = dict(os.environ, ACROSCOPE_DATA=str(data), ACROSCOPE_DB=str(root / "t.db"), ACROSCOPE_CACHE=str(root / "cache"), ACROSCOPE_URL="",
+                   ACROSCOPE_FONTS=str(fonts), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_PREP_MIN_FREE="0")
+
+        def child(*args, code=None):
+            r = subprocess.run([sys.executable, "-c", code] if code else [sys.executable, "-m", "acroscope.cli", *args], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r
+        stage = f"""import io, json
+from pathlib import Path
+from acroscope.ingest import drop
+src, dev, batch = Path({self.src.name!r}), {self.DEVICE!r}, {batch!r}
+for name in {self.files!r}:
+    data = (src / name).read_bytes()
+    drop.create(dev, batch, name, len(data))
+    drop.append(dev, batch, name, 0, io.BytesIO(data), len(data))
+"""
+        commit = f"""from pathlib import Path
+from acroscope.ingest import drop
+src = Path({self.src.name!r})
+drop.commit({self.DEVICE!r}, {batch!r}, {{"files": {{n: (src / n).stat().st_size for n in {self.files!r}}}}})
+"""
+        child(code=stage)
+        said = ""
+        if ahead:
+            for name in self.files:
+                if name != "import.json":
+                    r = child("prepare", self.DEVICE, batch, name)
+                    self.assertTrue(json.loads(r.stdout)["prepared"], (name, r.stdout, r.stderr))
+        child(code=commit)
+        said = child("ingest", batch).stderr
+        db = Db(root / "t.db")
+        row = db.batch(batch)
+        clips = db.batch_clips(batch)
+        by_file = {file: source for source, file in clips.items()}
+        s = db.load(row["session"])
+        vids = sorted(({"source": by_file[v["file"]], "name": v["name"], "duration": v["duration"], "codec": v["codec"], "cuts": v["cuts"],
+                        "timescale": v.get("timescale"), "kept": bool(v.get("original_until")),
+                        "size": (data / "videos" / row["session"] / v["file"]).stat().st_size,
+                        "original": hashlib.sha1((data / v["original"]).read_bytes()).hexdigest()}
+                       for v in s["videos"]), key=lambda v: v["source"])
+        trash = sorted(f"{p.parent.name}/{p.name}:{hashlib.sha1(p.read_bytes()).hexdigest()}" for p in (data / "trash").rglob("*") if p.is_file())
+        left = sorted(str(p.relative_to(data)) for d in ("prep", "drop", "inbox", "originals/.ingest") for p in (data / d).rglob("*"))
+        return {"status": (row["status"], row["error"], row["session"]), "result": row["result"], "clips": vids, "notes": notes(db, batch), "trash": trash, "left": left}, said
+
+    def test_the_same_batch_with_and_without_preparing(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            ahead, said_ahead = self.run_batch(Path(a), True)
+            plain, said_plain = self.run_batch(Path(b), False)
+        self.maxDiff = None
+        self.assertEqual(ahead, plain)
+        self.assertEqual(ahead["status"], ("done", None, "2026-10-11-park"))
+        self.assertEqual([(v["source"], v["name"], v["codec"]) for v in ahead["clips"]],
+                         [("VID0001.mov", "2026-10-11_001", "h264"), ("VID0003.mov", "2026-10-11_002", "h264")])
+        self.assertEqual(ahead["clips"][0]["cuts"][0], [0, 4.0])            # the static cut, as ingest cuts it
+        self.assertEqual({k: (v["kept"], v["trash"] and v["trash"].split("/")[0], bool(v["repair"]), bool(v["error"])) for k, v in ahead["notes"].items()},
+                         {"VID0001.mov": (True, None, False, False), "VID0002.mov": (False, "short", False, False), "VID0003.mov": (True, None, True, False),
+                          "VID0004.mov": (False, "broken", False, True), "VID0005.mov": (False, "short", True, False)})
+        self.assertIn("VID0004.mov", ahead["notes"]["VID0004.mov"]["error"])  # by its own name, with and without
+        self.assertNotIn("/", ahead["notes"]["VID0004.mov"]["error"].replace("mov,mp4,m4a,3gp,3g2,mj2", ""))
+        self.assertEqual([t.split(":")[0] for t in ahead["trash"]], ["broken/VID0004.mov", "short/VID0002.mov", "short/VID0005.mov"])
+        self.assertEqual(ahead["left"], [])
+        # with it, ingest compressed nothing; without, both clips
+        self.assertEqual((said_ahead.count("prepared ahead"), said_plain.count("prepared ahead")), (2, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
