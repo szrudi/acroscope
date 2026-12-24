@@ -130,9 +130,9 @@ class MotorsOffTotalTest(unittest.TestCase):
         self.assertTrue((lo is None or lo < 30) and hi == 36, res["arm_window"])
         self.assertEqual([m["arm"] for m in res["matches"]], [33, 34, 35])
         # the hand offsets put each arm 0.45 s before its run (the run reads that much short of the arm), automatch at
-        # the run's start (+4.40, +52.50, +101.10): nothing frame-checked says which, so the margin admits both
+        # the run's start (+4.40, +52.50, +101.10): nothing frame-checked says which, so either one, each to 0.15 s
         for m, hand in zip(res["matches"], (3.95, 52.05, 100.65)):
-            self.assertAlmostEqual(m["offset"], hand, delta=0.6)
+            self.assertLessEqual(min(abs(m["offset"] - hand), abs(m["offset"] - (hand + 0.45))), 0.15, m)
         self.assertEqual(res["unmatched_video_arms"], [])
 
 
