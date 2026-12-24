@@ -17,11 +17,14 @@ from acroscope.store import edits, sessions
 from acroscope.store.db import Db
 
 
-# 2026-10-11, in three scripts' digits
+# 2026-10-11, in three scripts' digits, and with one part in other digits (the year, the month, the day): each
+# part's pattern is held on its own
 FULLWIDTH, ARABIC, DEVANAGARI = "２０２６-１０-１１", "٢٠٢٦-١٠-١١", "२०२६-१०-११"
-OTHER = (FULLWIDTH, ARABIC, DEVANAGARI)
+OTHER = (FULLWIDTH, ARABIC, DEVANAGARI, "２０２６-10-11", "2026-١٠-11", "2026-10-११")
 LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
 LOG_OTHER = "BTFL_BLACKBOX_LOG_X_２０２６１０１１_１２００００_B.bbl"
+# the date alone, the time alone in other digits
+LOGS_OTHER = (LOG_OTHER, "BTFL_BLACKBOX_LOG_X_２０２６１０１１_120000_B.bbl", "BTFL_BLACKBOX_LOG_X_20261011_١٢٠٠٠٠_B.bbl")
 
 
 class DigitsTest(unittest.TestCase):
@@ -121,8 +124,10 @@ class DigitsTest(unittest.TestCase):
         """planner._log_order and planner._craft: the date and time in a log's name."""
         self.assertEqual(planner._log_order(LOG), "20261011120000")
         self.assertEqual(planner._craft(LOG), "X")
-        self.assertEqual(planner._log_order(LOG_OTHER), LOG_OTHER)
-        self.assertEqual(planner._craft(LOG_OTHER), LOG_OTHER)
+        for name in LOGS_OTHER:
+            with self.subTest(name):
+                self.assertEqual(planner._log_order(name), name)
+                self.assertEqual(planner._craft(name), name)
 
     def test_a_logs_date(self):
         """blackbox.bbl_date: a log's name is its sender's. A date of other digits in it is none."""
@@ -140,6 +145,7 @@ class DigitsTest(unittest.TestCase):
         """The next moment id (db.next_id, and a clip's moments coming back from the bin): after the last m<N>."""
         S = "2026-10-11-park"
         self.assertEqual(store_db.last_moment(["m02", "m٩٩", "m９", "mx", "m"]), 2)
+        self.assertEqual(store_db.last_moment(["m02", "m1٩", "m3x"]), 2)      # the whole id: not m1 nor m3
         self.assertEqual(store_db.last_moment([]), 0)
         self.db.tag(S, "c000000001.mp4", 1, 2, "a roll", [], mid="m02")
         self.db.tag(S, "c000000001.mp4", 3, 4, "a flip", [], mid="m٩٩")
