@@ -16,7 +16,9 @@ def flown_arms(idx: dict) -> list[dict]:
     total though no run is matched to it (three of them at the start of a pack put every later run of the pack 25 s
     off its arm). An arm the decoder could not read is in no boot and has no length to count. A log with neither eRPM
     nor a motor column says nothing about the motors (`motors_spun` None): such an arm may be matched, as the player
-    counts it flown."""
+    counts it flown. A boot is an uptime run (`blackbox.boots`), not a proven power cycle: one that ends earlier in
+    uptime than the next one's first arm starts is read as one boot with it, and its armed time then counts in the
+    next pack's totals (#125)."""
     boot_of = {i: k for k, bt in enumerate(idx.get("boots", [])) for i in bt["arms"]}
     cum, out = {}, []
     for a in idx["arms"]:
