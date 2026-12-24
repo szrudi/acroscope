@@ -25,7 +25,7 @@ def cmd_arms(a):
         if not r.get("frames"):      # a segment without frames is no arm: say why, so missing and unreadable differ (#21)
             print(f"  segment {r['index']:2}  no frames: {r.get('error') or 'empty'}  {size.get(r['index'], '')}".rstrip())
             continue
-        flags = ("" if r.get("motors_spun", True) else " motors-off") + ("" if r.get("complete", True) else " cut-off") + (" TRUNCATED" if r.get("truncated") else "")
+        flags = (" motors-off" if r.get("motors_spun") is False else "") + ("" if r.get("complete", True) else " cut-off") + (" TRUNCATED" if r.get("truncated") else "")
         v = {k: "-" if r.get(k) is None else f"{r[k]:.2f}" for k in ("vbat_start", "vbat_end", "vbat_min")}   # an arm can log no vbat
         print(f"  arm {r['index']:2}  {r['length']:6.1f} s  uptime {r.get('uptime_start') or 0:7.1f}-{r.get('uptime_end') or 0:7.1f}  {v['vbat_start']}→{v['vbat_end']} V (min {v['vbat_min']})  disarm {r.get('disarm_reason')}  {size.get(r['index'], '')}{flags}")
     for b in idx.get("boots", []):
