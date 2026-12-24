@@ -210,18 +210,18 @@ class PrepareClipTest(_Clips):
 
     def test_a_file_that_came_under_the_name_before_the_link_leaves_nothing(self):
         """Between the look at the staged file and the link to it, the file was taken back and another sent under
-        its name: the link is of that one, and what would be made of it is not of the file the record would name."""
+        its name: the link is of that one. No work is done on it (minutes, with every batch waiting), as what would be
+        made is not of the file the record would name."""
         f = self.put("VID0001.mov", clip("GOOD"))
         self.put("VID0002.mov", clip("GOOD", 2))
-        real = os.link
 
-        def link(src, dst):
+        def room(name, size):                                               # asked after the file was looked at, before the link
             drop.terminate(DEV, B, "VID0001.mov")
             self.put("VID0001.mov", clip("FAST"))
-            return real(src, dst)
-        with mock.patch.object(prepare.os, "link", link):
+            return True
+        with mock.patch.object(prepare, "room", room):
             self.assertIsNone(prepare.prepare(DEV, B, "VID0001.mov"))
-        self.assertEqual((self.compressed, self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], [], 1))
+        self.assertEqual((self.compressed, self.probed, self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], [], [], 1))
 
     def test_a_commit_while_a_clip_is_prepared_costs_nothing(self):
         """The batch is handed in while its last clip is being compressed: the preparation goes on with the bytes
