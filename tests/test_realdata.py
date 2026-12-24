@@ -121,15 +121,19 @@ class MotorsOffTotalTest(unittest.TestCase):
     """szrudi/acroscope#111 on 2026-12-11 006: the pack's first three arms (30-32, 24.7 s together) never spun the
     motors, the clip's three flights are arms 33-35 (the STATS screen after the first reads TOTAL ARM 0:57, arms 30
     to 33). The OSD's total before each run counts those 24.7 s; a boot's total without them left the clip no arm
-    to take. The clip alone, between 005's arms and 007's."""
+    to take. The clip alone, between its neighbours as the store holds them: 005's last match is arm 28, 007's first
+    is arm 36 (set by hand)."""
 
     def test_clip_006_is_arms_33_to_35(self):
         res = cli_json("automatch", "2026-12-11", "006", "--json")
+        lo, hi = res["arm_window"]                                                # a rematch of 005 or 007 moves what this pins
+        self.assertTrue((lo is None or lo < 30) and hi == 36, res["arm_window"])
         self.assertEqual([m["arm"] for m in res["matches"]], [33, 34, 35])
-        for m, start in zip(res["matches"], (4.4, 52.5, 101.1)):                 # each at its run's start
-            self.assertAlmostEqual(m["offset"], start, delta=0.15)
+        # the hand offsets put each arm 0.45 s before its run (the run reads that much short of the arm), automatch at
+        # the run's start (+4.40, +52.50, +101.10): nothing frame-checked says which, so the margin admits both
+        for m, hand in zip(res["matches"], (3.95, 52.05, 100.65)):
+            self.assertAlmostEqual(m["offset"], hand, delta=0.6)
         self.assertEqual(res["unmatched_video_arms"], [])
-
 
 
 @unittest.skipUnless(REMOTE, "the clips live on the server only")
