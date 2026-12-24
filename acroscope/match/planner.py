@@ -3,6 +3,7 @@ arms come from one plan of the whole session, not from the picks of the clips be
 """
 import re
 
+from . import pairing
 from ..sources import blackbox, osd
 from ..store import sessions
 
@@ -135,18 +136,10 @@ def session_plan(session: str, fps: float = 2.0) -> dict:
             idx = blackbox.index_bbl(b)
         except FileNotFoundError:
             continue
-        boot_of = {i: k for k, bt in enumerate(idx.get("boots", [])) for i in bt["arms"]}
-        cum, chain = {}, chains.setdefault(_craft(idx["file"]), [])
         lo_b, hi_b = bound.get(idx["file"], (None, None))
-        for a in idx["arms"]:
-            if not (a.get("frames") and a.get("motors_spun", True)):
-                continue
-            k = boot_of.get(a["index"])
-            if (idx["file"], a["index"]) not in elsewhere and (lo_b is None or a["index"] > lo_b) and (hi_b is None or a["index"] < hi_b):
-                chain.append({"bbl": idx["file"], "index": a["index"], "length": a["length"],
-                              "cum_before": round(cum.get(k, 0.0), 1) if k is not None else None})
-            if k is not None:
-                cum[k] = cum.get(k, 0.0) + a["length"]
+        chains.setdefault(_craft(idx["file"]), []).extend(
+            a for a in pairing.flown_arms(idx)
+            if (a["bbl"], a["index"]) not in elsewhere and (lo_b is None or a["index"] > lo_b) and (hi_b is None or a["index"] < hi_b))
     chains = {c: arms for c, arms in chains.items() if arms}
     out = {v["file"]: {"windows": {}, "ambiguous": False, "planned": []} for v in clips}
     if not chains:
