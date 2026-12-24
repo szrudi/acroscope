@@ -146,7 +146,8 @@ def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
 
 
 def _unique(dst: Path) -> Path:
-    """dst, or dst with a counter when a different file already sits there (the same bytes: dst itself)."""
+    """dst, or dst with the first counter free (`<stem>-2<suffix>`, ...) when anything already sits there: it never
+    compares what is in them."""
     if not dst.exists():
         return dst
     i = 2
