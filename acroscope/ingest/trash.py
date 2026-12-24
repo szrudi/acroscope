@@ -198,7 +198,7 @@ def _name(session: str, want: str | None) -> str:
 
 
 def _numbered(name: str) -> bool:
-    return len(name) == 14 and _day(name[:10]) is not None and name[10] == "_" and name[11:].isdigit()
+    return len(name) == 14 and _day(name[:10]) is not None and name[10] == "_" and name.isascii() and name[11:].isdigit()
 
 
 def _deleted(it: dict, to: str | None) -> dict:

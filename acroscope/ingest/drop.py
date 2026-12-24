@@ -480,7 +480,7 @@ def events(limit: int = 20) -> list[str]:
     """What the recent sessions were called, newest first, each once: the names a device offers for the next one."""
     out = []
     for s in sorted(sessions.all_sessions(), key=lambda s: (s.get("date") or "", s["session"]), reverse=True):
-        m = re.fullmatch(r"\d{4}-\d{2}-\d{2}-(.+)", s["session"])
+        m = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-(.+)", s["session"])
         if m and m.group(1) != "unsorted" and m.group(1) not in out:
             out.append(m.group(1))
     return out[:limit]

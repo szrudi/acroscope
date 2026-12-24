@@ -107,7 +107,8 @@ def list_inbox(staged: bool = True) -> list[dict]:
 
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
     date = sc.get("date") or (sc.get("imported_at") or "")[:10]
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+    # ASCII digits (\d takes every script's): the date goes into the session's name, its folder and the clips' names
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date or ""):
         date = datetime.fromtimestamp(d.stat().st_mtime).strftime("%Y-%m-%d")
     name = re.sub(r"[^A-Za-z0-9_-]+", "-", sc.get("session") or "").strip("-")
     return date, f"{date}-{name}" if name else f"{date}-unsorted"
@@ -115,7 +116,7 @@ def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
 
 def next_numbers(date: str, count: int) -> list[str]:
     """<date>_NNN names continuing the day's sequence across all its sessions."""
-    used = [int(m.group(1)) for n in sessions.store().names_on(date) if (m := re.search(r"_(\d{3})$", n))]
+    used = [int(m.group(1)) for n in sessions.store().names_on(date) if (m := re.search(r"_([0-9]{3})$", n))]
     start = max(used, default=0) + 1
     return [f"{date}_{start + i:03d}" for i in range(count)]
 

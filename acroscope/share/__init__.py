@@ -79,7 +79,7 @@ def parse_expiry(spec: str, start: datetime | None = None) -> str | None:
     s = (spec or "").strip().lower()
     if s == "never":
         return None
-    m = re.fullmatch(r"(\d+)([smhdw])", s)
+    m = re.fullmatch(r"([0-9]+)([smhdw])", s)
     if not m:
         raise ValueError(f"--expires {spec!r}: a number and a unit (30d, 12h, 2w, 90m), or never")
     start = start or datetime.now(timezone.utc)

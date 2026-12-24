@@ -20,7 +20,8 @@ A batch gets there from the laptop's import script, or from a paired device thro
 ## What happens to a batch
 
 1. **The date and the session** come from the sidecar, else from the import time. An unnamed batch goes to
-   `<date>-unsorted`.
+   `<date>-unsorted`. A date is `YYYY-MM-DD` in the digits 0 to 9: one written in another script's digits counts as
+   no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
    fails no longer keeps its log out. A log is taken out of the inbox to the server's side of the batch
    (`originals/.ingest/<batch>/logs/`), recorded, and only then moved into `blackbox/`.
