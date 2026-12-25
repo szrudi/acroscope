@@ -1,6 +1,7 @@
 """The pilot's layer in the database (#45): one more layer of the library, handed in through tricks.LAYER_SOURCE;
 describe() as the configuration page reads it; the CLI's set/unset/on/off/skill writes, checked before they land."""
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -256,6 +257,16 @@ class CliWriteTest(Layered):
         self.assertIn("right roll", self.cli("events", "--arm", "x.bbl:2"))           # arm 2 is craft X
         self.assertIn("roll attempt", self.cli("events", "--arm", "x.bbl:1"))
         self.assertEqual(self.db.setting("tricks")["value"], {"version": 1, "trick": [{"id": "roll", "enabled": True}], "craft": {"X": {"params": {"loop_min_dur": 1.2, "flip_min_deg": 200}}}})
+
+    def test_events_shipped_leaves_the_layer_out(self):
+        self.cli("tricks", "set", "flip_min_deg", "200", "--craft", "X")
+        self.assertIn("right roll", self.cli("events", "--arm", "x.bbl:2"))
+        self.assertIn("roll attempt", self.cli("events", "--arm", "x.bbl:2", "--shipped"))   # nor its craft sections
+        self.cli("tricks", "off", "roll-attempt")
+        self.assertNotIn("roll", self.cli("events", "--arm", "x.bbl:1"))
+        self.assertIn("roll attempt", self.cli("events", "--arm", "x.bbl:1", "--shipped"))    # nor a trick switched off
+        self.assertEqual([r["title"] for r in json.loads(self.cli("events", "--arm", "x.bbl:1", "--shipped", "--json"))],
+                         ["right roll attempt, 249 deg"])
 
     def test_a_bad_write_changes_nothing(self):
         self.cli("tricks", "set", "flip_min_deg", "240")

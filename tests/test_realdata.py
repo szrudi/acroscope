@@ -41,9 +41,10 @@ def cli_json(*args):
 @unittest.skipUnless(LOCAL or REMOTE, "10-07 schammer data neither mounted nor on a reachable server")
 class RealDataTest(unittest.TestCase):
     def events_of(self, arm: int) -> list[dict]:
+        """The shipped tricks file's events, never the pilot's layer: a trick they switched off fails no pin."""
         if LOCAL:
-            return tricks.detect(blackbox.load_arm(BBL, arm))
-        return cli_json("events", "--arm", f"{BBL}:{arm}", "--json")
+            return tricks.detect(blackbox.load_arm(BBL, arm), tricks.Library.load())
+        return cli_json("events", "--arm", f"{BBL}:{arm}", "--shipped", "--json")
 
     def test_arm20_motor_loss_and_fall(self):
         ev = self.events_of(20)
