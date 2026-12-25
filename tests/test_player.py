@@ -4,6 +4,7 @@ driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi'
 Needs `scripts/browser-setup.sh` once (Playwright in the venv, the browser and its libraries under ~/.cache, no
 root); skipped where the browser is not there, so the suite still runs anywhere. What a browser cannot stand in for:
 the installed app's own viewport on the phone, and how a gesture feels."""
+import datetime
 import json
 import os
 import shutil
@@ -1562,6 +1563,31 @@ class PlayerTest(unittest.TestCase):
         today = page.evaluate("() => { const n = new Date(); PK.y = n.getFullYear(); PK.m = n.getMonth(); pkRender(); return [...document.querySelectorAll('.pk-day.today')].map(d => d.textContent.trim()).concat(String(n.getDate())); }")
         self.assertEqual(today[0], today[1], today)                                       # today has its mark
         self.assertEqual(len(today), 2, today)
+
+    def test_a_press_between_the_years_squares_lands_on_a_day(self):
+        """The year's squares leave no dead ground between them: a press on the gap beside a square or under it is a
+        press on a day, at the desktop's size and at the phone's. The hand shows where a press does something: over a
+        day, not over the blank squares before the year's first."""
+        for size in (DESKTOP, PHONE):
+            with self.subTest(width=size["viewport"]["width"]):
+                page = self.pick("2026-09-12-hall", size)
+                got = page.evaluate("""() => {
+                    const sq = d => document.querySelector(`#pkYear i[data-d="${d}"]`), box = d => sq(d).getBoundingClientRect();
+                    const at = (x, y) => { const e = document.elementFromPoint(x, y); return e.dataset.d || e.id || e.tagName; };
+                    const a = box('2026-01-01'), z = box('2026-12-31'), mon = box('2026-03-09'), sun = box('2026-03-15'), l = box('2026-03-10'), r = box('2026-03-17');
+                    const row = [], col = [];
+                    for (let x = a.left + .25; x < z.right; x += .5) row.push(at(x, (a.top + a.bottom) / 2));          // along the Thursdays: a day in every week of 2026
+                    for (let y = mon.top + .25; y < sun.bottom; y += .5) col.push(at((mon.left + mon.right) / 2, y));  // down one week, Monday to Sunday
+                    return {row: [...new Set(row)], col: [...new Set(col)], gap: [r.left - l.right, (l.right + r.left) / 2, (l.top + l.bottom) / 2],
+                            hand: [getComputedStyle(sq('2026-03-10')).cursor, getComputedStyle(document.querySelector('#pkYear i.x')).cursor]}; }""")
+                thursdays = [(datetime.date(2026, 1, 1) + datetime.timedelta(weeks=w)).isoformat() for w in range(53)]
+                self.assertEqual(got["row"], thursdays)                                  # every point of the row is a day's, in order
+                self.assertEqual(got["col"], [f"2026-03-{d:02d}" for d in range(9, 16)])
+                self.assertGreater(got["gap"][0], 0.5, got)                              # there is a gap to press on
+                page.mouse.click(got["gap"][1], got["gap"][2])                           # between 10 and 17 March
+                self.assertEqual(page.inner_text("#pkMonth"), "March 2026")
+                self.assertEqual(got["hand"][0], "pointer")
+                self.assertNotEqual(got["hand"][1], "pointer")
 
     def test_the_picker_closes_and_holds_the_players_keys(self):
         """Escape, the button again and a press beside the picker close it, and nothing was opened. While it is
