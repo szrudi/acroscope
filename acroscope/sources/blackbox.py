@@ -18,6 +18,7 @@ import struct
 from bisect import bisect_left
 from pathlib import Path
 
+from .. import config
 from ..config import BLACKBOX_DIR, NAMES_ONLY, cache
 
 logging.getLogger("orangebox").setLevel(logging.ERROR)
@@ -313,7 +314,7 @@ def arm_facts(name: str) -> dict[int, dict] | None:
     """{arm: {length, craft}} of a log as the cache has it, for a list over many sessions: nothing is decoded here and
     the .bbl need not be there. None while the cache has no index by this decoder. An answer is kept until the index
     file changes."""
-    p = cache("arms", Path(name).stem, "arms.json")
+    p = config.CACHE_DIR / "arms" / Path(name).stem / "arms.json"      # not cache(): a list makes no folders
     try:
         st = p.stat()
     except OSError:

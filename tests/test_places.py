@@ -267,6 +267,7 @@ class ListingTest(_Scratch):
         rows = {r["session"]: r for r in sessions.listing()}
         self.assertEqual((rows[S]["flights"], rows[S]["air"], rows[S]["crafts"]), (1, None, []))
         self.assertEqual((rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["air"], rows["2026-10-05-x"]["crafts"]), (0, None, []))
+        self.assertFalse(config.CACHE_DIR.exists())                             # and asking made no folder for it
 
     def test_an_index_decoded_again_is_read_again(self):
         f = self.session_with_clip(S, "2026-10-04_001.mp4")
