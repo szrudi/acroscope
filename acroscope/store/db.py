@@ -295,9 +295,11 @@ class Db:
     @staticmethod
     def _label(text, what: str) -> str:
         """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them),
-        and text a file can hold (JSON may carry half a character, which none can)."""
+        text a file can hold (JSON may carry half a character, which none can) and no . or .. between slashes: a
+        place is removed by its name in a path, where those are nowhere."""
         if not isinstance(text, str) or not text.strip() or len(text.strip()) > LABEL_MAX or "," in text \
-                or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text.strip()):
+                or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text.strip()) \
+                or any(s in (".", "..") for s in text.strip().split("/")):
             raise ValueError(f"{what} {text!r}: one line of 1 to {LABEL_MAX} characters, without a comma")
         return text.strip()
 

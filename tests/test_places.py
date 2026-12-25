@@ -97,6 +97,14 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual((self.db.load(S)["place"], self.db.load(S)["tags"], self.db.places()), (None, [], []))
         self.assertEqual(self.db.describe(S, tags=["café ✈"])["tags"], ["café ✈"])
 
+    def test_a_name_that_is_no_step_in_a_path(self):
+        """A place is removed by its name in a path, where a . or .. segment is nowhere."""
+        for bad in (".", "..", "a/../b", "./a", " .. "):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.set_place(bad)
+        for fine in ("a/b", "St. Mary", "...", "a..b"):
+            self.assertEqual(self.db.set_place(fine)["name"], fine)
+
     def test_a_write_that_fails_halfway_leaves_nothing(self):
         self.db.c.execute("CREATE TRIGGER full BEFORE UPDATE OF tags ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
         with self.assertRaises(sqlite3.Error):
