@@ -483,17 +483,21 @@ def labels(limit: int = 20) -> dict:
       flown at after them in the pilot's order; then what the sessions without a place are called after their date
       (never `unsorted`, never an id), a place's name not said twice.
     - `tags`: the sessions' tags, the latest session's first, each once."""
-    places, tags, names = [], [], []
+    listed = [p["name"] for p in sessions.store().places()]
+    spelled = {p.casefold(): p for p in listed}                      # a place and a tag are known once, in any case
+    places, tags, names = {}, {}, []
     for s in sorted(sessions.all_sessions(), key=lambda s: (s.get("date") or "", s["session"]), reverse=True):
-        if s.get("place") and s["place"] not in places:
-            places.append(s["place"])
-        tags += [t for t in s.get("tags") or [] if t not in tags]
+        if s.get("place"):
+            places.setdefault(s["place"].casefold(), spelled.get(s["place"].casefold(), s["place"]))
+        for t in s.get("tags") or []:
+            tags.setdefault(t.casefold(), t)
         m = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-(.+)", s["session"])
         if m and not s.get("place") and m.group(1) != "unsorted" and not dbmod.id_keyed(s["session"]) and m.group(1) not in names:
             names.append(m.group(1))
-    places += [p["name"] for p in sessions.store().places() if p["name"] not in places]
+    places = list({**places, **{k: p for k, p in spelled.items() if k not in places}}.values())
     said = {dbmod.slug(p).casefold() for p in places}
     events = places + [n for n in names if n.casefold() not in said]
+    tags = list(tags.values())
     return {"events": events[:limit], "tags": tags[:limit]}
 
 

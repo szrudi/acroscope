@@ -41,12 +41,14 @@ A sidecar that says a `place`:
 
 1. The day's session at that place, when there is one. Of several, the one batches made, else the first.
 2. Else the day's session named after the place (`<date>-<name>`) that has no place yet: a batch that said only a
-   name made it.
+   name made it. The name has to be the whole of the place's: one with other letters than ASCII's has no such session.
 3. Else a new session keyed `<date>-<id>`.
 
 - The id comes from the day and the place, so a batch of logs and a batch of clips make the same key whichever is
   first.
 - The key says nothing of the place: a place renamed or corrected renames no folder.
+- A session put at another place since is not joined from the old one. The next batch that says the old place makes a
+  session of its own there, and the place joins the list again if it was gone.
 
 A sidecar that says only a `session` name:
 
@@ -61,10 +63,28 @@ What the session takes from its batch:
 | From the sidecar | What happens |
 |---|---|
 | the place | set when the session has none; a place the pilot set stays |
-| the tags | added to the session's, 20 in all at most |
-| the note | added on a line of its own unless it is there already, 2000 characters in all at most |
+| the tags | added to the session's, 20 in all at most; a tag in another case is the same tag |
+| the note | added on a line of its own unless it is there already, as much of it as fits in 2000 characters; the note that is there is never cut |
 
+- A batch says it once, with its first file: what the pilot changes in the session after that stays, whatever the
+  batch still brings.
 - A batch of logs alone makes the session too, with all of this.
+- A run that stopped between a file and these words says them on its retry.
+
+A device says its day's tags and note whole with every batch. A later batch of the same device in the same session,
+put together on the same day (`imported_at`), brings them up to date:
+
+| On the device since its last batch | In the session |
+|---|---|
+| a tag switched on, a line added to the note | joins |
+| a tag switched off, the note cleared | goes, when it came from the device |
+| the note changed | takes the place of what the device said before |
+| nothing | nothing |
+
+- What the pilot changed in the session meanwhile stays: a tag taken off there does not come back, and of a note
+  rewritten there only the device's new lines join.
+- A batch older than the last one taken changes nothing.
+- A change on the device reaches the server with its next batch, not before.
 - A retry of the batch keeps the session of its first run.
 
 ## What happens to a batch

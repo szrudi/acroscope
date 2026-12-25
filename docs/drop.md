@@ -46,6 +46,7 @@ The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the c
 
 - The places come in this order: the ones flown at last first, then the ones never flown at, in the pilot's order.
 - `events` never says `unsorted`, never an id, and never a place's name twice.
+- A place and a tag are said once whatever their case.
 - A server from before places answers with `events` alone, what its sessions were called.
 - What the device sends back is the batch's [sidecar](ingest.md#the-sidecar): `place`, `tags` and `note`, and
   `session` holding the place for a server from before places.

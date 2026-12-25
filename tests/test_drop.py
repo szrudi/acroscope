@@ -1314,6 +1314,12 @@ class StatusTest(_Drop):
         self.assertEqual(drop.labels(), {"events": ["home", "city park", "sports hall", "field", "attic"],
                                          "tags": ["with-friends", "gear-test", "race-practice"]})
         self.assertEqual(drop.labels(limit=2), {"events": ["home", "city park"], "tags": ["with-friends", "gear-test"]})
+        self.db.describe("2026-10-09-s1111111111", place="Old Mill", tags=["Race-Practice"])       # a tag in another case is the same one
+        self.db.ensure_session("2026-10-08-old-mill", "2026-10-08")                            # called what is a place, in another case
+        self.db.delete_place("Old Mill")
+        self.db.set_place("OLD MILL")                                                          # dropped and named again: one place
+        self.assertEqual(drop.labels(), {"events": ["home", "city park", "OLD MILL", "sports hall", "field", "attic"],
+                                         "tags": ["with-friends", "gear-test", "race-practice"]})
 
 
 if __name__ == "__main__":

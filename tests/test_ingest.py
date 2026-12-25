@@ -754,6 +754,25 @@ clock.fix_clock = fix""")
         r = self.cli("sessions", "2026-10-11 city park", "--json")                              # found by its day and its place
         self.assertEqual((r.returncode, json.loads(r.stdout)["session"]), (0, key), r.stderr)
 
+    def test_a_run_stopped_between_a_log_and_its_words(self):
+        """#127: the log is recorded, and then the run dies: the retry finds nothing left to file, and the session
+        has its place, tags and note all the same. What the pilot changed before a retry stays."""
+        b = self.data / "inbox" / "b0"
+        b.mkdir(parents=True)
+        (b / "BTFL_first.bbl").write_bytes(b"x")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["race"], "note": "windy"}))
+        (b / ".done").write_text("")
+        quiet = "ingest._cli = lambda *a: 0"
+        r = self.run_patched("b0", quiet + "\nfrom acroscope.store.db import Db\ndef dies(*a, **k): raise OSError('database is locked')\nDb.arrive = dies")
+        self.assertNotEqual(r.returncode, 0)
+        db = Db(self.root / "t.db")
+        db.retry_batch("b0")
+        r = self.run_patched("b0", quiet)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (s,) = db.sessions()
+        s = db.load(s["session"])
+        self.assertEqual((s["place"], s["tags"], s["note"], s["blackbox"]), ("park", ["race"], "windy", ["BTFL_first.bbl"]))
+
     def two_clip_batch(self, name: str) -> Path:
         b = self.data / "inbox" / name
         b.mkdir(parents=True)

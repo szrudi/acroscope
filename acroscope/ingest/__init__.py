@@ -120,11 +120,13 @@ def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
 
 
 def batch_plan(db, d: Path, sc: dict) -> dict:
-    """Where a batch goes and what it says of the session there: {date, session, place, tags, note}. The session is
+    """Where a batch goes and what it says of the session there: {date, session, place, tags, note,
+    made}, `made` being the day it was put together, whatever day it is dated. The session is
     the store's to say (`Db.arrival`): the day's session at the sidecar's place, a key of the date and an id for a
     new one; for a sidecar that says only a name, the key `batch_date_session` gives."""
     date = batch_date_session(d, sc)[0]
-    return {"date": date, **db.arrival(date, place=sc.get("place"), name=sc.get("session")), "tags": sc.get("tags"), "note": sc.get("note")}
+    return {"date": date, **db.arrival(date, place=sc.get("place"), name=sc.get("session")), "tags": sc.get("tags"), "note": sc.get("note"),
+            "made": (sc.get("imported_at") or "")[:10] or None}
 
 
 def planned_label(d: Path, sc: dict) -> str:
@@ -271,9 +273,11 @@ def process_batch(batch: str, log=print) -> dict:
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
         intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
         plan = batch_plan(db, d, sc)
-        session = db.file_batch(batch, plan["session"])
+        session = db.file_batch(batch, plan["session"], plan["place"])
         date = session[:10]                                              # a session's name begins with its date
-        said = {k: plan[k] for k in ("place", "tags", "note")}           # what the batch says of its session
+        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made")}}     # what it says of its session, once
+        if any(done_clips.values()):                                     # a run before this one filed something, and may have stopped before saying it
+            db.arrive(session, **said)
 
         def into() -> None:
             """The session and its folders come with the first clip kept, just before its files go into place (a

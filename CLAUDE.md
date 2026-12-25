@@ -161,13 +161,17 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   and the folder's name, its date the first ten characters: `<date>[-name]` for a session a name made, `<date>-<id>`
   (`db.session_key`, `db.id_keyed`: `s` and ten hex digits of the day and the place) for one a batch that says its
   `place` made. `Db.arrival` says which session a batch joins and `Db.arrive` what the session takes from it (the
-  place only when it has none, the tags added, the note added once); `docs/ingest.md` has the rule. The sidecar is
+  place only when it has none, the tags added, the note added once); `docs/ingest.md` has the rule. A session at
+  another place is never joined, whatever its key (`session_key`'s `nth`): a place corrected is no rule for the next
+  batch (Rudi, 2026-12-25). A batch says its words once (`batches.said`), so the pilot's edits win; a later batch of
+  the same device and day carries over only what changed since (`Db._arrive`, `db.renote`). The sidecar is
   the device's: nothing it says may raise there, and what could not be a label is left out. An id is never shown
   as a name (`placed`, `sessionSays`, `sessionFrom` in the player; `drop.labels` leaves ids out of `events`; a
   batch's record carries its session's `place` for whoever lists it). The app's side: the field is still called
   `event` in its state and it is the place; the sidecar says `place`, `tags`, `note` and `session` once more for a
-  server from before; the tags and the note are the day's (`Settings.say`, `tagsOn`, `noteOn`), the place stays;
-  `Names.label`, `planned`, `idKeyed` and `noted` mirror the server's rules. Rules to keep,
+  server from before; the tags and the note are the day's (`State.say`, `tagsOn`, `noteOn`), the place stays; a
+  waiting batch takes what changed in them (`Batch.say`, `dayTags`, `dayNote`) and keeps what was put right in it;
+  `Names.label`, `planned`, `idKeyed` and `renoted` mirror the server's rules. Rules to keep,
   each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
   (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
   and never makes a session; a place is defined by being used and removing one leaves its sessions the word; a
