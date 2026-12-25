@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.acroscope.companion.core.Auto
 import org.acroscope.companion.core.Next
+import org.acroscope.companion.core.Stops
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -105,19 +106,26 @@ private const val UPLOADING = "Uploading to acroscope"
  * With the screen away it does not ask. The phone gives the foreground only to an app in front, and WorkManager
  * lists a job as in the foreground before it asks the phone: one refused stays listed, and a job so listed is no
  * longer stopped (not when the phone dozes, not when its network is no longer the one it waited for).
+ *
+ * The activity log hears of the job as `what`: that it started (which try, the screen there or away), whether the
+ * phone let it into the foreground, and why the phone stopped it. This is what no screen shows.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
-private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, first: Work, shown: Flow<Work>, run: () -> T): T {
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, run: () -> T): T {
     val manager = applicationContext.getSystemService(NotificationManager::class.java)
     val there = applicationContext.graph.session.watched
+    val log = applicationContext.graph.log
     suspend fun ask(work: Work) {
         try {
             setForeground(ForegroundInfo(id, notification(applicationContext, title, work), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+            log.say("$what: in the foreground")
         } catch (e: IllegalStateException) {
             // refused all the same (the screen left this instant, or the phone's settings forbid it): it runs on, shown by hand
+            log.say("$what: the phone refused it the foreground (${e.message ?: e.javaClass.simpleName})")
         }
     }
     val atStart = there.value
+    log.say("$what: started, try ${runAttemptCount + 1}, the screen ${if (atStart) "there" else "away"}")
     if (atStart) ask(first)                     // before the first byte
     try {
         return withContext(Dispatchers.IO) {
@@ -127,31 +135,32 @@ private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, fir
         }
     } finally {
         manager.cancel(id)                      // the ongoing one, posted by hand while the job is not in the foreground; a job stopped ends here too
+        if (isStopped) log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
     }
 }
 
 /** A job that copies or sends for minutes: in the foreground while the screen is or was there, with its progress shown. */
-abstract class Job(context: Context, params: WorkerParameters, private val id: Int, private val title: String) : CoroutineWorker(context, params) {
+abstract class Job(context: Context, params: WorkerParameters, private val id: Int, private val title: String, private val what: String) : CoroutineWorker(context, params) {
     protected abstract val progress: MutableStateFlow<Work>
     /** What its notification follows while it runs: its progress, unless it says more. */
     protected open val shown: Flow<Work> get() = progress
     protected abstract fun run(): Work.Finished
 
     override suspend fun doWork(): Result {
-        val done = inForeground(id, title, progress.value, shown) { run() }
+        val done = inForeground(id, title, what, progress.value, shown) { run() }
         applicationContext.getSystemService(NotificationManager::class.java)
             .notify(id + 100, notification(applicationContext, title, done))        // what came of it stays to be read
         return Result.success()
     }
 }
 
-class CollectWorker(context: Context, params: WorkerParameters) : Job(context, params, 1, "Collecting") {
+class CollectWorker(context: Context, params: WorkerParameters) : Job(context, params, 1, "Collecting", "collect job") {
     override val progress get() = applicationContext.graph.session.collect
     override val shown get() = applicationContext.graph.session.collecting
     override fun run() = applicationContext.graph.session.collectNow(inputData.getString("tree")?.let(Uri::parse), { isStopped })
 }
 
-class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, UPLOAD, UPLOADING) {
+class UploadWorker(context: Context, params: WorkerParameters) : Job(context, params, UPLOAD, UPLOADING, "upload job") {
     override val progress get() = applicationContext.graph.session.upload
     override fun run() = applicationContext.graph.session.let { s -> s.say(s.uploadNow { isStopped }) }
 }
@@ -166,8 +175,10 @@ class AutoUploadWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
         if (!Auto.wanted(g.store.now)) return Result.success()                  // before the foreground: no notification for nothing
-        val result = inForeground(UPLOAD, UPLOADING, Work.Running("connecting", 0, 0), g.session.upload) { g.session.uploadNow { isStopped } }
-        return when (Auto.next(result)) {
+        val result = inForeground(UPLOAD, UPLOADING, "upload by itself", Work.Running("connecting", 0, 0), g.session.upload) { g.session.uploadNow { isStopped } }
+        val next = Auto.next(result)
+        g.log.say("upload by itself: " + when (next) { Next.LATER -> "to be tried again later"; Next.DONE -> "done"; Next.PILOT -> "left for the pilot to put right" })
+        return when (next) {
             Next.LATER -> Result.retry()
             Next.DONE -> Result.success()                                       // the server's turn; uploadNow asked for the look-in
             Next.PILOT -> Result.success().also {
@@ -185,6 +196,7 @@ class FollowWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         try {
             withContext(Dispatchers.IO) { g.uploader.refresh() }
         } catch (e: IOException) {
+            g.log.say("look at the server, try ${runAttemptCount + 1} of ${TRIES + 1}: it could not be asked: ${e.message ?: e.javaClass.simpleName}")
             return if (runAttemptCount < TRIES) Result.retry() else Result.success()
         }
         return if (Auto.following(g.store.now) && runAttemptCount < TRIES) Result.retry() else Result.success()
