@@ -99,6 +99,11 @@ def etag_of(doc) -> str:
     return hashlib.sha1(json.dumps(doc or {}, sort_keys=True).encode()).hexdigest()[:12]
 
 
+def last_moment(ids) -> int:
+    """The highest N among the moment ids m<N> (0 with none): the next id comes after it. N in ASCII digits."""
+    return max((int(i[1:]) for i in ids if re.fullmatch(r"m[0-9]+", i)), default=0)
+
+
 class Db:
     def __init__(self, path: Path | str):
         self.path = Path(path)
@@ -358,8 +363,7 @@ class Db:
 
     def next_id(self, session: str) -> str:
         ids = [r["id"] for r in self.c.execute("SELECT id FROM moments WHERE session = ?", (session,))]
-        n = max((int(i[1:]) for i in ids if re.fullmatch(r"m\d+", i)), default=0)
-        return f"m{n + 1:02d}"
+        return f"m{last_moment(ids) + 1:02d}"
 
     def tag(self, session: str, video: str, start: float, end: float, title: str, tags: list[str], note: str = "",
             metrics: dict | None = None, mid: str | None = None) -> dict:
@@ -477,8 +481,7 @@ class Db:
             ids = {m["id"]: m["id"] for m in moments if m["id"] not in taken}
             for m in moments:                             # given away meanwhile: the next id free, after the ones kept
                 if m["id"] not in ids:
-                    n = max((int(i[1:]) for i in taken | set(ids.values()) if re.fullmatch(r"m\d+", i)), default=0)
-                    ids[m["id"]] = f"m{n + 1:02d}"
+                    ids[m["id"]] = f"m{last_moment(taken | set(ids.values())) + 1:02d}"
             for m in moments:
                 self.c.execute("INSERT INTO moments (session, id, video, start, end, title, tags, note, metrics, created_at, updated_at) "
                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (session, ids[m["id"]], file, m["start"], m["end"], m["title"], m["tags"],
@@ -629,7 +632,7 @@ class Db:
                 if r["trash"]:
                     (broken if r["error"] else short).append(r["source"])
                 elif r["source"].lower().endswith(".bbl"):
-                    if r["file"] in attached:
+                    if r["file"] in attached and r["file"] not in logs:      # two of a batch's names can be one file
                         logs.append(r["file"])
                 elif r["at"]:
                     clips.append(r["name"] or r["file"])

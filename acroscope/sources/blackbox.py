@@ -100,7 +100,7 @@ def rates(headers: dict) -> dict | None:
 def bbl_date(path: Path) -> str | None:
     """'2026-10-07' from BTFL_BLACKBOX_LOG_..._20261007_212530_....bbl, or None."""
     for part in path.stem.split("_"):
-        if len(part) == 8 and part.isdigit():
+        if len(part) == 8 and part.isascii() and part.isdigit():
             return f"{part[:4]}-{part[4:6]}-{part[6:]}"
     return None
 

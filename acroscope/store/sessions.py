@@ -56,7 +56,7 @@ def day(text) -> date | None:
 def session_dirs() -> list[Path]:
     if not VIDEOS_DIR.is_dir():   # data dir not mounted (yet): no sessions rather than a crash
         return []
-    return sorted(d for d in VIDEOS_DIR.iterdir() if d.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", d.name))
+    return sorted(d for d in VIDEOS_DIR.iterdir() if d.is_dir() and re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", d.name))
 
 
 def session_path(session: str) -> Path:
@@ -92,7 +92,7 @@ def resolve_clip(session: str, file: str) -> str:
     if Path(file).name in by_file:
         return Path(file).name
     hits = [v["file"] for v in vids if v.get("name") == file or Path(v["file"]).stem == file]
-    if file.isdigit():
+    if file.isascii() and file.isdigit():            # ASCII digits: isdigit takes every script's, and some that int cannot read
         hits += [v["file"] for v in vids if (v.get("name") or "").endswith(f"_{int(file):03d}")]
     hits = sorted(set(hits), key=lambda f: Path(f).suffix.lower() != ".mp4")   # the compressed .mp4 before an original .mov beside it
     if hits and len({Path(f).stem for f in hits}) == 1:

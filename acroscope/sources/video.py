@@ -20,7 +20,7 @@ def resolve_video(session: str, file: str) -> Path:
     d = VIDEOS_DIR / session
     if (d / file).is_file():
         return d / file
-    if file.isdigit():
+    if file.isascii() and file.isdigit():
         hits = sorted(d.glob(f"*_{int(file):03d}.*"))
         hits = [h for h in hits if h.suffix.lower() in (".mp4", ".mov", ".mkv")]
         hits.sort(key=lambda h: h.suffix.lower() != ".mp4")   # the compressed .mp4 wins over an original .mov beside it

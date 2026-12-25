@@ -21,8 +21,9 @@ A batch gets there from the laptop's import script, or from a paired device thro
 
 1. **The date and the session** come from the sidecar. An unnamed batch goes to `<date>-unsorted`.
    - The date is the first real `YYYY-MM-DD` day of: the sidecar's `date`, its `imported_at`, the folder's time.
+   - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
-   fails no longer keeps its log out.
+   fails no longer keeps its log out. See [A log's way in](#a-logs-way-in).
 3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
    cannot read is [rebuilt](#an-unfinished-recording) when it is a recording that never finished, else
    [set aside](#an-unreadable-clip). The other clips go on.
@@ -34,6 +35,24 @@ A batch gets there from the laptop's import script, or from a paired device thro
 
 The session comes with the first clip or log kept, its folders with the first clip: a batch of short clips makes
 none, nor does one whose clips all failed to encode.
+
+## A log's way in
+
+1. Taken out of the inbox to the server's side of the batch, `originals/.ingest/<batch>/logs/`.
+2. Linked into `blackbox/` under the name it gets there. A link is refused on a name that is taken, so no log
+   replaces another.
+3. Recorded: attached to the session, and noted as the batch's.
+4. Its name on the server's side removed.
+
+- A log that is in `blackbox/` already under its name or a counter of it (`<name>-2.bbl`), byte for byte, is kept
+  once: the batch is given the one there. The same dump under another name is kept again.
+- The bytes are compared as the log comes in. The take renames the push user's own file, so a writer they kept
+  open across it can still change a log after it was kept once.
+- Two of a batch's logs that come to one file in `blackbox/` are both noted as the batch's.
+- The second of them is not attached again: one the pilot took out of the session stays out.
+- Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
+- Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
+- The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.
 
 ## A clip too short to keep
 
@@ -96,6 +115,14 @@ How automatch works is in [Matching clips to arms](matching.md).
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
 - A retry does not import a clip or a log twice, and keeps the failure it answers (`retried`, which the inbox shows).
+- A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
+  the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,
+  records it and decodes it.
+- A log pushed again before the retry is met after the one the run stopped on: the same dump is kept once, another
+  dump under its name is kept beside it.
+- Both reads of a log pushed again are the batch's, in its record. The second is noted under
+  `<name>/<its name in blackbox/>`: no file in the inbox has a `/` in its name.
+- A log the run recorded is not recorded again. One the pilot took out of the session before the retry stays out.
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
   session, its sidecar no longer names it.
 - A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be retried.
