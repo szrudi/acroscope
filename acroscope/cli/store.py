@@ -98,7 +98,7 @@ def cmd_place(a):
     st = sessions.store()
     if a.rm:
         return out({"removed": st.delete_place(a.name)})
-    if a.rename:
+    if a.rename is not None:
         return out(st.rename_place(a.name, a.rename))
     out(st.set_place(a.name, a.color))
 
@@ -167,7 +167,8 @@ def add(sp) -> None:
     p = sp.add_parser("places", help="the places sessions are flown at, with their colour and how many sessions each has")
     p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_places)
     p = sp.add_parser("place", help="define a place or change its colour; --rename gives it another name (its sessions follow), --rm drops it from the list")
-    p.add_argument("name"); p.add_argument("--color", help="#rrggbb"); p.add_argument("--rename", metavar="NEW"); p.add_argument("--rm", action="store_true")
+    p.add_argument("name"); one = p.add_mutually_exclusive_group()
+    one.add_argument("--color", help="#rrggbb"); one.add_argument("--rename", metavar="NEW"); one.add_argument("--rm", action="store_true")
     p.set_defaults(f=cmd_place)
     p = sp.add_parser("refresh", help="bring a session in line with its folder: new clips in, gone clips marked missing")
     p.add_argument("session"); p.add_argument("--no-probe", action="store_true", help="skip ffprobe (durations)"); p.set_defaults(f=cmd_refresh)

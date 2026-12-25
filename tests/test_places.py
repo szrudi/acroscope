@@ -406,6 +406,17 @@ class CliTest(_Scratch):
         out, _, _ = self.run_cli("places", "--json")
         self.assertEqual([(p["name"], p["sessions"]) for p in json.loads(out)], [("city park", 1)])
 
+    def test_place_does_one_thing(self):
+        """A colour, a new name or a removal: two asked at once, or a name left empty (a shell variable not set), is
+        refused, never one of them done and the other dropped."""
+        self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().describe(S, place="park")
+        before = sessions.store().places()
+        for args in (("--rename", "city", "--color", "#010203"), ("--rm", "--rename", "city"), ("--rm", "--color", "#010203"), ("--rename=",)):
+            _, err, code = self.run_cli("place", "park", *args)
+            self.assertTrue(code and err, args)
+            self.assertEqual(sessions.store().places(), before, args)
+
 
 if __name__ == "__main__":
     unittest.main()
