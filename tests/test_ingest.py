@@ -1628,6 +1628,8 @@ os.link = linking""",
                 self.assertEqual(db.batch(batch)["status"], "done")
                 self.assertEqual(db.batch_clips(batch), want)
                 self.assertEqual(db.load(S)["blackbox"], [] if "taken out" in case else sorted(set(want.values())))
+                self.assertEqual(db.batch(batch)["result"]["logs"], [] if "taken out" in case else sorted(set(want.values())))
+                self.assertEqual(self.calls(), [["arms", f] for f in sorted(set(want.values()))])   # each file decoded once
                 held = {p: (self.data / p).read_bytes() for p in self.logs_held() if X[:-4] in p}
                 self.assertEqual(held, {f"blackbox/{X}": OTHER, f"blackbox/{X2}": P, **({f"blackbox/{X3}": R} if second == R else {})})
 

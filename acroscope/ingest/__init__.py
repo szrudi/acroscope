@@ -268,7 +268,7 @@ def process_batch(batch: str, log=print) -> dict:
         logs = [f for f in entries if f.name.lower().endswith(".bbl")]
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
-        attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
+        attached = list(dict.fromkeys(f for s, f in done_clips.items() if s.lower().endswith(".bbl")))   # an earlier attempt took these, each once
 
         logged = dict(done_clips)                                        # the batch's record, kept up as this run adds to it
 

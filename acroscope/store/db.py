@@ -632,7 +632,7 @@ class Db:
                 if r["trash"]:
                     (broken if r["error"] else short).append(r["source"])
                 elif r["source"].lower().endswith(".bbl"):
-                    if r["file"] in attached:
+                    if r["file"] in attached and r["file"] not in logs:      # two of a batch's names can be one file
                         logs.append(r["file"])
                 elif r["at"]:
                     clips.append(r["name"] or r["file"])
