@@ -2135,7 +2135,7 @@ class PlayerTest(unittest.TestCase):
         page = self.pick(s)
         page.wait_for_selector("#pkChips [data-place='attic']")
         page.wait_for_function("() => !PLACES.some(p => p.name === 'attic')")
-        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-place]')].map(c => c.dataset.place)"), ["park", "sports hall", "attic"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-place]')].map(c => c.dataset.place)"), ["park", "sports hall", "garden", "attic"])
         self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-tag]')].map(c => c.dataset.tag)"), ["race-practice", "with-friends", "gear-test", "zz"])
         self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#pkChips [data-place=attic] .pdot')).backgroundColor"), self.color(None, page))
         page.click("#pkChips [data-place='park']")
