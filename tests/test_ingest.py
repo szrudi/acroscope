@@ -1367,6 +1367,7 @@ db.Db.record_log = record_log""",
                                  {f"blackbox/{n}": data for n, data in want.items()})
                 self.assertEqual(db.load(f"2026-10-11-{batch}")["blackbox"], list(want))
                 self.assertEqual(sorted(db.batch_clips(batch).values()), sorted(want))   # each read the batch's, in its record
+                self.assertEqual(set(db.batch_clips(batch)), {LOG} if second == first else {LOG, f"{LOG}/{LOG[:-4]}-2.bbl"})
                 self.assertEqual(sorted(db.batch(batch)["result"]["logs"]), sorted(want))
                 self.assertEqual(self.calls(), [["arms", n] for n in want])   # each decoded, once
                 self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())
