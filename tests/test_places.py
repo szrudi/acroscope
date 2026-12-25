@@ -403,8 +403,8 @@ class DescribeTest(_Scratch):
         db = sessions.store()
         (edits.DATA_DIR / "originals" / self.A).mkdir(parents=True)
         self.session_with_clip("oldname", "2026-10-13_001.mp4")                       # a key from before keys had a date
-        for trigger in ("BEFORE INSERT ON sessions", "BEFORE UPDATE OF note ON sessions"):
-            db.c.execute(f"CREATE TRIGGER full {trigger} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        for trigger, how in (("BEFORE INSERT ON sessions", "ABORT"), ("BEFORE UPDATE OF note ON sessions", "ABORT"), ("BEFORE UPDATE OF note ON sessions", "ROLLBACK")):
+            db.c.execute(f"CREATE TRIGGER full {trigger} BEGIN SELECT RAISE({how}, 'disk full'); END")
             for s in (self.A, "oldname"):
                 was = self.says(s)
                 with self.assertRaisesRegex(sqlite3.Error, "disk full", msg=(trigger, s)):
@@ -415,6 +415,36 @@ class DescribeTest(_Scratch):
             self.assertTrue((edits.DATA_DIR / "originals" / self.A).is_dir(), trigger)
             self.assertEqual([r["session"] for r in db.sessions() if r["session"].startswith("2026-10-20")], [], trigger)
             db.c.execute("DROP TRIGGER full")
+
+    def test_folders_that_cannot_move_or_go_back(self):
+        """What a failed rename puts back is what it moved, each folder on its own, and the error is the first one."""
+        own, new, move = edits.DATA_DIR / "originals", "2026-10-20-a", edits._move_dir
+        (own / self.A).mkdir(parents=True)
+        def second_fails(old, to):
+            if old == own / self.A:
+                raise OSError("no room")
+            move(old, to)
+        with mock.patch.object(edits, "_move_dir", second_fails), self.assertRaisesRegex(OSError, "no room"):
+            edits.describe(self.A, date="2026-10-20")
+        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir() and (own / self.A).is_dir())
+        (own / self.A).rmdir()                                             # none to move, and another process makes one by the new name
+        def another_comes(old, to):
+            (own / new).mkdir(parents=True, exist_ok=True)
+            raise OSError("no room")
+        with mock.patch.object(edits, "_move_dir", another_comes), self.assertRaises(OSError):
+            edits.describe(self.A, date="2026-10-20")
+        self.assertEqual(((own / new).is_dir(), (own / self.A).is_dir()), (True, False))
+        (own / new).rename(own / self.A)
+        def stuck_there(old, to):
+            if old == own / new:
+                raise OSError("stuck")
+            move(old, to)
+        db = sessions.store()
+        db.c.execute("CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with mock.patch.object(edits, "_move_dir", stuck_there), self.assertRaisesRegex(sqlite3.Error, "disk full") as e:
+            edits.describe(self.A, date="2026-10-20")
+        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir())
+        self.assertIn("stuck", " ".join(e.exception.__notes__))
 
     def test_one_refused_and_nothing_is_stored(self):
         good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}

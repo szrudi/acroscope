@@ -72,20 +72,25 @@ def rename_session(session: str, new: str, **what) -> dict:
     else is stored of the session (`Db.describe`'s fields) is stored with it. When the rows cannot be written the
     folders go back to where the rows say they are."""
     if sessions.remote():
-        return sessions.store().rename_session(session, new)
+        return sessions.store().rename_session(session, new, **what)
     sessions._check_name(session)
     _mounted()
     check_session(new)
     if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
-    roots = (VIDEOS_DIR, VIDEOS_DIR.parent / "originals")
+    moved = []
     try:
-        for root in roots:
-            _move_dir(root / session, root / new)
+        for root in (VIDEOS_DIR, VIDEOS_DIR.parent / "originals"):
+            if (root / session).is_dir():
+                _move_dir(root / session, root / new)
+                moved.append(root)
         sessions.store().rename_session(session, new, **what)
-    except BaseException:
-        for root in roots:                              # `new` was nowhere before: what is there now came from `session`
-            _move_dir(root / new, root / session)
+    except BaseException as e:
+        for root in moved:
+            try:
+                _move_dir(root / new, root / session)
+            except (OSError, ValueError) as stuck:
+                e.add_note(f"{root / new} is still there, its rows are {session}'s: {stuck}")
         raise
     _carry_cache(session, new)
     return sessions.load(new)
