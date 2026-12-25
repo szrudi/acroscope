@@ -186,6 +186,7 @@ def merge_sessions(session: str, into: str) -> dict:
     for b in s["blackbox"]:
         sessions.store().attach(into, b)
     sessions.store().carry_detached(session, into)
+    sessions.store().disown(session, into)
     if s.get("note"):
         t = sessions.load(into).get("note", "")
         sessions.store().set_note(into, renote(t, "", "", s["note"].strip()).strip())       # one that stands there already is not said twice

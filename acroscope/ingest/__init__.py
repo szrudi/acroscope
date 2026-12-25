@@ -383,10 +383,9 @@ def process_batch(batch: str, log=print) -> dict:
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
                 at()                                                     # the encode took minutes
-                orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / f"{cid}.mp4"
                 with db.arriving(session, **said):
-                    db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
-                                       original=str(orig.relative_to(DATA_DIR)),
+                    db.record_ingested(batch, source, session, part.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
+                                       original=str((ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}").relative_to(DATA_DIR)),
                                        original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
@@ -395,6 +394,8 @@ def process_batch(batch: str, log=print) -> dict:
                 if not os.path.lexists(src):
                     os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
                 raise
+            at()                                                         # its record goes along with a rename: so do its files
+            orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / part.name
             into()
             _place(taken, part, dst, orig)                              # the original as it came, a rebuilt clip's too
             if use != taken:

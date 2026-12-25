@@ -798,6 +798,31 @@ encode.compress = compress""")
             self.assertTrue((self.data / "videos" / "2026-10-11-renamed" / v["file"]).exists() and (self.data / v["original"]).exists(), v)
         self.assertEqual([p.name for p in (self.data / "videos").iterdir()], ["2026-10-11-renamed"])
 
+    def test_a_session_renamed_between_a_clips_record_and_its_files(self):
+        b = self.two_clip_batch("b0")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park"}))
+        (b / ".done").write_text("")
+        r = self.run_patched("b0", """ingest._cli = lambda *a: 0
+from contextlib import contextmanager
+from acroscope.store import edits
+from acroscope.store.db import Db
+real, n = Db.arriving, [0]
+@contextmanager
+def arriving(self, *a, **k):
+    with real(self, *a, **k):
+        yield
+    n[0] += 1
+    if n[0] == 3:                      # the first clip's record and its folders, the second one's record
+        (s,) = self.sessions()
+        edits.rename_session(s["session"], "2026-10-11-renamed")
+Db.arriving = arriving""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-renamed"])
+        self.assertEqual([p.name for p in (self.data / "videos").iterdir()], ["2026-10-11-renamed"])
+        for v in db.load("2026-10-11-renamed")["videos"]:
+            self.assertTrue((self.data / "videos" / "2026-10-11-renamed" / v["file"]).exists() and (self.data / v["original"]).exists(), v)
+
     def two_clip_batch(self, name: str) -> Path:
         b = self.data / "inbox" / name
         b.mkdir(parents=True)

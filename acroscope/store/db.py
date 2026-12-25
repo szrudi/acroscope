@@ -515,10 +515,12 @@ class Db:
         if new != own:
             self.set_note(session, new)
         if batch:
-            words["gave"] = [t for t in have if t.casefold() in gave] + [t for t in more if t.casefold() in keys(day["tags"])]
-            # what of the day's note stands there because the device put it there: the next word takes its place
-            stands = put if new != own and note == day["note"] else wrote
-            words["wrote"] = stands if stands and f"\n{stands}\n" in f"\n{new}\n" else ""
+            # what of the day's words is there because the device put it there: its next word takes that back
+            words["gave"] = [t for t in have + more if (t.casefold() in gave or t in more) and t.casefold() in keys(day["tags"])]
+            if note == day["note"] and new == own:
+                words["wrote"] = wrote if f"\n{wrote}\n" in f"\n{new}\n" else ""
+            elif note == day["note"] and (f"\n{wrote}\n" in f"\n{own}\n" if wrote else new == (f"{own}\n{put}" if own else put)):
+                words["wrote"] = put                                    # whole; its new lines beside the pilot's are no word of its own
             self._say(batch, {**done, **words})
 
     def _said(self, batch: str) -> dict:
@@ -1004,6 +1006,20 @@ class Db:
         """The batch's clips it put in trash/ (too short to keep, or unreadable): {source name: {length, error, repair}}."""
         return {r["source"]: {"length": r["length"], "error": r["error"], "repair": r["repair"]} for r in self.c.execute(
             "SELECT source, length, error, repair FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
+
+    def disown(self, session: str, into: str) -> None:
+        """Before `session` is merged into `into`: a tag or a note both have is there once from then on, and one of
+        the two may be the pilot's, so it is no longer a device's to take back."""
+        a, b = self.load(session), self.load(into)
+        both = {t.casefold() for t in a["tags"]} & {t.casefold() for t in b["tags"]}
+        for r in self.c.execute("SELECT id, said FROM batches WHERE session IN (?, ?) AND said IS NOT NULL", (session, into)).fetchall():
+            said = json.loads(r["said"])
+            if "tags" not in said:
+                continue
+            said["gave"] = [t for t in said["gave"] if t.casefold() not in both]
+            if all(f"\n{said['wrote']}\n" in f"\n{s['note']}\n" for s in (a, b)):
+                said["wrote"] = ""
+            self._say(r["id"], said)
 
     def rehome_batches(self, session: str, into: str) -> None:
         """The batches filed under a session merged into another: theirs is the other now."""

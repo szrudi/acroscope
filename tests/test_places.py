@@ -392,6 +392,22 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(self.batch("c3", key, device="b")[2], "windy")
         self.assertEqual(self.batch("c4", key, device="a", note="calm")[2], "calm")
 
+    def test_new_lines_beside_the_pilots_own_do_not_make_it_the_devices(self):
+        """The pilot's line and the device's new one read together as all the device says: only the one is its."""
+        key = self.made("2026-10-04-s0123456789")
+        self.db.set_note(key, "windy")
+        self.batch("b1", key, note="windy")
+        self.assertEqual(self.batch("b2", key, note="windy\ncold")[2], "windy\ncold")
+        self.assertIn("windy", self.batch("b3", key)[2].split("\n"))
+
+    def test_what_one_batch_kept_when_the_day_dropped_it_stays(self):
+        key = self.made("2026-10-04-s0123456789")
+        kept, day = {"tags": ["race"], "note": "windy"}, {"tags": [], "note": ""}
+        self.batch("b1", key, **kept)
+        self.assertEqual(self.batch("b2", key, **kept, day=day)[1:], (["race"], "windy"))
+        self.assertEqual(self.batch("b3", key)[1:], (["race"], "windy"))
+        self.assertEqual(self.batch("b4", key, note="calm")[1:], (["race"], "windy\ncalm"))
+
     def test_a_note_cut_to_fit_is_still_the_devices(self):
         key = self.made("2026-10-04-s0123456789")
         own = "x" * (dbmod.NOTE_MAX - 6)
@@ -561,6 +577,26 @@ class MergeTest(_Scratch):
         self.session_with_clip(b, "2026-10-14_002.mp4")
         sessions.store().describe(a, place="park")
         self.assertEqual(edits.merge_sessions(a, b)["place"], "park")
+
+    def test_what_both_said_is_no_devices_to_take_back(self):
+        """One of the two copies was the pilot's: a device's next word at the place takes neither."""
+        for device_in, n in (("a", 0), ("b", 1)):
+            a, b = f"2026-10-1{n}-a", f"2026-10-1{n}-b"
+            self.session_with_clip(a, f"2026-10-1{n}_001.mp4")
+            self.session_with_clip(b, f"2026-10-1{n}_002.mp4")
+            db, dev, own = sessions.store(), *((a, b) if device_in == "a" else (b, a))
+            says = {"made": "2026-10-10"}
+            for batch in (f"b{n}1", f"b{n}2"):
+                db.set_batch(batch, device="phone")
+            db.file_batch(f"b{n}1", dev)
+            db.arrive(dev, batch=f"b{n}1", tags=["race", "gear"], note="windy", **says)
+            db.describe(own, tags=["Race"])
+            db.set_note(own, "windy")
+            edits.merge_sessions(a, b)
+            db.file_batch(f"b{n}2", b)
+            db.arrive(b, batch=f"b{n}2", **says)
+            s = db.load(b)
+            self.assertEqual(([t.casefold() for t in s["tags"]], s["note"]), (["race"] * 2, "windy"), device_in)    # each its own spelling; gear was the device's alone
 
     def test_a_note_both_have_is_there_once(self):
         """Two batches of one day said the same of two places: merged, it is not said twice."""
