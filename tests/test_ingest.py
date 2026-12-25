@@ -372,6 +372,26 @@ class IngestTest(_Scratch):
                 self.assertEqual([s for s, e in res["kept"]], [s for s, e in kept], res)
                 self.assertTrue(all(abs(e - k[1]) <= 0.5 for (s, e), k in zip(res["kept"], kept)), res)   # -shortest: ends a little past 13 s
 
+    def test_a_batchs_name_is_the_place_of_the_session_it_makes(self):
+        """#127: the place comes with the session, whichever file makes it: a batch of logs alone too. A batch that
+        joins a session leaves its place as the pilot has it, taken off included."""
+        def drop(name, log):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            (b / log).write_bytes(b"H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + name.encode())
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-13", "session": "Log Field"}))
+            (b / ".done").write_text("")
+            r = self.cli("ingest", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)["session"]
+        self.assertEqual(self.cli("place", "log field").returncode, 0)
+        s = drop("logs1", "one.bbl")
+        db = Db(self.root / "t.db")
+        self.assertEqual((s, db.load(s)["place"], db.load(s)["blackbox"]), ("2026-10-13-Log-Field", "log field", ["one.bbl"]))
+        db.describe(s, place=None)
+        self.assertEqual(drop("logs2", "two.bbl"), s)
+        self.assertEqual((db.load(s)["place"], len(db.load(s)["blackbox"])), (None, 2))
+
     def test_batch(self):
         b = self.data / "inbox" / "b1"
         b.mkdir(parents=True)
