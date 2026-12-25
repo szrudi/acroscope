@@ -506,13 +506,12 @@ class Db:
         if what:
             self.describe(session, **what)
         own, was, wrote = r["note"] or "", last["day"]["note"], last["wrote"]
-        new, put, most = own, note, max(NOTE_MAX, len(own))
-        if not (note == day["note"] == was):
-            new = renote(own, was, wrote, put)
-            if len(new) > most:                                         # only as much of its end as there is room for
-                put = note[:max(0, len(note) - (len(new) - most))].rstrip()
-                new = renote(own, was, wrote, put) if put else own
-                new = new if len(new) <= most else own
+        put, most = note, max(NOTE_MAX, len(own))
+        new = renote(own, was, wrote, put)
+        if len(new) > most:                                             # only as much of its end as there is room for
+            put = note[:max(0, len(note) - (len(new) - most))].rstrip()
+            new = renote(own, was, wrote, put) if put else own
+            new = new if len(new) <= most else own
         if new != own:
             self.set_note(session, new)
         if batch:

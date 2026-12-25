@@ -330,6 +330,13 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(self.batch("b2", key, **words), (None, ["race"], "very windy"))     # nor does the next batch that says the same
         self.assertEqual(self.batch("b3", key, device="other", **words), (None, ["race", "test"], "very windy\nwindy"))     # another device's tags and note are its own; the place was said here, and taken off
 
+    def test_a_batch_no_device_handed_in_says_its_words_once_too(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, device=None, tags=["race"], note="windy")
+        self.db.describe(key, tags=[])
+        self.db.set_note(key, "")
+        self.assertEqual(self.batch("b1", key, device=None, tags=["race"], note="windy")[1:], ([], ""))
+
     def test_a_batch_whose_session_is_not_there_yet_says_it_when_it_is(self):
         self.db.set_batch("b1")
         self.db.arrive("2026-10-04-s0123456789", place="park", batch="b1")
@@ -372,6 +379,7 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(self.batch("c2", key, tags=[], note="calm", day=day)[1:], ([], "calm"))       # put right on the phone: the latest word
         self.assertEqual(self.batch("c3", key, **day)[1:], ([], "calm"))
         self.assertEqual(self.batch("c4", key, tags=["race", "gear"], note="windy", day={"tags": ["race"], "note": "windy"})[1:], (["gear"], "calm"))
+        self.assertEqual(self.batch("c5", key, tags=["race"], note="windy", day={"tags": [], "note": "windy"})[1:], (["gear", "race"], "calm"))   # off for the day, kept in this batch: this one's own
 
     def test_only_what_the_device_put_there_is_its_to_take(self):
         key = self.made("2026-10-04-s0123456789")
@@ -391,6 +399,8 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(self.batch("b1", key, note="windy day")[2], own + "\nwindy")
         self.batch("b2", key, note="windy day")
         self.assertEqual(self.batch("b3", key, note="calm")[2], own + "\ncalm")
+        self.db.set_note(key, "calm\n" + "y" * (dbmod.NOTE_MAX + 50))                       # the pilot wrote on, past the cap
+        self.assertEqual(self.batch("b4", key, note="sun")[2], "sun\n" + "y" * (dbmod.NOTE_MAX + 50))
 
     def test_a_word_of_another_day_replaces_nothing(self):
         """A batch collected the day after and dated back says that day's words, or none: it adds, it takes nothing."""
