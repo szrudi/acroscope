@@ -1582,6 +1582,7 @@ os.link = linking""",
             self.assertEqual(r.returncode, 9, r.stderr)
             held = self.data / "originals" / ".ingest" / batch / "logs" / LOG
             self.assertTrue(os.path.samefile(held, self.data / "blackbox" / LOG))   # the run gave it its name there
+            (self.data / "aside").mkdir(exist_ok=True)
             os.link(held, self.data / "aside" / "2.bbl")
             r = self.run_patched(batch, self.CALLS_NOTED)
             self.assertNotEqual(r.returncode, 0)
