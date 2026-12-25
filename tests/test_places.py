@@ -147,6 +147,22 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual(self.db.places(), [])
         self.assertEqual(self.db.load(S)["place"], "park")
 
+    def test_a_place_named_again_takes_back_its_sessions(self):
+        """A place off the list left its sessions the word. Named again, in any case, it is theirs again: they are
+        counted and a rename takes them along. A place renamed to that word takes them too."""
+        self.db.describe(S, place="park")
+        self.db.delete_place("park")
+        self.db.ensure_session("2026-10-05-x")
+        self.db.describe("2026-10-05-x", place="Park")
+        self.assertEqual([(p["name"], p["sessions"]) for p in self.db.places()], [("Park", 2)])
+        self.assertEqual(self.db.load(S)["place"], "Park")
+        self.db.rename_place("Park", "city")
+        self.assertEqual([self.db.load(s)["place"] for s in (S, "2026-10-05-x")], ["city", "city"])
+        self.db.delete_place("city")
+        self.db.set_place("hall")
+        self.db.rename_place("hall", "City")
+        self.assertEqual((self.db.load(S)["place"], self.db.places()[0]["sessions"]), ("City", 2))
+
     def test_a_rename_keeps_them(self):
         self.db.describe(S, place="park", tags=["gear-test"])
         self.db.rename_session(S, "2026-10-04-x")

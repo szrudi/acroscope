@@ -326,7 +326,15 @@ class Db:
         else:
             pos = self.c.execute("SELECT COALESCE(MAX(pos) + 1, 0) FROM places").fetchone()[0]
             self.c.execute("INSERT INTO places (name, color, pos) VALUES (?, ?, ?)", (name, color or PLACE_COLORS[pos % len(PLACE_COLORS)], pos))
+            self._adopt(name)
         return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (have or name,)).fetchone())
+
+    def _adopt(self, name: str) -> None:
+        """The sessions that kept this place's word from before it was taken off the list, in whatever case, say it
+        as the list spells it now."""
+        for r in self.c.execute("SELECT DISTINCT place FROM sessions WHERE place IS NOT NULL AND place != ?", (name,)).fetchall():
+            if r["place"].casefold() == name.casefold():
+                self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (name, r["place"]))
 
     def rename_place(self, old: str, new: str) -> dict:
         """A place under another name, its sessions with it; its colour and its spot in the list stay."""
@@ -339,6 +347,7 @@ class Db:
         try:
             self.c.execute("UPDATE places SET name = ? WHERE name = ?", (new, have))
             self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (new, have))
+            self._adopt(new)
             self.c.execute("COMMIT")
         except Exception:
             self.c.execute("ROLLBACK")
