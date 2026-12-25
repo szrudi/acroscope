@@ -437,14 +437,14 @@ class DescribeTest(_Scratch):
         self.assertEqual(((own / new).is_dir(), (own / self.A).is_dir()), (True, False))
         (own / new).rename(own / self.A)
         def stuck_there(old, to):
-            if old == own / new:
+            if old == sessions.VIDEOS_DIR / new:                               # the first one to go back
                 raise OSError("stuck")
             move(old, to)
         db = sessions.store()
         db.c.execute("CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
         with mock.patch.object(edits, "_move_dir", stuck_there), self.assertRaisesRegex(sqlite3.Error, "disk full") as e:
             edits.describe(self.A, date="2026-10-20")
-        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir())
+        self.assertEqual(((sessions.VIDEOS_DIR / new).is_dir(), (own / self.A).is_dir(), (own / new).exists()), (True, True, False))
         self.assertIn("stuck", " ".join(e.exception.__notes__))
 
     def test_one_refused_and_nothing_is_stored(self):
