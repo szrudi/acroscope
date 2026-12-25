@@ -1588,6 +1588,28 @@ os.link = linking""",
             self.assertFalse(db.exists(f"2026-10-11-{batch}") and db.load(f"2026-10-11-{batch}")["blackbox"])
             self.assertEqual(self.calls(), [])
 
+    def test_a_retry_leaves_a_detached_log_detached(self):
+        """The run stops after a log's record, and the pilot takes the log out of the session before the retry. The
+        retry finishes what is left (root's second name for it) and does not record the log again: a record
+        attaches, and that would put back what the pilot took out."""
+        LOG, S = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl", "2026-10-11-detach"
+        b = self.lone_log("detach", "detach", LOG)
+        r = self.run_patched("detach", self.CALLS_NOTED + self.STOPS_AT_THE_RECORD["the server dies after the record"])
+        self.assertEqual(r.returncode, 9, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.load(S)["blackbox"], [LOG])
+        db.detach(S, LOG)
+        r = self.run_patched("detach", self.CALLS_NOTED)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.load(S)["blackbox"], [])
+        self.assertEqual(db.detached(S), {LOG})
+        self.assertEqual(db.batch_clips("detach"), {LOG: LOG})
+        self.assertEqual(db.batch("detach")["status"], "done")
+        self.assertEqual(self.logs_held(), [f"blackbox/{LOG}"])                 # the log kept, root's second name gone
+        self.assertFalse(b.exists())
+        self.assertFalse((self.data / "originals" / ".ingest" / "detach").exists())
+
 
     # ---- #76: a clip that cannot be read ----
 

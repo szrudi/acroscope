@@ -270,11 +270,17 @@ def process_batch(batch: str, log=print) -> dict:
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
 
+        logged = dict(done_clips)                                        # the batch's record, kept up as this run adds to it
+
         def keep(name: str, f: Path) -> None:
             """A log on root's side into blackbox/, then its record, and only then its name here let go: wherever
-            a run stops, the retry finds the log by that name (one in blackbox/ alone, with no row, no retry finds)."""
+            a run stops, the retry finds the log by that name (one in blackbox/ alone, with no row, no retry finds).
+            A log the record names already (a run that stopped after it) is not recorded again: a record attaches,
+            and the pilot may have taken the log out of the session since."""
             kept = _to_blackbox(f, name)
-            db.record_log(batch, name, session, kept)
+            if kept not in logged.values():
+                db.record_log(batch, name, session, kept)
+                logged[name] = kept
             f.unlink()
             if kept not in attached:
                 attached.append(kept)

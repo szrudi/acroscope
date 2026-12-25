@@ -115,6 +115,7 @@ How automatch works is in [Matching clips to arms](matching.md).
   records it and decodes it.
 - A log pushed again before the retry is met after the one the run stopped on: the same dump is kept once, another
   dump under its name is kept beside it.
+- A log the run recorded is not recorded again. One the pilot took out of the session before the retry stays out.
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
   session, its sidecar no longer names it.
 - A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be retried.
