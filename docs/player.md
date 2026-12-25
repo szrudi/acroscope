@@ -73,7 +73,8 @@ A row says, of its session:
   stored. What another tab changed in the other fields meanwhile stays.
 - **cancel** leaves the session as it was.
 - **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
-- On a phone the form has the picker to itself while it is open.
+- The calendar, the chips and the other rows wait while the form is open. On a phone the form has the picker to
+  itself.
 
 What a place and a tag are, and what the counts are counted from, is in
 [What a session says of itself](data.md#what-a-session-says-of-itself).

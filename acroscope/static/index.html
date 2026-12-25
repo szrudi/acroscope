@@ -57,6 +57,7 @@
   .pk-l1 { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px } .pk-place { font-size:15px; font-weight:600; overflow-wrap:anywhere } .pk-place.key { font-weight:400; color:#c9ced8 }   /* no place yet: what its key says */
   .pk-tag { padding:1px 8px; border:1px solid #3a404b; border-radius:10px; font-size:12px; color:#c9ced8; white-space:nowrap }
   .pk-facts, .pk-note { font-size:12px; color:var(--dim) } .pk-mom { font-size:12px; color:#c9ced8 } .pk-note { font-style:italic; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  #picker.editing :is(.pk-cal, .pk-row) { opacity:.45 }
   .pk-stale { padding:10px 8px 0; font-size:12px; color:var(--bad) }
   .pk-edit { flex:none; margin-right:10px } .pk-none { padding:24px 8px; color:var(--dim) }
   .pk-ed { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:8px 10px; align-items:center; margin-bottom:4px; padding:12px; background:#2a2f38; border:1px solid var(--acc); border-radius:8px }
@@ -587,6 +588,7 @@ function pkRender() {
   }
   $('#pkList').innerHTML = (PK.stale ? `<div class="pk-stale">the list as it was: the server did not give a new one (${esc(PK.stale)})</div>` : '') + (h || `<div class="pk-none">${filtered ? 'no session fits' : 'no session in this month'}</div>`);
   $('#picker').classList.toggle('editing', !!PK.edit);
+  document.querySelectorAll('.pk-cal, #pkList .pk-row').forEach(e => e.inert = !!PK.edit);   // they wait while one is edited: a press there would take the form away with what is typed in it
 }
 async function pkSave() {
   const name = PK.edit, form = document.querySelector('.pk-ed'), at = document.activeElement;
@@ -1339,7 +1341,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (PK.open) {                                         // its buttons take space and enter; the player's keys wait
-    const k = {Escape: pkClose, ArrowLeft: () => pkStep(-1), ArrowRight: () => pkStep(1)}[e.key];
+    const k = {Escape: pkClose, ArrowLeft: () => PK.edit || pkStep(-1), ArrowRight: () => PK.edit || pkStep(1)}[e.key];
     if (k) { k(); e.preventDefault(); e.stopPropagation(); }
     return;
   }

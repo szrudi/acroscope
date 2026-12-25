@@ -1903,6 +1903,30 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => !document.querySelector('#pkList .pk-stale')")
         self.assertEqual([r["s"] for r in self.rows(page)], month)
 
+    def test_an_open_form_keeps_what_was_typed(self):
+        """While a session is edited the calendar, the chips and the other rows wait, as they do on the phone, where
+        the form hides them: no press and no arrow key takes the form away with what is typed in it. Cancel gives
+        them back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s)
+        self.edit(page, s)
+        page.fill("#pkNote", "being typed")
+        page.evaluate("() => document.activeElement.blur()")
+        for key in ("ArrowLeft", "ArrowRight", "ArrowRight"):
+            page.keyboard.press(key)
+        for q in ("#pkPrev", "#pkNext", "#pkGrid button.pk-day[data-d='2026-09-12']", "#pkYear i[data-d='2026-03-10']", "#pkYearMonths span[data-m='2']",
+                  "#pkChips .pk-chip", ".pk-row[data-s='2026-09-28-redate'] .pk-open", ".pk-row[data-s='2026-09-28-redate'] .pk-edit"):
+            box = page.locator(q).first.bounding_box()
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            self.assertEqual(page.evaluate("() => [PK.open, PK.edit, $('#pkNote')?.value, $('#pkMonth').textContent, S.session]"),
+                             [True, s, "being typed", "September 2026", s], q)
+        page.click("#pkCancel")
+        page.click("#pkNext")
+        self.assertEqual(page.inner_text("#pkMonth"), "October 2026")
+        page.keyboard.press("ArrowLeft")
+        page.click(".pk-row[data-s='2026-09-28-redate'] .pk-edit")
+        self.assertEqual(page.evaluate("() => PK.edit"), "2026-09-28-redate")
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
