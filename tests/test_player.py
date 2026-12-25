@@ -1997,6 +1997,33 @@ class PlayerTest(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertEqual((page.is_hidden("#picker"), at()), (True, "session"))
 
+    def test_odd_names_in_the_picker(self):
+        """A place and a tag are whatever the pilot types: markup is text, a word every object has counts like any
+        other, and forty of the widest letters stay inside the picker at both sizes."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="a/b <i>?&", tags=["constructor", "__proto__", "<b>x</b>"], note="<u>one</u>\ntwo")
+        page = self.pick(s)
+        row = next(r for r in self.rows(page) if r["s"] == s)
+        self.assertEqual((row["place"], row["tags"]), ("a/b <i>?&", ["constructor", "__proto__", "<b>x</b>"]))
+        self.assertEqual(page.inner_text(f".pk-row[data-s='{s}'] .pk-note"), "<u>one</u>")    # the note's first line
+        chips = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('.pk-chip')].map(c => [c.dataset.place || c.dataset.tag, c.querySelector('.n').textContent]).filter(c => c[0] !== '__proto__'))")
+        self.assertEqual((chips["a/b <i>?&"], chips["constructor"], chips["<b>x</b>"]), ("1", "1", "1"))
+        self.assertEqual(page.inner_text("#pkChips [data-tag='__proto__'] .n"), "1")
+        self.assertIn("a/b <i>?&", page.inner_text("#session .lbl"))
+        self.edit(page, s)
+        self.assertEqual(page.input_value("#pkPlace"), "a/b <i>?&")
+        self.api.describe(s, place="W" * 40, tags=["W" * 40, "M" * 40])
+        for size in (DESKTOP, PHONE):
+            page = self.pick(s, size)
+            page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').tags.length === 2")
+            w = page.evaluate("""() => { const inside = (q, box) => { const b = document.querySelector(box).getBoundingClientRect(); return [...document.querySelectorAll(q)].every(e => e.getBoundingClientRect().width <= b.width); };
+                return {list: [$('#pkList').scrollWidth, $('#pkList').clientWidth], cal: [document.querySelector('.pk-cal').scrollWidth, document.querySelector('.pk-cal').clientWidth],
+                        tags: inside('.pk-tag', '.pk-l1'), chips: inside('.pk-chip', '#pkChips')}; }""")
+            self.assertLessEqual(w["list"][0], w["list"][1], w)
+            self.assertLessEqual(w["cal"][0], w["cal"][1], w)
+            self.assertTrue(w["tags"] and w["chips"], w)
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")

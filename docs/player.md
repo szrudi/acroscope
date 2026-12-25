@@ -22,7 +22,7 @@ and its tags. On a phone it says the day and the place. It opens the picker.
 ![The session picker: the year as a strip, the month as a calendar with a dot a session, the month's sessions beside it](picker.png)
 
 - **The calendar** shows a month, Monday first. A dot is a session, in its place's colour; a grey one is a session
-  without a place.
+  without a place. Three dots are three sessions or more.
 - **‹ and ›** turn the month, and so do ← and → while the picker is open.
 - **The strip above the calendar** is the year, a square a day in its place's colour. A square turns the calendar to
   its month and marks its session. A month's letter under the strip turns to that month. A press in the gap between
@@ -31,7 +31,8 @@ and its tags. On a phone it says the day and the place. It opens the picker.
 - **A day** on the calendar marks its session in the list and brings the row into view. Pressed again it goes to the
   day's next session. Nothing is opened by that.
 - **A row** opens its session and closes the picker.
-- **Escape**, the button again or a press beside the picker closes it without opening anything.
+- **Escape**, the button again or a press beside the picker closes it without opening anything. In a field of a
+  session's form the first Escape leaves the field.
 - The player's keys wait while the picker is open.
 - The list is asked from the server again each time the picker opens. When none comes, the picker says so and keeps
   the one it had.
