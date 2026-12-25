@@ -1741,6 +1741,64 @@ class PlayerTest(unittest.TestCase):
         page.tap("#pkCancel")
         self.assertTrue(page.is_visible(".pk-cal") and page.is_visible(f".pk-row[data-s='{s}']"))
 
+    def tidy_after(self, s):
+        """`s` says nothing of itself again after the test, and the places the test made are gone."""
+        places = {p["name"] for p in self.api.places()}
+        def tidy():
+            self.api.describe(s, place=None, tags=[], note="")
+            for p in self.api.places():
+                if p["name"] not in places:
+                    self.api.delete_place(p["name"])
+        self.addCleanup(tidy)
+
+    def edit(self, page, s):
+        page.click(f".pk-row[data-s='{s}'] .pk-edit")
+
+    def said(self, s):
+        d = self.api.load(s)
+        return d["place"], d["tags"], d["note"]
+
+    def test_the_form_refused_stores_nothing(self):
+        """A date another session has: said in the form, and none of the rest is stored. Cancelled, the row and the
+        store are as they were."""
+        s = "2026-09-20"                                                                  # at the park; 2026-09-21 is there
+        page = self.pick(s)
+        self.edit(page, s)
+        for field, text in (("#pkPlace", "wood"), ("#pkTags", "calm"), ("#pkNote", "new"), ("#pkDate", "2026-09-21")):
+            page.fill(field, text)
+        page.click("#pkSave")
+        page.wait_for_function("() => $('#pkErr').textContent")
+        self.assertEqual(page.inner_text("#pkErr"), "2026-09-21 exists")
+        self.assertEqual(self.said(s), ("park", [], ""))
+        self.assertNotIn("wood", [p["name"] for p in self.api.places()])
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkNote').value]"), ["wood", "new"])      # what was typed is there to mend
+        page.click("#pkCancel")
+        self.assertEqual([(r["place"], r["tags"]) for r in self.rows(page) if r["s"] == s], [("park", [])])
+
+    def test_the_form_sends_what_was_changed(self):
+        """Only the fields the pilot changed are sent: what another tab stored in the others since the form was drawn
+        stays, and a form saved as it was sends nothing."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, note="first line\nsecond")
+        page = self.pick(s)
+        page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').note")
+        posts = []
+        page.on("request", lambda r: r.method == "POST" and posts.append(r.post_data_json))
+        self.edit(page, s)
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(posts, [])
+        self.edit(page, s)
+        self.api.describe(s, tags=["elsewhere"], note="from elsewhere")
+        page.evaluate("() => loadList()")                                                 # and the list knows, while the form says what it said
+        page.fill("#pkPlace", "park")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(posts, [{"place": "park"}])
+        self.assertEqual(self.said(s), ("park", ["elsewhere"], "from elsewhere"))
+        self.assertEqual([(r["place"], r["tags"]) for r in self.rows(page) if r["s"] == s], [("park", ["elsewhere"])])
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")

@@ -452,7 +452,7 @@ async function deleteClip(file) {
 // it shows the year as a strip, the month as a calendar and the month's sessions as a list, with the places and the
 // tags as chips that filter over all months. A session's row opens it; its ✎ edits what it says of itself.
 let SESSIONS = [], PLACES = [];
-const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, saving: false};   // sel: the row under the calendar's mark; edit: the one being edited
+const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, base: null, saving: false};   // sel: the row under the calendar's mark; edit: the one being edited; base: that session as its form was drawn
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const sDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s.date || '') ? s.date : s.session.slice(0, 10);
@@ -575,30 +575,37 @@ function pkRender() {
   for (const s of scope) {
     const m = sDay(s).slice(0, 7);
     if (m !== mo) { mo = m; h += `<div class="pk-h">${MONTHS[+m.slice(5) - 1] || m} ${m.slice(0, 4)} · ${plural(scope.filter(x => sDay(x).startsWith(m)).length, 'session')}</div>`; }
-    h += PK.edit === s.session ? pkEditor(s, tn) : pkRow(s);
+    if (PK.edit === s.session) { PK.base = s; h += pkEditor(s, tn); } else h += pkRow(s);
   }
   $('#pkList').innerHTML = h || `<div class="pk-none">${filtered ? 'no session fits' : 'no session in this month'}</div>`;
   $('#picker').classList.toggle('editing', !!PK.edit);
 }
 async function pkSave() {
-  const name = PK.edit, s = SESSIONS.find(x => x.session === name);
-  if (!s || PK.saving) return;
+  const name = PK.edit;
+  if (!name || PK.saving) return;
   PK.saving = true;
-  try { await pkStore(name, s); } finally { PK.saving = false; }
+  try { await pkStore(name); } finally { PK.saving = false; }
 }
-async function pkStore(name, s) {
-  let key = name;
-  const post = (what, body) => api(`/api/session/${encodeURIComponent(key)}/${what}`, {method: 'POST', body: JSON.stringify(body)});
-  const fail = r => { if (r && r.error) { $('#pkErr').textContent = r.error.replace(/^\w+Error: /, ''); return true; } };
-  const tags = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), note = $('#pkNote').value, date = $('#pkDate').value;
-  if (fail(await post('describe', {place: $('#pkPlace').value.trim(), tags}))) return;
-  if (note !== (s.note || '') && fail(await post('note', {note}))) return;
-  if (date && date !== sDay(s)) { const r = await post('date', {date}); if (fail(r)) return; key = r.session; }   // its key begins with its date: it has another now
+async function pkStore(name) {
+  // the fields that say something else than they were drawn with, in one request: stored all of them or none, and what
+  // changed in the others meanwhile stays
+  const was = PK.base, what = {}, place = $('#pkPlace').value.trim(), tags = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), note = $('#pkNote').value, date = $('#pkDate').value;
+  if (place !== (was.place || '')) what.place = place;
+  if (tags.join() !== (was.tags || []).join()) what.tags = tags;
+  if (note !== (was.note || '').replace(/\r\n?/g, '\n')) what.note = note;                      // a textarea's line ends
+  if (date && date !== sDay(was)) what.date = date;
+  let now = null;
+  if (Object.keys(what).length) {
+    now = await api(`/api/session/${encodeURIComponent(name)}/describe`, {method: 'POST', body: JSON.stringify(what)});
+    if (now.error) { $('#pkErr').textContent = now.error.replace(/^\w+Error: /, ''); return; }
+    SESSIONS = SESSIONS.map(x => x.session === name ? {...x, ...now} : x);
+  }
+  const key = now ? now.session : name, open = S.session === name;                             // another date is another key
   await loadList();
   PK.edit = null; PK.sel = key;
-  const now = SESSIONS.find(x => x.session === key), d = now && dayOf(sDay(now)), open = S.session === name;
+  const row = SESSIONS.find(x => x.session === key), d = row && dayOf(sDay(row));
   if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
-  if (open && key === name && now) { Object.assign(S, {place: now.place, tags: now.tags, note: now.note}); setHead(); $('#snote').textContent = S.note || ''; }
+  if (open && key === name && row) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
   pkRender(); pkShow(key);
   if (open && key !== name) { await loadSession(key, clip); if (PK.open) pkRender(); }   // the session on screen under its new key
 }

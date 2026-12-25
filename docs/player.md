@@ -68,7 +68,8 @@ A row says, of its session:
 | note | free text |
 | date | the session's day; another day renames the session, since its key begins with its date |
 
-- **save**, or enter in a field, stores them. What the server refuses is said in the form, and nothing is stored.
+- **save**, or enter in a field, stores what was changed. What the server refuses is said in the form, and nothing is
+  stored. What another tab changed in the other fields meanwhile stays.
 - **cancel** leaves the session as it was.
 - **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
 - On a phone the form has the picker to itself while it is open.
