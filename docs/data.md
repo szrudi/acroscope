@@ -52,9 +52,12 @@ A session is described by fields, beside the key its folder is named by (`<date>
 - **The places** are a list the pilot keeps, each with a colour, in the order they were first named. A place is
   defined by being used: a name not in the list joins it with the next colour. A name in another case is the same place.
 - **A place dropped from the list** leaves its sessions their word for it, as a moment keeps a tag nobody defines.
-- **A place's and a tag's name** is one line of at most 40 characters, without a comma.
+  Editing or merging those sessions does not bring it back. Named again, in any case, it has those sessions again.
+- **A place's and a tag's name** is one line of at most 40 characters, without a comma, and without a `.` or `..`
+  between slashes.
 - **A batch that says only a name** (the companion app's event, the laptop's script) makes `<date>-<name>` as before.
   When the name is one of the places, as ingest cleans it and in any case, the new session is there.
+  A session that was there already keeps what it has, no place included.
 - **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
   other's tags to its own.
 
