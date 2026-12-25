@@ -73,6 +73,14 @@ class StoreTest {
     }
 
     @Test
+    fun `a note kept late for yesterday leaves yesterday's tags`() {
+        val mine = batch.copy(tags = listOf("race"), dayTags = listOf("race"))
+        val late = State(Settings(event = mine.event).say("2026-12-13", tags = listOf("gear")), listOf(mine)).say("2026-12-12", note = "windy")
+        assertEquals(Triple(listOf("race"), listOf("race"), "windy"), late.batches.single().let { Triple(it.tags, it.dayTags, it.note) })
+        assertEquals(Triple(listOf("gear"), "", "2026-12-13"), late.settings.let { Triple(it.tags, it.note, it.saidOn) })
+    }
+
+    @Test
     fun `the sidecar is what ingest reads`() {
         val o = Json.parseToJsonElement(batch.sidecar("field phone")).jsonObject
         assertEquals(setOf("date", "place", "session", "imported_at", "host"), o.keys)     // the place, and once more as the name a server from before places reads

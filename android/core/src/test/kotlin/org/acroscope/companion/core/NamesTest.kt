@@ -40,9 +40,9 @@ class NamesTest {
 
     @Test
     fun `a place's or a tag's name is one line of at most forty characters without a comma`() {
-        for ((said, name) in listOf("park" to "park", "  City Park " to "City Park", "fő tér" to "fő tér", "x".repeat(40) to "x".repeat(40), "🛩".repeat(40) to "🛩".repeat(40), "?!" to "?!"))
+        for ((said, name) in listOf("park" to "park", "  City Park " to "City Park", "fő tér" to "fő tér", "x".repeat(40) to "x".repeat(40), "🛩".repeat(40) to "🛩".repeat(40), "?!" to "?!", "field / hall" to "field / hall", ".x" to ".x"))
             assertEquals(name, Names.label(said), said)                          // forty characters, however many units each takes
-        for (bad in listOf("", "   ", "x".repeat(41), "a,b", "park, ", "a\nb", "a\tb", "a\u007fb"))
+        for (bad in listOf("", "   ", "x".repeat(41), "a,b", "park, ", "a\nb", "a\tb", "a\u007fb", "a\u0085b", "a\u2028b", "a\u2029b", "half \uD83D", ".", "..", "../park", "a/./b"))
             assertEquals(null, Names.label(bad), bad)
         assertEquals("city park", Names.labelKey(" City Park "))
     }

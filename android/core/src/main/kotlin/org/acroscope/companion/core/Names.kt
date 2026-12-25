@@ -45,12 +45,16 @@ object Names {
     }
 
     /** `text` as a place's or a tag's name, as the server takes one: one line of 1 to [LABEL_MAX] characters without a
-     *  comma, the blanks around it off. Null when it could not be one. */
+     *  comma, without half a character, and without a . or .. between slashes; the blanks around it off. Null when it
+     *  could not be one. */
     fun label(text: String): String? {
         val t = text.trim()
-        val ok = t.isNotEmpty() && t.codePointCount(0, t.length) <= LABEL_MAX && ',' !in text && t.none { it.code < 32 || it.code == 127 }
+        val ok = t.isNotEmpty() && t.codePointCount(0, t.length) <= LABEL_MAX && ',' !in text &&
+            t.codePoints().noneMatch { Character.getType(it).toByte() in NO_LABEL } && t.split("/").none { it == "." || it == ".." }
         return if (ok) t else null
     }
+
+    private val NO_LABEL = setOf(Character.CONTROL, Character.SURROGATE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
 
     /** What makes two places or two tags one: the name in any case. */
     fun labelKey(text: String): String = text.trim().lowercase()

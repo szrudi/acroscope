@@ -154,8 +154,16 @@ data class State(
     fun batch(id: String): Batch? = batches.firstOrNull { it.id == id }
 
     /** The day's tags or its note said, and every batch of `day` and the chosen place that still waits to go up with
-     *  them: said after Start, they are for what Start collected too. A batch being handed in stays as it is. */
-    fun say(day: String, tags: List<String> = settings.tagsOn(day), note: String = settings.noteOn(day)): State = copy(
-        settings = if (settings.saidOn > day) settings else settings.say(day, tags, note.trim()),      // a word of yesterday's, kept late
-        batches = batches.map { if (it.stage == Stage.PENDING && !it.closed && it.event == settings.event && it.createdAt.take(10) == day) it.say(tags, note.trim()) else it })
+     *  them: said after Start, they are for what Start collected too. A batch being handed in stays as it is. Of
+     *  yesterday, a word kept late is for its batches alone, and what else was said then is what they have. */
+    fun say(day: String, tags: List<String>? = null, note: String? = null): State {
+        val late = settings.saidOn > day
+        return copy(
+            settings = if (late) settings else settings.say(day, tags ?: settings.tagsOn(day), note?.trim() ?: settings.noteOn(day)),
+            batches = batches.map {
+                if (it.stage != Stage.PENDING || it.closed || it.event != settings.event || it.createdAt.take(10) != day) it
+                else it.say(tags ?: if (late) it.dayTags else settings.tagsOn(day), note?.trim() ?: if (late) it.dayNote else settings.noteOn(day))
+            })
+    }
+
     val pending: List<Batch> get() = batches.filter { it.stage == Stage.PENDING }.sortedBy { it.id }}

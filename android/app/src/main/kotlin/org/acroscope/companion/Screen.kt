@@ -382,12 +382,16 @@ private fun TagPicker(on: List<String>, known: List<String>, onSet: (String, Boo
 private fun DayNote(day: String, note: String, onSave: (String, String) -> Unit) {
     val focus = LocalFocusManager.current
     var typed by rememberSaveable { mutableStateOf(arrayListOf(day, note, note)) }
+    fun save(day: String, text: String) {
+        onSave(day, text)
+        typed = arrayListOf(day, text.trim(), text.trim())                      // kept: not to be kept again as the day turns over
+    }
     val text = if (typed[0] == day && typed[1] == note) typed[2] else note
     LaunchedEffect(day) {
         if (typed[0] < day && typed[2].trim() != typed[1]) onSave(typed[0], typed[2])
         if (typed[0] != day) typed = arrayListOf(day, note, note)
     }
-    OutlinedTextField(text, { typed = arrayListOf(day, note, it) }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) onSave(day, text) }.testTag("day-note"),
+    OutlinedTextField(text, { typed = arrayListOf(day, note, it) }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) save(day, text) }.testTag("day-note"),
         label = { Text("note for today (optional)") }, maxLines = 3,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
 }

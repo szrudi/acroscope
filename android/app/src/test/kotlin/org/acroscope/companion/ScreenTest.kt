@@ -352,6 +352,28 @@ class ScreenTest {
     }
 
     @Test
+    fun `a note that was kept is not kept again as the day turns over`() {
+        val now = w.clock
+        w.clock = now.minusDays(1)
+        w.store.update { it.copy(settings = it.settings.copy(event = "hall")) }
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        wait { seen("start") && "1 new clip" in text("card") }
+        click("start")
+        w.store.update { it.copy(settings = it.settings.copy(event = "park")) }
+        bring("day-note")
+        tag("day-note").performTextInput("windy ")
+        tag("day-note").performImeAction()
+        assertEquals("windy", w.store.now.settings.note)
+        w.store.update { it.copy(settings = it.settings.copy(event = "hall")) }
+        w.clock = now
+        rule.mainClock.advanceTimeBy(DAY_EVERY_MS + 100)
+        rule.waitForIdle()
+        assertEquals("", typed("day-note"))
+        assertEquals("", w.store.now.batches.single().note)                     // hall's: windy was said of the park
+    }
+
+    @Test
     fun `a place in another script, or one spelled like an old session, can be chosen`() {
         w.paired()
         w.drop.recent = listOf("whoop-race", "Парк 2")
