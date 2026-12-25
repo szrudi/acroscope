@@ -83,7 +83,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | Route | Body, and what it does |
 |---|---|
 | `GET /api/places` | The places in the order they were first named: `[{name, color, pos, sessions}]`. |
-| `POST /api/places` | `{name, color?}`: defines a place, or changes its colour. `{name, rename}`: another name, its sessions with it. |
+| `POST /api/places` | `{name, color?}`: defines a place, or changes its colour. `{name, rename}`: another name, its sessions with it; not together with a colour. |
 | `DELETE /api/places/<name>` | Drops a place from the list. The sessions flown there keep its name. |
 
 ## Tags

@@ -482,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sessions.store().set_tag(b["name"], b["category"], b.get("color")))
             if parts == ["api", "places"]:
                 b = self._body()
+                if not isinstance(b, dict) or ("rename" in b and "color" in b):
+                    return self._json({"error": "a place is {name, color} or {name, rename}"}, 400)
                 with _lock:
                     if "rename" in b:
                         return self._json(sessions.store().rename_place(b["name"], b["rename"]))
@@ -555,6 +557,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] != ["api", "session"] or len(parts) != 4:
                 return self._json({"error": "not found"}, 404)
             name, what, b = parts[2], parts[3], self._body()
+            if not isinstance(b, dict):
+                return self._json({"error": f"{what}: an object of fields expected"}, 400)
             with _lock:
                 if what == "moment":
                     return self._json(moments.tag(name, b["video"], float(b["start"]), float(b["end"]), b.get("title", ""),
@@ -617,7 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] == ["api", "tags"] and len(parts) == 3:
                 return self._json({"removed": sessions.store().delete_tag(parts[2])})
             if parts[:2] == ["api", "places"] and len(parts) == 3:
-                return self._json({"removed": sessions.store().delete_place(parts[2])})
+                with _lock:
+                    return self._json({"removed": sessions.store().delete_place(parts[2])})
             if parts[:2] == ["api", "devices"] and len(parts) == 3:    # revoked: its token stops, what it had staged goes
                 return self._json({"revoked": ingest.drop.revoke(parts[2])})
             if parts == ["api", "tricks", "layer"]:

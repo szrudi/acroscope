@@ -642,6 +642,22 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(r.places(), [])                                               # a refused write named no place
         self.assertEqual(r.load(S)["place"], None)
 
+    def test_a_body_that_is_not_one_is_refused_as_such(self):
+        """A value the server does not take is a 400 that says so, never a 500, and changes nothing."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        self.addCleanup(lambda: r.delete_place("shape"))
+        r.set_place("shape", "#010203")
+        for path, body in [("/api/places", b) for b in ([], 5, {"name": None, "rename": "x"}, {"name": "shape", "color": 5}, {"name": "shape", "rename": None},
+                                                       {"name": "shape", "rename": "x", "color": "#040506"}, {"name": 5}, {})] + \
+                          [(r._s(S) + "/describe", b) for b in (5, ["place"], [], "place")]:
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST")
+            with self.assertRaises(urllib.error.HTTPError, msg=(path, body)) as e:
+                urllib.request.urlopen(req)
+            self.assertEqual(e.exception.code, 400, (path, body))
+            self.assertTrue(json.loads(e.exception.read())["error"])
+        self.assertEqual([(p["name"], p["color"]) for p in r.places()], [("shape", "#010203")])
+
     def test_a_moments_tags_are_words(self):
         r, S = self.r, "2026-10-06-places"
         r.refresh(S, probe_videos=False)

@@ -324,15 +324,16 @@ class Db:
         """Define a place or change its colour: {name, color, pos}. A new one named without a colour takes the next of
         PLACE_COLORS; one that is there keeps its own."""
         name, color = self._label(name, "place"), self._color(color)
-        have = self._place_named(name)
-        if have:
-            if color:
-                self.c.execute("UPDATE places SET color = ? WHERE name = ?", (color, have))
-        else:
-            pos = self.c.execute("SELECT COALESCE(MAX(pos) + 1, 0) FROM places").fetchone()[0]
-            self.c.execute("INSERT INTO places (name, color, pos) VALUES (?, ?, ?)", (name, color or PLACE_COLORS[pos % len(PLACE_COLORS)], pos))
-            self._adopt(name)
-        return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (have or name,)).fetchone())
+        with self._whole():
+            have = self._place_named(name)
+            if have:
+                if color:
+                    self.c.execute("UPDATE places SET color = ? WHERE name = ?", (color, have))
+            else:
+                pos = self.c.execute("SELECT COALESCE(MAX(pos) + 1, 0) FROM places").fetchone()[0]
+                self.c.execute("INSERT INTO places (name, color, pos) VALUES (?, ?, ?)", (name, color or PLACE_COLORS[pos % len(PLACE_COLORS)], pos))
+                self._adopt(name)
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (have or name,)).fetchone())
 
     def _adopt(self, name: str) -> None:
         """The sessions that kept this place's word from before it was taken off the list, in whatever case, say it
@@ -343,21 +344,17 @@ class Db:
 
     def rename_place(self, old: str, new: str) -> dict:
         """A place under another name, its sessions with it; its colour and its spot in the list stay."""
-        new, have = self._label(new, "place"), self._place_named(old)
-        if not have:
-            raise ValueError(f"place {old}: no such place")
-        if self._place_named(new) not in (None, have):
-            raise ValueError(f"place {new} exists")
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        new = self._label(new, "place")
+        with self._whole():
+            have = self._place_named(old) if isinstance(old, str) else None
+            if not have:
+                raise ValueError(f"place {old}: no such place")
+            if self._place_named(new) not in (None, have):
+                raise ValueError(f"place {new} exists")
             self.c.execute("UPDATE places SET name = ? WHERE name = ?", (new, have))
             self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (new, have))
             self._adopt(new)
-            self.c.execute("COMMIT")
-        except Exception:
-            self.c.execute("ROLLBACK")
-            raise
-        return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (new,)).fetchone())
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (new,)).fetchone())
 
     def delete_place(self, name: str) -> bool:
         """Drop the place from the list; the sessions flown there keep its name, as a moment keeps an undefined tag."""
@@ -926,7 +923,7 @@ class Db:
     @staticmethod
     def _color(color: str | None) -> str | None:
         """#rrggbb, or None/'' as given: the player puts it into an attribute and a style, so nothing else goes in."""
-        if color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        if color not in (None, "") and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             raise ValueError(f"{color!r}: not a colour (#rrggbb)")
         return color
 
