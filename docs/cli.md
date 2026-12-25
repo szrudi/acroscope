@@ -18,7 +18,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `sessions [session]` | Lists the sessions with their place, tags and air time, or shows one: clips, arms with coverage, moments. |
 | `describe <session> [--place <name>] [--tags a,b]` | A session's place and tags: says them, or sets those named. `--tags` replaces the list; `''` takes the place or the tags off. |
 | `places` | The places, with their colour and how many sessions each has. |
-| `place <name> [--color #rrggbb] [--rename <new>] [--rm]` | Defines a place or changes its colour. `--rename` gives it another name and its sessions follow; `--rm` drops it from the list. |
+| `place <name> [--color #rrggbb \| --rename <new> \| --rm]` | Defines a place or changes its colour. `--rename` gives it another name and its sessions follow; `--rm` drops it from the list. |
 | `scan` | Registers every session folder (the server does it every 5 min). |
 | `refresh <session>` | Brings a session in line with its folder: the clips in (durations, codecs), gone clips marked missing, the logs of its date attached when the session has none. |
 | `purge <session> [clip] [--days N --yes]` | Removes clips marked missing, with their matches and moments. |

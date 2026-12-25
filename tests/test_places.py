@@ -2,6 +2,7 @@
 file, then the store's functions and the CLI on a scratch data dir."""
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -84,7 +85,32 @@ class PlacesDbTest(unittest.TestCase):
                 self.db.describe(S, tags=bad)
         self.assertEqual(self.db.load(S)["place"], None)
         self.assertEqual(self.db.describe(S, tags=[" gear-test ", "gear-test", "race-practice"])["tags"], ["gear-test", "race-practice"])
-        self.assertEqual(self.db.describe(S, place="x" * 40)["place"], "x" * 40)
+        self.assertEqual(self.db.describe(S, place="  " + "x" * 40 + " ")["place"], "x" * 40)      # counted as it is stored
+
+    def test_a_name_a_file_cannot_hold_is_refused(self):
+        """JSON may carry half a character, which no database holds, and a line can end in more ways than a newline."""
+        for bad in ("\ud800", "a\u2028b", "a\u2029b", "a\x85b", "a\x7fb"):
+            with self.assertRaises(ValueError, msg=repr(bad)) as e:
+                self.db.describe(S, place="wood", tags=["fine", bad])
+            self.assertIn("one line", str(e.exception))
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.describe(S, place=bad)
+        self.assertEqual((self.db.load(S)["place"], self.db.load(S)["tags"], self.db.places()), (None, [], []))
+        self.assertEqual(self.db.describe(S, tags=["café ✈"])["tags"], ["café ✈"])
+
+    def test_a_name_that_is_no_step_in_a_path(self):
+        """A place is removed by its name in a path, where a . or .. segment is nowhere."""
+        for bad in (".", "..", "a/../b", "./a", " .. "):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.set_place(bad)
+        for fine in ("a/b", "St. Mary", "...", "a..b"):
+            self.assertEqual(self.db.set_place(fine)["name"], fine)
+
+    def test_a_write_that_fails_halfway_leaves_nothing(self):
+        self.db.c.execute("CREATE TRIGGER full BEFORE UPDATE OF tags ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with self.assertRaises(sqlite3.Error):
+            self.db.describe(S, place="wood", tags=["fine"])
+        self.assertEqual((self.db.load(S)["place"], self.db.places()), (None, []))
 
     def test_a_session_that_is_not_there_is_not_made(self):
         with self.assertRaises(FileNotFoundError):
@@ -100,6 +126,17 @@ class PlacesDbTest(unittest.TestCase):
         for bad in ("red", "#12345", "#1234567", "javascript:x"):
             with self.assertRaises(ValueError):
                 self.db.set_place("park", bad)
+
+    def test_a_new_place_comes_after_the_last(self):
+        """After one was dropped too: no spot is given twice. The ninth has the palette's first colour again. A place
+        is dropped by its name in any case."""
+        for n in "abc":
+            self.db.set_place(n)
+        self.assertTrue(self.db.delete_place("A"))
+        self.assertEqual(self.db.set_place("d")["pos"], 3)
+        for n in "efgh":
+            self.db.set_place(n)
+        self.assertEqual(self.db.set_place("i")["color"], dbmod.PLACE_COLORS[0])
 
     def test_a_place_renamed_takes_its_sessions(self):
         self.db.describe(S, place="park")
@@ -121,6 +158,29 @@ class PlacesDbTest(unittest.TestCase):
         self.assertFalse(self.db.delete_place("park"))
         self.assertEqual(self.db.places(), [])
         self.assertEqual(self.db.load(S)["place"], "park")
+
+    def test_a_place_named_again_takes_back_its_sessions(self):
+        """A place off the list left its sessions the word. Named again, in any case, it is theirs again: they are
+        counted and a rename takes them along. A place renamed to that word takes them too."""
+        self.db.describe(S, place="park")
+        self.db.delete_place("park")
+        self.db.ensure_session("2026-10-05-x")
+        self.db.describe("2026-10-05-x", place="Park")
+        self.assertEqual([(p["name"], p["sessions"]) for p in self.db.places()], [("Park", 2)])
+        self.assertEqual(self.db.load(S)["place"], "Park")
+        self.db.rename_place("Park", "city")
+        self.assertEqual([self.db.load(s)["place"] for s in (S, "2026-10-05-x")], ["city", "city"])
+        self.db.delete_place("city")
+        self.db.set_place("hall")
+        self.db.rename_place("hall", "City")
+        self.assertEqual((self.db.load(S)["place"], self.db.places()[0]["sessions"]), ("City", 2))
+
+    def test_a_place_off_the_list_stays_off(self):
+        """Saying the word a session has already changes nothing, so it defines nothing either."""
+        self.db.describe(S, place="park")
+        self.db.delete_place("park")
+        self.assertEqual(self.db.describe(S, place="park", tags=["windy"]), {"place": "park", "tags": ["windy"]})
+        self.assertEqual(self.db.places(), [])
 
     def test_a_rename_keeps_them(self):
         self.db.describe(S, place="park", tags=["gear-test"])
@@ -145,6 +205,26 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual((rows["2026-10-05-x"]["duration"], rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["moment_tags"]), (0, 0, {}))
         self.assertEqual(self.db.flown(), {S: [("x.bbl", 1), ("x.bbl", 2), ("y.bbl", 2)]})
 
+    def test_the_list_stands_whatever_a_moments_tags_hold(self):
+        """A moment counts once for a tag it says twice, and one stored with something else than words as its tags
+        (from before that was refused) does not take the list with it."""
+        self.db.upsert_video(S, "a.mp4", 60.0, "h264")
+        self.db.tag(S, "a.mp4", 1, 2, "", ["roll", "roll"])
+        self.db.tag(S, "a.mp4", 3, 4, "", [["x"], 7, "roll"])
+        self.assertEqual(self.db.sessions()[0]["moment_tags"], {"roll": 2})
+        self.assertEqual(self.db.tag_usage(), {"roll": 2})
+
+    def test_a_log_that_makes_the_session_makes_it_at_the_place(self):
+        new = "2026-10-05-park"
+        self.db.set_place("park")
+        self.db.run_batch("b", dbmod.now())
+        self.db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
+        with self.assertRaises(sqlite3.Error):
+            self.db.record_log("b", "x.bbl", new, "x.bbl", {"batch": "b", "place": "park"})
+        self.assertEqual((self.db.exists(new), self.db.batch_clips("b"), self.db.c.in_transaction), (False, {}, False))
+        self.db.c.execute("DROP TRIGGER stuck")
+        self.db.record_log("b", "x.bbl", new, "x.bbl", {"batch": "b", "place": "park"})
+        self.assertEqual((self.db.load(new)["place"], self.db.load(new)["blackbox"]), ("park", ["x.bbl"]))
 
 class ArrivalTest(unittest.TestCase):
     """#127, step 4: the session a batch joins, from its date and what its sidecar says, and what the session takes
@@ -501,6 +581,14 @@ class ListingTest(_Scratch):
         rows = {r["session"]: r for r in sessions.listing()}
         self.assertEqual((rows[S]["flights"], rows[S]["air"], rows[S]["crafts"]), (1, None, []))
         self.assertEqual((rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["air"], rows["2026-10-05-x"]["crafts"]), (0, None, []))
+        self.assertFalse(config.CACHE_DIR.exists())                             # and asking made no folder for it
+
+    def test_an_arm_without_a_length_adds_none(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        self.index("x", [(1, None, "WHOOP65"), (2, 50.5, None)])
+        sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
+        sessions.store().set_match(S, f, "x.bbl", 2, 10.0)
+        self.assertEqual((sessions.listing()[0]["air"], sessions.listing()[0]["crafts"]), (50.5, ["WHOOP65"]))
 
     def test_an_index_decoded_again_is_read_again(self):
         f = self.session_with_clip(S, "2026-10-04_001.mp4")
@@ -508,6 +596,7 @@ class ListingTest(_Scratch):
         self.index("x", [(1, 100.0, "WHOOP65")])
         self.assertEqual(sessions.listing()[0]["air"], 100.0)
         self.index("x", [(1, 120.5, "WHOOP65")])
+        os.utime(config.CACHE_DIR / "arms" / "x" / "arms.json", ns=(1, 1))      # as long as the first and its time told apart on any disk
         self.assertEqual(sessions.listing()[0]["air"], 120.5)
 
     def test_an_index_by_an_older_decoder_says_nothing(self):
@@ -552,12 +641,112 @@ class ResolveTest(_Scratch):
         with self.assertRaises(FileNotFoundError):
             sessions.resolve_session("10-15 home")                             # every word has to fit one session
 
+    def test_a_place_with_capitals_and_a_folder_not_in_the_database(self):
+        sessions.store().describe("2026-10-14-b", place="City Hall", tags=["Gear Test"])
+        (sessions.VIDEOS_DIR / "2026-10-17-new").mkdir()
+        self.assertEqual(sessions.resolve_session("10-14 hall"), "2026-10-14-b")
+        self.assertEqual(sessions.resolve_session("GEAR"), "2026-10-14-b")
+        self.assertEqual(sessions.resolve_session("NEW"), "2026-10-17-new")
+
     def test_a_fragment_only_one_key_has_is_that_session(self):
         """What resolved before still does: two sessions are at the park, one key says park."""
         db = sessions.store()
         db.ensure_session("2026-10-16-park-run")
         db.describe("2026-10-16-park-run", place="home")
         self.assertEqual(sessions.resolve_session("park"), "2026-10-16-park-run")
+
+
+class DescribeTest(_Scratch):
+    """The picker's form in one go: place, tags, note and date, all of what was asked or nothing."""
+    A, B = "2026-10-14-a", "2026-10-15-a"
+
+    def setUp(self):
+        super().setUp()
+        self.session_with_clip(self.A, "2026-10-14_001.mp4")
+        self.session_with_clip(self.B, "2026-10-15_001.mp4")
+        sessions.store().describe(self.A, place="park", tags=["windy"])
+        sessions.store().set_note(self.A, "as it was")
+
+    def says(self, s):
+        d = sessions.load(s)
+        return d["place"], d["tags"], d["note"]
+
+    def test_all_of_it(self):
+        got = edits.describe(self.A, place="home", tags=["gear-test"], note="new", date="2026-10-20")
+        self.assertEqual(got, {"session": "2026-10-20-a", "date": "2026-10-20", "place": "home", "tags": ["gear-test"], "note": "new"})
+        self.assertEqual(self.says("2026-10-20-a"), ("home", ["gear-test"], "new"))
+        self.assertFalse(sessions.store().exists(self.A))
+        self.assertTrue((sessions.VIDEOS_DIR / "2026-10-20-a" / "2026-10-14_001.mp4").exists())
+
+    def test_what_is_not_named_stays(self):
+        self.assertEqual(edits.describe(self.A, note="new")["session"], self.A)
+        self.assertEqual(self.says(self.A), ("park", ["windy"], "new"))
+        self.assertEqual(edits.describe(self.A, date="2026-10-14")["session"], self.A)      # the day it has: nothing to move
+        self.assertEqual(edits.describe(self.A, note="")["note"], "")
+
+    def test_a_write_that_fails_leaves_folders_and_rows_together(self):
+        """The new date's folders move, then a write fails: the rename's own (and so would one that took the rename
+        back), or the rest's. The folders are back with the rows, all as it was, and the error is the write's."""
+        db = sessions.store()
+        (edits.DATA_DIR / "originals" / self.A).mkdir(parents=True)
+        self.session_with_clip("oldname", "2026-10-13_001.mp4")                       # a key from before keys had a date
+        for trigger, how in (("BEFORE INSERT ON sessions", "ABORT"), ("BEFORE UPDATE OF note ON sessions", "ABORT"), ("BEFORE UPDATE OF note ON sessions", "ROLLBACK")):
+            db.c.execute(f"CREATE TRIGGER full {trigger} BEGIN SELECT RAISE({how}, 'disk full'); END")
+            for s in (self.A, "oldname"):
+                was = self.says(s)
+                with self.assertRaisesRegex(sqlite3.Error, "disk full", msg=(trigger, s)):
+                    edits.describe(s, place="wood", note="new", date="2026-10-20")
+                self.assertEqual(self.says(s), was, (trigger, s))
+                self.assertTrue(any((sessions.VIDEOS_DIR / s).iterdir()), (trigger, s))
+            self.assertEqual([p.name for p in sessions.VIDEOS_DIR.iterdir() if p.name.startswith("2026-10-20")], [], trigger)
+            self.assertTrue((edits.DATA_DIR / "originals" / self.A).is_dir(), trigger)
+            self.assertEqual([r["session"] for r in db.sessions() if r["session"].startswith("2026-10-20")], [], trigger)
+            db.c.execute("DROP TRIGGER full")
+
+    def test_folders_that_cannot_move_or_go_back(self):
+        """What a failed rename puts back is what it moved, each folder on its own, and the error is the first one."""
+        own, new, move = edits.DATA_DIR / "originals", "2026-10-20-a", edits._move_dir
+        (own / self.A).mkdir(parents=True)
+        def second_fails(old, to):
+            if old == own / self.A:
+                raise OSError("no room")
+            move(old, to)
+        with mock.patch.object(edits, "_move_dir", second_fails), self.assertRaisesRegex(OSError, "no room"):
+            edits.describe(self.A, date="2026-10-20")
+        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir() and (own / self.A).is_dir())
+        (own / self.A).rmdir()                                             # none to move, and another process makes one by the new name
+        def another_comes(old, to):
+            if old.name != self.A:
+                return move(old, to)
+            (own / new).mkdir(parents=True, exist_ok=True)
+            raise OSError("no room")
+        with mock.patch.object(edits, "_move_dir", another_comes), self.assertRaises(OSError):
+            edits.describe(self.A, date="2026-10-20")
+        self.assertEqual(((own / new).is_dir(), (own / self.A).is_dir()), (True, False))
+        (own / new).rename(own / self.A)
+        def stuck_there(old, to):
+            if old == own / new:
+                raise OSError("stuck")
+            move(old, to)
+        db = sessions.store()
+        db.c.execute("CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with mock.patch.object(edits, "_move_dir", stuck_there), self.assertRaisesRegex(sqlite3.Error, "disk full") as e:
+            edits.describe(self.A, date="2026-10-20")
+        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir())
+        self.assertIn("stuck", " ".join(e.exception.__notes__))
+
+    def test_one_refused_and_nothing_is_stored(self):
+        good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}
+        for field, bad in (("date", "2026-10-15"), ("date", "2026-02-30"), ("date", ""), ("date", None), ("date", 5), ("note", None), ("note", 7),
+                           ("note", "\ud800"), ("tags", ["ok", "a,b"]), ("place", "a\nb")):
+            with self.assertRaises(ValueError, msg=(field, bad)):
+                edits.describe(self.A, **{**good, field: bad})
+            self.assertEqual(self.says(self.A), ("park", ["windy"], "as it was"), (field, bad))
+            self.assertEqual([p["name"] for p in sessions.store().places()], ["park"], (field, bad))
+            self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir(), (field, bad))
+        with self.assertRaises(FileNotFoundError):
+            edits.describe("2026-10-30-nowhere", **good)
+        self.assertFalse(sessions.store().exists("2026-10-30-nowhere") or sessions.store().exists("2026-10-20-nowhere"))
 
 
 class MergeTest(_Scratch):
@@ -608,6 +797,19 @@ class MergeTest(_Scratch):
         self.assertEqual(edits.merge_sessions(c, b)["note"], "windy\nwindy, cold")
 
 
+    def test_a_merge_brings_no_place_back_to_the_list(self):
+        a, b, c = "2026-10-14-a", "2026-10-14-b", "2026-10-14-c"
+        for n, name in enumerate((a, b, c), 1):
+            self.session_with_clip(name, f"2026-10-14_00{n}.mp4")
+        db = sessions.store()
+        db.describe(a, place="park", tags=["windy"])
+        db.delete_place("park")
+        self.assertEqual(edits.merge_sessions(a, b)["place"], "park")         # the word goes along, to one without a place
+        self.assertEqual(db.places(), [])
+        s = edits.merge_sessions(c, b)
+        self.assertEqual((s["place"], s["tags"], db.places()), ("park", ["windy"], []))
+
+
 class CliTest(_Scratch):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -637,6 +839,9 @@ class CliTest(_Scratch):
         line = next(l for l in out.splitlines() if l.startswith(S))
         self.assertIn("park", line)
         self.assertIn("race-practice, gear-test", line)
+        with mock.patch.object(sessions, "listing", lambda: [{**r, "duration": 60.0, "air": 125.0} for r in sessions.store().sessions()]):
+            line = next(l for l in self.run_cli("sessions")[0].splitlines() if l.startswith(S))
+        self.assertIn("2:05.0", line)                                              # the time in the air, not the clips' own
         out, _, _ = self.run_cli("sessions", "10-04")
         self.assertIn("park · race-practice, gear-test", out.splitlines()[0])
 
@@ -655,6 +860,17 @@ class CliTest(_Scratch):
         self.assertEqual(json.loads(out), {"removed": True})
         out, _, _ = self.run_cli("places", "--json")
         self.assertEqual([(p["name"], p["sessions"]) for p in json.loads(out)], [("city park", 1)])
+
+    def test_place_does_one_thing(self):
+        """A colour, a new name or a removal: two asked at once, or a name left empty (a shell variable not set), is
+        refused, never one of them done and the other dropped."""
+        self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().describe(S, place="park")
+        before = sessions.store().places()
+        for args in (("--rename", "city", "--color", "#010203"), ("--rm", "--rename", "city"), ("--rm", "--color", "#010203"), ("--rename=",)):
+            _, err, code = self.run_cli("place", "park", *args)
+            self.assertTrue(code and err, args)
+            self.assertEqual(sessions.store().places(), before, args)
 
 
 if __name__ == "__main__":

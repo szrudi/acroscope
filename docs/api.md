@@ -37,7 +37,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/session/<s>/match` | `{video, bbl, arm, offset, note}`: records a match. |
 | `DELETE /api/session/<s>/match?video=&arm=` | Removes a clip's matches: all, or one arm's. |
 | `POST /api/session/<s>/note` | `{note, video?}`: the note of the session, or of one clip. |
-| `POST /api/session/<s>/describe` | `{place?, tags?}`: sets those named and answers `{place, tags}`. A new place joins the places; `null` or `""` takes the place off. |
+| `POST /api/session/<s>/describe` | `{place?, tags?, note?, date?}`: sets those named, all of them or, when one is refused, none. Answers `{session, date, place, tags, note}`: another date gives the session another key. A new place joins the places; `null` or `""` takes the place off. |
 | `POST /api/session/<s>/blackbox` | `{add: [...], remove: [...]}`: logs attached and taken out. |
 | `POST /api/session/<s>/move-log` | `{bbl, to}`: a log moved to another session. |
 
@@ -83,7 +83,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | Route | Body, and what it does |
 |---|---|
 | `GET /api/places` | The places in the order they were first named: `[{name, color, pos, sessions}]`. |
-| `POST /api/places` | `{name, color?}`: defines a place, or changes its colour. `{name, rename}`: another name, its sessions with it. |
+| `POST /api/places` | `{name, color?}`: defines a place, or changes its colour. `{name, rename}`: another name, its sessions with it; not together with a colour. |
 | `DELETE /api/places/<name>` | Drops a place from the list. The sessions flown there keep its name. |
 
 ## Tags

@@ -612,8 +612,16 @@ class ApiTest(unittest.TestCase):
         """#127: a session's place and tags, and the places, over the API (and through the CLI's client)."""
         r, S = self.r, "2026-10-06-places"
         r.refresh(S, probe_videos=False)
-        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), {"place": "park", "tags": ["race-practice"]})
-        self.assertEqual(r.describe(S, tags=["gear-test"]), {"place": "park", "tags": ["gear-test"]})    # what is not named stays
+        said = {"session": S, "date": "2026-10-06", "place": "park", "tags": ["race-practice"], "note": ""}
+        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), said)
+        self.assertEqual(r.describe(S, tags=["gear-test"]), {**said, "tags": ["gear-test"]})             # what is not named stays
+        moved = r.describe(S, note="moved", date="2026-10-08")                                       # the note and the date in the same go
+        self.assertEqual((moved["session"], moved["note"], moved["place"]), ("2026-10-08-places", "moved", "park"))
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-08-places", place="wood", note="x", date="2026-02-30")
+        self.assertIn("not a date", str(e.exception))
+        self.assertEqual((r.load("2026-10-08-places")["note"], len(r.places())), ("moved", 1))
+        self.assertEqual(r.describe("2026-10-08-places", date="2026-10-06", note="")["session"], S)
         d = r.load(S)
         self.assertEqual((d["place"], d["tags"]), ("park", ["gear-test"]))
         self.assertEqual(r._call("GET", r._s(S))["place"], "park")                    # the session as the player loads it
@@ -641,6 +649,42 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn("2026-10-20-nowhere", [s["session"] for s in r.sessions()])
         self.assertEqual(r.places(), [])                                               # a refused write named no place
         self.assertEqual(r.load(S)["place"], None)
+
+    def test_a_body_that_is_not_one_is_refused_as_such(self):
+        """A value the server does not take is a 400 that says so, never a 500, and changes nothing."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        self.addCleanup(lambda: r.delete_place("shape"))
+        r.set_place("shape", "#010203")
+        for path, body in [("/api/places", b) for b in ([], 5, {"name": None, "rename": "x"}, {"name": "shape", "color": 5}, {"name": "shape", "rename": None},
+                                                       {"name": "shape", "rename": "x", "color": "#040506"}, {"name": 5}, {})] + \
+                          [(r._s(S) + "/describe", b) for b in (5, ["place"], [], "place")]:
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST")
+            with self.assertRaises(urllib.error.HTTPError, msg=(path, body)) as e:
+                urllib.request.urlopen(req)
+            self.assertEqual(e.exception.code, 400, (path, body))
+            self.assertTrue(json.loads(e.exception.read())["error"])
+        self.assertEqual([(p["name"], p["color"]) for p in r.places()], [("shape", "#010203")])
+
+    def test_the_session_list_through_the_server(self):
+        """The list where there is no data is the server's as it comes, its counts from the cache included."""
+        from unittest import mock
+        from acroscope.store import sessions
+        self.r.refresh("2026-10-06-places", probe_videos=False)
+        with mock.patch.object(sessions, "SERVER_URL", self.url), mock.patch.object(sessions, "_store", None):
+            rows = sessions.listing()
+        self.assertEqual(rows, self.r.sessions())
+        self.assertIn("air", rows[0])
+
+    def test_a_moments_tags_are_words(self):
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        for bad in ([["x"]], [7], "roll"):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r.tag(S, "2026-10-06_001.mp4", 1, 2, "", bad)
+            self.assertIn("ValueError", str(e.exception))
+        self.assertEqual(r.load(S)["moments"], [])
+        self.assertIn(S, [s["session"] for s in r.sessions()])
 
     def test_tags_api(self):
         r = self.r

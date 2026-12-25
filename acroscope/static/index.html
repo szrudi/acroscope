@@ -24,7 +24,7 @@
      (under it on a phone, which has no hover to show them), the places and the tags as chips that filter */
   #pkShade { position:fixed; inset:44px 0 0; z-index:7; background:#0008 }   /* under the header, like the picker: its button closes it again */
   #picker { position:fixed; z-index:8; left:0; top:44px; width:min(1120px, 100vw); max-height:calc(100dvh - 56px); display:flex; background:var(--bg); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; box-shadow:0 16px 40px #000c; overflow:hidden }
-  #picker[hidden], #pkShade[hidden] { display:none }
+  #picker[hidden], #pkShade[hidden] { display:none } #picker:focus { outline:none }
   .pk-cal { flex:0 0 400px; min-width:0; padding:12px 20px 16px; border-right:1px solid var(--line); display:flex; flex-direction:column; gap:10px; overflow:auto }
   .pk-list { flex:1; min-width:0; overflow:auto; padding:4px 12px 16px }
   .pk-yh { display:flex; align-items:baseline; gap:8px; font-size:12px; color:var(--dim) } .pk-yh b { color:var(--fg); font-size:13px }
@@ -46,7 +46,7 @@
   .pk-day .dots { display:flex; gap:3px; height:8px } .pk-day .dots i { width:8px; height:8px; border-radius:50%; background:var(--c, var(--dim)) } .pk-day .dots i.off { opacity:.25 }
   .pk-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center } .pk-chips:empty { display:none }
   .pk-chips .h { width:100%; margin-top:4px; font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--dim) }
-  .pk-chip { flex:none; display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 12px; border-radius:17px; background:transparent; white-space:nowrap; font-size:13px }
+  .pk-chip .t { overflow:hidden; text-overflow:ellipsis } .pk-chip { flex:none; max-width:100%; display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 12px; border-radius:17px; background:transparent; white-space:nowrap; font-size:13px }
   .pk-chip.on, .pk-chip.on:hover { background:#2a2f38; border-color:var(--acc) } .pk-chip .n { color:var(--dim); font-size:12px }
   .pk-h { padding:12px 8px 6px; font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--dim) }
   .pk-row { display:flex; align-items:center; margin-bottom:4px; background:var(--panel); border:1px solid var(--line); border-radius:8px }
@@ -55,13 +55,15 @@
   .pk-when { flex:0 0 36px; text-align:center } .pk-when span { display:block; font-size:11px; letter-spacing:.5px; text-transform:uppercase; color:var(--dim) } .pk-when b { display:block; font-size:20px; line-height:24px }
   .pk-what { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px }
   .pk-l1 { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px } .pk-place { font-size:15px; font-weight:600; overflow-wrap:anywhere } .pk-place.key { font-weight:400; color:#c9ced8 }   /* no place yet: what its key says */
-  .pk-tag { padding:1px 8px; border:1px solid #3a404b; border-radius:10px; font-size:12px; color:#c9ced8; white-space:nowrap }
+  .pk-tag { overflow:hidden; text-overflow:ellipsis; padding:1px 8px; border:1px solid #3a404b; border-radius:10px; font-size:12px; color:#c9ced8; white-space:nowrap }
   .pk-facts, .pk-note { font-size:12px; color:var(--dim) } .pk-mom { font-size:12px; color:#c9ced8 } .pk-note { font-style:italic; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  #picker.editing :is(.pk-cal, .pk-row) { opacity:.45 }
+  .pk-stale { padding:10px 8px 0; font-size:12px; color:var(--bad) }
   .pk-edit { flex:none; margin-right:10px } .pk-none { padding:24px 8px; color:var(--dim) }
   .pk-ed { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:8px 10px; align-items:center; margin-bottom:4px; padding:12px; background:#2a2f38; border:1px solid var(--acc); border-radius:8px }
   .pk-ed .hd, .pk-ed .row, .pk-ed .known, .pk-ed .err { grid-column:1/3 } .pk-ed .hd span { color:var(--dim); font-size:12px; margin-left:6px; overflow-wrap:anywhere }
   .pk-ed label { color:var(--dim); font-size:12px } .pk-ed input, .pk-ed textarea { width:100%; min-width:0 } .pk-ed textarea { min-height:44px }
-  .pk-ed .known { display:flex; flex-wrap:wrap; gap:6px } .pk-ed .known:empty, .pk-ed .err:empty { display:none } .pk-ed .err { color:var(--bad); font-size:13px }
+  .pk-ed .chip:not(.on) { background:transparent; color:var(--fg) } .pk-ed .known { display:flex; flex-wrap:wrap; gap:6px } .pk-ed .known:empty, .pk-ed .err:empty { display:none } .pk-ed .err { color:var(--bad); font-size:13px }
   header .keys { margin-left:auto; color:var(--dim); font-size:11px; white-space:nowrap; flex:none } header .keys kbd { font-size:11px; padding:0 3px }
   header .hbtns { display:flex; gap:6px; align-items:center; flex:none }   /* the session's ✎ and the ⚙ to /config share one header gap: the key hints must still fit at 1100 px */
   header #status { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }   /* one line, never wraps the header */
@@ -292,7 +294,7 @@
   <div class="mtabs" id="mtabs"><span data-mtab="clips">clips</span><span data-mtab="moments">moments</span><span data-mtab="sugg">suggested</span><span data-mtab="logs">logs</span><span data-mtab="inbox">inbox</span></div>
 </main>
 <div id="pkShade" hidden></div>
-<div id="picker" role="dialog" aria-label="sessions" hidden>
+<div id="picker" role="dialog" aria-label="sessions" tabindex="-1" hidden>
   <div class="pk-cal">
     <div class="pk-yh" id="pkYearHead"></div>
     <div class="pk-year" id="pkYear" title="the year: a square a day, in its place's colour"></div>
@@ -328,13 +330,14 @@ async function init() {
   $('#status').textContent = 'loading sessions…';
   TAGS = await api('/api/tags');
   const list = await loadList();
-  if (!list.length) { $('#status').textContent = 'no sessions yet: drop a batch into inbox/ or a folder into videos/'; setTimeout(init, 10000); return; }
+  if (!list.length) { $('#status').textContent = PK.stale ? `no session list: ${PK.stale}` : 'no sessions yet: drop a batch into inbox/ or a folder into videos/'; setTimeout(init, 10000); return; }
   // the URL wins over what was open last time: ?session=…&clip=007&m=m13&t=80.5 is a link to a spot
   const q = new URLSearchParams(location.search);
   if (q.get('tags')) filter = new Set(q.get('tags').split(',').filter(Boolean));
   const want = q.get('session') || localStorage.getItem('acro.session');
   const first = list.some(s => s.session === want) ? want : (list.filter(s => s.moments).pop() || list[list.length - 1]).session;
   await loadSession(first, q.get('clip') || localStorage.getItem('acro.clip'));
+  if (!S) return;
   if (q.get('m') && S.moments.some(m => m.id === q.get('m'))) { playMoment(q.get('m')); if (q.get('share')) openShare(q.get('m')); }   // &share=1: the shares tab's way to a moment's share
   else if (q.get('t') && clip) { v.currentTime = +q.get('t'); setUrl(); }
 }
@@ -356,7 +359,9 @@ async function copyLink(id) {
 
 async function loadSession(name, wantClip) {
   $('#status').textContent = 'loading…';
-  S = await api('/api/session/' + encodeURIComponent(name));
+  const got = await api('/api/session/' + encodeURIComponent(name));
+  if (got.error) { $('#status').textContent = `${name}: ${got.error}`; return; }     // renamed or merged since the list was read: the one on screen stays
+  S = got;
   localStorage.setItem('acro.session', name);
   closeShare(); SHARES = [];
   loadShares().then(() => { if (S && S.session === name) renderMoments(); });   // the marks come when they come: nothing here waits on them
@@ -375,8 +380,14 @@ async function loadSession(name, wantClip) {
 
 async function refreshSession() {
   const name = S.session, keep = clip;
-  const n = await api('/api/session/' + encodeURIComponent(name));
+  const n = await api('/api/session/' + encodeURIComponent(name)).catch(e => ({error: 'no answer from acroscope: ' + e.message}));
   if (S.session !== name) return;
+  clearTimeout(window._poll);                                           // one wait at a time, whoever asked
+  if (n.error) {
+    $('#status').textContent = `${name}: ${n.error}`;
+    if (((S.arms_pending || []).length || S.probe_pending) && !/no such session/.test(n.error)) window._poll = setTimeout(refreshSession, 8000);   // what was awaited may still come
+    return;
+  }
   S = n; armLen = {}; for (const a of S.arms || []) armLen[a.bbl + '#' + a.index] = a;
   const pending = (S.arms_pending || []).length || S.probe_pending;
   $('#status').textContent = pending ? 'decoding blackbox in the background…' : '';
@@ -454,7 +465,7 @@ async function deleteClip(file) {
 // it shows the year as a strip, the month as a calendar and the month's sessions as a list, with the places and the
 // tags as chips that filter over all months. A session's row opens it; its ✎ edits what it says of itself.
 let SESSIONS = [], PLACES = [];
-const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, saving: false};   // sel: the row under the calendar's mark; edit: the one being edited
+const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, base: null, tried: [], saving: false, stale: null};   // sel: the row under the calendar's mark; edit: the one being edited; base: that session as its form was drawn; tried: the fields sent that may have been stored
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const sDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s.date || '') ? s.date : s.session.slice(0, 10);
@@ -492,26 +503,31 @@ const sFacts = s => [plural(s.videos, 'clip'), s.flights ? plural(s.flights, 'fl
 const sMoments = s => Object.entries(s.moment_tags || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t, n]) => `${n} ${t}`).join(' · ');
 const pkMatch = s => (!PK.place || s.place === PK.place) && (!PK.tag || (s.tags || []).includes(PK.tag));
 
+let listAsked = 0;
 async function loadList() {
-  const [l, p] = await Promise.all([api('/api/sessions'), api('/api/places')]);
-  SESSIONS = asList(l); PLACES = asList(p);
+  const n = ++listAsked, get = p => api(p).catch(e => ({error: e.message})), [l, p] = await Promise.all([get('/api/sessions'), get('/api/places')]);
+  if (n === listAsked) {                                                 // an answer overtaken by a later question is older than what is here
+    PK.stale = l.error || null;                                          // no list came: the one from before stays
+    if (Array.isArray(l)) SESSIONS = l;
+    if (Array.isArray(p)) PLACES = p;
+  }
   return SESSIONS;
 }
 function setHead() {
   const b = $('#session');
   b.dataset.session = S.session;
-  const [wd, ...day] = sWhen(S).split(' '), what = S.place || sName(S), tags = (S.tags || []).join(', ');
-  b.innerHTML = `<span class="pdot"${cvar(S)}></span><span class="lbl"><span class="wide">${esc(wd)} </span>${esc(day.join(' ') + (what ? ' · ' + what : ''))}${tags ? `<span class="wide"> · ${esc(tags)}</span>` : ''}</span>`;
+  const [wd, d, mo, yr] = sWhen(S).split(' '), what = S.place || sName(S), tags = (S.tags || []).join(', '), wide = t => t ? `<span class="wide">${esc(t)}</span>` : '';   // wide: not on the phone, which has room for the day and the place
+  b.innerHTML = `<span class="pdot"${cvar(S)}></span><span class="lbl">${d ? wide(wd + ' ') + esc(`${d} ${mo}`) + wide(yr && ' ' + yr) : esc(wd)}${esc(what ? ' · ' + what : '')}${wide(tags && ' · ' + tags)}</span>`;
   b.title = `${S.session}: pick another session, or edit this one`;
 }
 function pkOpen() {
-  if (!S) return;
-  const d = dayOf(sDay(S)), at = isNaN(d) ? new Date() : d;
-  Object.assign(PK, {open: true, y: at.getUTCFullYear(), m: at.getUTCMonth(), sel: S.session, place: null, tag: null, edit: null});
+  const d = S ? dayOf(sDay(S)) : NaN, at = isNaN(d) ? new Date() : d;
+  Object.assign(PK, {open: true, y: at.getUTCFullYear(), m: at.getUTCMonth(), sel: S ? S.session : null, place: null, tag: null, edit: null});
   $('#picker').style.top = $('#pkShade').style.top = document.querySelector('header').getBoundingClientRect().bottom + 'px';   // the phone's header is taller
   $('#picker').hidden = $('#pkShade').hidden = false;
   $('#session').setAttribute('aria-expanded', 'true');
   pkRender(); pkShow(PK.sel);
+  $('#picker').focus({preventScroll: true});
   loadList().then(() => { if (PK.open && !PK.edit) pkRender(); });   // what an ingest or another tab changed since the page loaded
 }
 function pkClose() {
@@ -519,6 +535,7 @@ function pkClose() {
   $('#picker').classList.remove('editing');
   $('#picker').hidden = $('#pkShade').hidden = true;
   $('#session').setAttribute('aria-expanded', 'false');
+  $('#session').focus({preventScroll: true});
 }
 function pkShow(name) {
   const r = [...document.querySelectorAll('#pkList [data-s]')].find(x => x.dataset.s === name);
@@ -542,16 +559,24 @@ const pkEditor = (s, known) => `<div class="pk-ed" data-s="${esc(s.session)}">` 
   `<label for="pkPlace">place</label><input id="pkPlace" list="pkPlaces" maxlength="40" value="${esc(s.place || '')}" placeholder="where it was flown">` +
   `<datalist id="pkPlaces">${PLACES.map(p => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>` +
   `<label for="pkTags">tags</label><input id="pkTags" value="${esc((s.tags || []).join(', '))}" placeholder="what the outing was, with commas between">` +
-  `<div class="known">${known.map(t => `<span class="chip${(s.tags || []).includes(t) ? ' on' : ''}" data-t="${esc(t)}">${esc(t)}</span>`).join('')}</div>` +
+  `<div class="known">${known.map(t => `<button class="chip${(s.tags || []).includes(t) ? ' on' : ''}" data-t="${esc(t)}" aria-pressed="${(s.tags || []).includes(t)}">${esc(t)}</button>`).join('')}</div>` +
   `<label for="pkNote">note</label><textarea id="pkNote" rows="2">${esc(s.note || '')}</textarea>` +
   `<label for="pkDate">date</label><input id="pkDate" type="date" value="${esc(sDay(s))}">` +
   `<div class="row"><button class="primary" id="pkSave">save</button><button id="pkCancel">cancel</button>` +
   `<button id="pkRename" title="its key (YYYY-MM-DD-name), or merge it into another session by giving that one's name">rename or merge…</button></div>` +
   `<div class="err" id="pkErr"></div></div>`;
+// what has the focus, to find it again once it is drawn anew: a day, a chip, a row's button
+const pkKey = e => [e.classList[0], JSON.stringify(e.dataset), e.closest('[data-s]')?.dataset.s].join();
+const pkFocus = had => {
+  const again = [...document.querySelectorAll('#picker button')].find(b => pkKey(b) === pkKey(had)) || (had.closest('.pk-ed') && document.querySelector('.pk-row.sel .pk-edit'));
+  (again || $('#picker')).focus({preventScroll: true});
+};
 function pkRender() {
-  const days = {};
+  const had = $('#picker').contains(document.activeElement) ? document.activeElement : null, days = {};
   for (const s of SESSIONS) (days[sDay(s)] ||= []).push(s);
   for (const d in days) days[d].sort(sOrder);
+  if (!SESSIONS.some(s => s.place === PK.place)) PK.place = null;        // the last session with it changed: no chip is left to take the filter off
+  if (!SESSIONS.some(s => (s.tags || []).includes(PK.tag))) PK.tag = null;
   const sel = SESSIONS.find(s => s.session === PK.sel), filtered = PK.place || PK.tag;
   const iso = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10), month = iso(PK.y, PK.m, 1).slice(0, 7);
   const inMonth = SESSIONS.filter(s => sDay(s).startsWith(month));
@@ -585,48 +610,98 @@ function pkRender() {
   }
   $('#pkGrid').innerHTML = g;
   // the places in the pilot's order, the tags by how many sessions carry them
-  const count = xs => xs.reduce((m, x) => (m[x] = (m[x] || 0) + 1, m), {});
+  const count = xs => xs.reduce((m, x) => (m[x] = (m[x] || 0) + 1, m), Object.create(null));   // no name is there before it is counted
   const pc = count(SESSIONS.map(s => s.place).filter(Boolean)), tc = count(SESSIONS.flatMap(s => s.tags || []));
   const pn = [...PLACES.map(p => p.name).filter(x => pc[x]), ...Object.keys(pc).filter(x => !PLACES.some(p => p.name === x)).sort()];
   const tn = Object.keys(tc).sort((a, b) => tc[b] - tc[a] || a.localeCompare(b));
   $('#pkChips').innerHTML = (pn.length ? '<span class="h">places</span>' : '') +
-    pn.map(x => `<button class="pk-chip${PK.place === x ? ' on' : ''}" data-place="${esc(x)}" aria-pressed="${PK.place === x}"><span class="pdot"${cvar({place: x})}></span>${esc(x)}<span class="n">${pc[x]}</span></button>`).join('') +
+    pn.map(x => `<button class="pk-chip${PK.place === x ? ' on' : ''}" data-place="${esc(x)}" aria-pressed="${PK.place === x}"><span class="pdot"${cvar({place: x})}></span><span class="t">${esc(x)}</span><span class="n">${pc[x]}</span></button>`).join('') +
     (tn.length ? '<span class="h">tags</span>' : '') +
-    tn.map(x => `<button class="pk-chip${PK.tag === x ? ' on' : ''}" data-tag="${esc(x)}" aria-pressed="${PK.tag === x}">${esc(x)}<span class="n">${tc[x]}</span></button>`).join('');
+    tn.map(x => `<button class="pk-chip${PK.tag === x ? ' on' : ''}" data-tag="${esc(x)}" aria-pressed="${PK.tag === x}"><span class="t">${esc(x)}</span><span class="n">${tc[x]}</span></button>`).join('');
   // the list: the month's sessions, or with a chip on every session that fits, newest first, a heading a month
   const scope = (filtered ? SESSIONS.filter(pkMatch) : inMonth).slice().sort((a, b) => sOrder(b, a));
   let h = '', mo = '';
   for (const s of scope) {
     const m = sDay(s).slice(0, 7);
     if (m !== mo) { mo = m; h += `<div class="pk-h">${MONTHS[+m.slice(5) - 1] || m} ${m.slice(0, 4)} · ${plural(scope.filter(x => sDay(x).startsWith(m)).length, 'session')}</div>`; }
-    h += PK.edit === s.session ? pkEditor(s, tn) : pkRow(s);
+    if (PK.edit === s.session) { PK.base = s; h += pkEditor(s, tn); } else h += pkRow(s);
   }
-  $('#pkList').innerHTML = h || `<div class="pk-none">${filtered ? 'no session fits' : 'no session in this month'}</div>`;
+  $('#pkList').innerHTML = (PK.stale ? `<div class="pk-stale">the list as it was: the server did not give a new one (${esc(PK.stale)})</div>` : '') + (h || `<div class="pk-none">${filtered ? 'no session fits' : 'no session in this month'}</div>`);
   $('#picker').classList.toggle('editing', !!PK.edit);
+  document.querySelectorAll('.pk-cal, #pkList .pk-row').forEach(e => e.inert = !!PK.edit);   // they wait while one is edited: a press there would take the form away with what is typed in it
+  if (had && !had.isConnected) pkFocus(had);
 }
+// the form's fields: as typed, and as they are drawn for a session
+const PKF = {place: '#pkPlace', tags: '#pkTags', note: '#pkNote', date: '#pkDate'};
+const pkTyped = () => Object.fromEntries(Object.entries(PKF).map(([k, id]) => [k, $(id).value]));
+const pkDrawn = s => ({place: s.place || '', tags: (s.tags || []).join(', '), note: (s.note || '').replace(/\r\n?/g, '\n'), date: sDay(s)});   // a textarea's line ends
+const pkList = tags => [...new Set(tags.split(',').map(t => t.trim()).filter(Boolean))];
+const pkMoved = (name, date) => date + (/^\d{4}-\d{2}-\d{2}(-[A-Za-z0-9_-]+)?$/.test(name) ? name.slice(10) : '-' + name);         // its key with another date, as the server makes it
+const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // a place's case is the places list's; the rest is stored as typed
+  const is = pkDrawn(row)[k];
+  return k === 'place' ? is.toLowerCase() === v.toLowerCase() : k === 'tags' ? pkList(is).join() === v.join() : is === v;
+});
+const pkFill = (drawn, is) => { const typed = pkTyped(); for (const k in is) if (typed[k] === drawn[k]) $(PKF[k]).value = is[k]; };   // the fields nobody touched since they were drawn
 async function pkSave() {
-  const name = PK.edit, s = SESSIONS.find(x => x.session === name);
-  if (!s || PK.saving) return;
-  PK.saving = true;
-  try { await pkStore(name, s); } finally { PK.saving = false; }
+  const name = PK.edit, form = document.querySelector('.pk-ed'), at = document.activeElement;
+  if (!name) return;
+  if (PK.saving) { $('#pkErr').textContent = 'another save is still on its way: try again in a moment'; return; }
+  PK.saving = true; form.inert = true;
+  try {
+    const bad = await pkStore(name, form);
+    if (!form.isConnected && $('#pkErr')) $('#pkErr').textContent = '';                          // another form's word to wait for this one
+    if (!bad) { if (PK.open && !PK.edit) pkFocus(at); return; }
+    form.inert = false;
+    if (form.isConnected) { $('#pkErr').textContent = bad; at.focus(); }
+    else alert(`${name}: ${bad}`);                                                 // its form is gone, the pilot is not
+  } finally { PK.saving = false; }
 }
-async function pkStore(name, s) {
-  let key = name;
-  const post = (what, body) => api(`/api/session/${encodeURIComponent(key)}/${what}`, {method: 'POST', body: JSON.stringify(body)});
-  const fail = r => { if (r && r.error) { $('#pkErr').textContent = r.error.replace(/^\w+Error: /, ''); return true; } };
-  const tags = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), note = $('#pkNote').value, date = $('#pkDate').value;
-  if (fail(await post('describe', {place: $('#pkPlace').value.trim(), tags}))) return;
-  if (note !== (s.note || '') && fail(await post('note', {note}))) return;
-  if (date && date !== sDay(s)) { const r = await post('date', {date}); if (fail(r)) return; key = r.session; }   // its key begins with its date: it has another now
+async function pkStore(name, form) {                                                             // what is wrong with it, or nothing
+  // the fields that say something else than they were drawn with, in one request: stored all of them or none, and what
+  // changed in the others meanwhile stays
+  const what = {}, {place, tags, note, date} = pkTyped(), was = pkDrawn(PK.base), sent = k => PK.tried.includes(k);
+  if (sent('place') || place.trim() !== was.place) what.place = place.trim();
+  if (sent('tags') || pkList(tags).join() !== pkList(was.tags).join()) what.tags = pkList(tags);
+  if (sent('note') || note !== was.note) what.note = note;
+  if (date && (sent('date') || date !== was.date)) what.date = date;
+  let now = null;
+  if (Object.keys(what).length) {
+    now = await api(`/api/session/${encodeURIComponent(name)}/describe`, {method: 'POST', body: JSON.stringify(what)}).catch(e => ({error: 'no answer from acroscope: ' + e.message, lost: true}));
+    if (now.error && (now.lost || PK.tried.length)) {                                         // stored or not, this one or the one before: the list tells
+      await loadList();
+      const row = PK.stale ? null : SESSIONS.find(x => x.session === name) || (what.date && SESSIONS.find(x => x.session === pkMoved(name, what.date)));
+      if (row && pkHolds(row, what)) now = {session: row.session, date: row.date, place: row.place, tags: row.tags, note: row.note};
+      else {
+        const mine = form.isConnected || PK.edit === name;
+        if (mine && !form.isConnected) pkFill(pkDrawn(PK.base), {...what, ...(what.tags && {tags: what.tags.join(', ')})});   // the form opened since takes over what this one tried
+        if (now.lost && mine) PK.tried = [...new Set([...PK.tried, ...Object.keys(what)])];
+        if (!row || row.session === name) return now.lost ? now.error + '; it may not be saved, so save it again' : now.error.replace(/^\w+Error: /, '');
+        if (mine) PK.edit = row.session;                                                      // it did move
+        if (S && S.session === name) await loadSession(row.session, clip).catch(() => {});       // the form's own word is the one to say
+        return `its key is ${row.session} now, and it does not say all of this yet: save it again`;
+      }
+    }
+    if (now.error) return now.error.replace(/^\w+Error: /, '');
+    SESSIONS = SESSIONS.map(x => x.session === name ? {...x, ...now} : x);
+  }
+  const key = now ? now.session : name, open = S && S.session === name;                             // another date is another key
   await loadList();
-  PK.edit = null; PK.sel = key;
-  const now = SESSIONS.find(x => x.session === key), d = now && dayOf(sDay(now)), open = S.session === name;
-  if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
-  if (open && key === name && now) { Object.assign(S, {place: now.place, tags: now.tags, note: now.note}); setHead(); $('#snote').textContent = S.note || ''; }
-  pkRender(); pkShow(key);
-  if (open && key !== name) { await loadSession(key, clip); if (PK.open) pkRender(); }   // the session on screen under its new key
+  const row = SESSIONS.find(x => x.session === key), d = row && dayOf(sDay(row));
+  if (open && key === name && row && S.session === name) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
+  if (form.isConnected) PK.edit = null;
+  else if (PK.edit === name) {                                                                // closed and opened again on this one since: that form stays, on its key as it is now
+    const drawn = pkDrawn(PK.base);
+    pkFill(drawn, pkDrawn(PK.base = {...PK.base, ...now}));
+    PK.edit = key;
+  }
+  if (!PK.edit) {                                                                             // a form opened since stays as it is
+    PK.sel = key;
+    if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
+    pkRender(); pkShow(key);
+  }
+  if (open && key !== name && S.session === name) { await loadSession(key, clip); if (PK.open && !PK.edit) pkRender(); }   // the session on screen under its new key
 }
-async function pkPick(name) { pkClose(); if (name !== S.session) await loadSession(name); }
+async function pkPick(name) { pkClose(); if (!S || name !== S.session) await loadSession(name); }
 $('#session').onclick = () => PK.open ? pkClose() : pkOpen();
 $('#pkShade').onclick = pkClose;
 $('#pkPrev').onclick = () => pkStep(-1);
@@ -644,15 +719,15 @@ $('#picker').addEventListener('click', async e => {
     else PK.tag = PK.tag === chip.dataset.tag ? null : chip.dataset.tag;
     PK.edit = null; pkRender();
   } else if (e.target.closest('.pk-edit')) {
-    PK.edit = PK.sel = row.dataset.s; pkRender(); pkShow(PK.sel); $('#pkPlace').focus();
+    PK.edit = PK.sel = row.dataset.s; PK.tried = []; pkRender(); pkShow(PK.sel); $('#pkPlace').focus();
   } else if (row) await pkPick(row.dataset.s);
   else if (known) {                                      // a tag some session has: in or out of this one's list
     const have = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), t = known.dataset.t;
     $('#pkTags').value = (have.includes(t) ? have.filter(x => x !== t) : [...have, t]).join(', ');
-    known.classList.toggle('on', !have.includes(t));
+    known.classList.toggle('on', !have.includes(t)); known.setAttribute('aria-pressed', !have.includes(t));
   } else if (e.target.id === 'pkSave') await pkSave();
   else if (e.target.id === 'pkCancel') { PK.edit = null; pkRender(); }
-  else if (e.target.id === 'pkRename') { const name = PK.edit; pkClose(); if (name !== S.session) await loadSession(name); await renameSession(); }   // the prompt is about the open session
+  else if (e.target.id === 'pkRename') { const name = PK.edit; pkClose(); if (!S || name !== S.session) await loadSession(name); if (S && S.session === name) await renameSession(); }   // the prompt is about the open session
 });
 
 // ---- the inbox tab: batches the laptop dropped or a device handed in, what the server did with them and what became
@@ -1340,7 +1415,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (PK.open) {                                         // its buttons take space and enter; the player's keys wait
-    const k = {Escape: pkClose, ArrowLeft: () => pkStep(-1), ArrowRight: () => pkStep(1)}[e.key];
+    const k = {Escape: pkClose, ArrowLeft: () => PK.edit || pkStep(-1), ArrowRight: () => PK.edit || pkStep(1)}[e.key];
     if (k) { k(); e.preventDefault(); e.stopPropagation(); }
     return;
   }

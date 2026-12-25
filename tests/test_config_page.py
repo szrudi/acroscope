@@ -788,6 +788,14 @@ class ConfigPageTest(unittest.TestCase):
         page.click("[data-pn='city park'] [data-pdel]")                                  # removed: the session keeps the word
         page.wait_for_function("() => !document.querySelector(`[data-pn='city park']`)")
         self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["sports hall"], "city park"))
+        odd = "a/b <i>?&%"                                                                # a name like any other, in the list and in a path
+        page.fill("#newPlace", odd)
+        page.click("#addPlace")
+        page.wait_for_function("() => PLACES.length === 2")
+        self.assertEqual([page.locator("[data-pn] [data-pname]").nth(1).input_value(), page.locator("#placesBox i").count()], [odd, 0])
+        page.locator("[data-pn] [data-pdel]").nth(1).click()
+        page.wait_for_function("() => PLACES.length === 1")
+        self.assertEqual([p["name"] for p in self.api.places()], ["sports hall"])
         page.fill("#newPlace", "a, b")                                                    # not a name for a place
         page.click("#addPlace")
         page.wait_for_function("() => $('#err').classList.contains('on')")

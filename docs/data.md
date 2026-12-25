@@ -52,7 +52,9 @@ A session is described by fields, beside the key its folder is named by:
 - **The places** are a list the pilot keeps, each with a colour, in the order they were first named. A place is
   defined by being used: a name not in the list joins it with the next colour. A name in another case is the same place.
 - **A place dropped from the list** leaves its sessions their word for it, as a moment keeps a tag nobody defines.
-- **A place's and a tag's name** is one line of at most 40 characters, without a comma.
+  Editing or merging those sessions does not bring it back. Named again, in any case, it has those sessions again.
+- **A place's and a tag's name** is one line of at most 40 characters, without a comma, and without a `.` or `..`
+  between slashes.
 - **The key** is `<date>-<name>` for a session a name made, and `<date>-<id>` for one a batch that says its place
   made (`s` and ten hex digits). Either way its first ten characters are its date.
 - **A key of a date and an id** is not shown for a name: the player and the lists say the day and the place

@@ -285,11 +285,9 @@ def process_batch(batch: str, log=print) -> dict:
             session = db.file_batch(batch, session)
 
         def into() -> None:
-            """The session and its folders come with the first clip kept, just before its files go into place (a
-            log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
-            retry with nothing left."""
-            with db.arriving(session, **said):
-                db.ensure_session(session)                            # dated by its name, as a log's note dates it
+            """The session's folders come with the first clip kept, just before its files go into place; the session
+            itself came with the clip's record, or a log's. A batch of short clips makes none, nor does one whose clip
+            failed, nor a retry with nothing left."""
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 
@@ -314,8 +312,7 @@ def process_batch(batch: str, log=print) -> dict:
             if kept not in logged.values():
                 source = name if name not in logged else f"{name}/{kept}"
                 at()
-                with db.arriving(session, **said):                      # a log makes the session too
-                    db.record_log(batch, source, session, kept)
+                db.record_log(batch, source, session, kept, said)       # a log makes the session too
                 logged[source] = kept
             elif name not in logged:
                 db.add_batch_clip(batch, name, kept, session)
@@ -383,10 +380,10 @@ def process_batch(batch: str, log=print) -> dict:
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
                 at()                                                     # the encode took minutes
-                with db.arriving(session, **said):
-                    db.record_ingested(batch, source, session, part.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
-                                       original=str((ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}").relative_to(DATA_DIR)),
-                                       original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
+                db.record_ingested(
+                    batch, source, session, part.name, name, duration, res["codec"], repair=fixed, said=said, cuts=res["kept"], timescale=k,
+                    original=str((ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}").relative_to(DATA_DIR)),
+                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:

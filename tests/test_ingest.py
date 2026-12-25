@@ -372,6 +372,47 @@ class IngestTest(_Scratch):
                 self.assertEqual([s for s, e in res["kept"]], [s for s, e in kept], res)
                 self.assertTrue(all(abs(e - k[1]) <= 0.5 for (s, e), k in zip(res["kept"], kept)), res)   # -shortest: ends a little past 13 s
 
+    def test_a_batchs_name_is_the_place_of_the_session_it_makes(self):
+        """#127: the place comes with the session, whichever file makes it: a batch of logs alone too. A batch that
+        joins a session leaves its place as the pilot has it, taken off included."""
+        def drop(name, log):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            (b / log).write_bytes(b"H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + name.encode())
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-13", "session": "Log Field"}))
+            (b / ".done").write_text("")
+            r = self.cli("ingest", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)["session"]
+        self.assertEqual(self.cli("place", "log field").returncode, 0)
+        s = drop("logs1", "one.bbl")
+        db = Db(self.root / "t.db")
+        self.assertEqual((s, db.load(s)["place"], db.load(s)["blackbox"]), ("2026-10-13-Log-Field", "log field", ["one.bbl"]))
+        db.describe(s, place=None)
+        self.assertEqual(drop("logs2", "two.bbl"), s)
+        self.assertEqual((db.load(s)["place"], len(db.load(s)["blackbox"])), (None, 2))
+
+    def test_a_place_that_cannot_be_set_records_no_clip(self):
+        """#127: the clip's record and its session's place are one write. The place refused after the clip was recorded
+        sent the clip back to the inbox, where the retry passed it by as done: a row without a file."""
+        b = self.data / "inbox" / "stuck"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-12", "session": "stuck field"}))
+        (b / ".done").write_text("")
+        self.assertEqual(self.cli("place", "stuck field").returncode, 0)
+        db, s = Db(self.root / "t.db"), "2026-10-12-stuck-field"
+        db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
+        self.addCleanup(lambda: db.c.execute("DROP TRIGGER IF EXISTS stuck"))
+        self.assertNotEqual(self.cli("ingest", "stuck").returncode, 0)
+        self.assertEqual((db.exists(s), db.batch_clips("stuck"), (b / "VID0001.mov").exists()), (False, {}, True))
+        db.c.execute("DROP TRIGGER stuck")
+        r = self.cli("ingest", "stuck")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = db.load(s)
+        self.assertEqual((got["place"], len(got["videos"])), ("stuck field", 1))
+        self.assertTrue((self.data / "videos" / s / got["videos"][0]["file"]).exists())
+
     def test_batch(self):
         b = self.data / "inbox" / "b1"
         b.mkdir(parents=True)
@@ -803,19 +844,16 @@ encode.compress = compress""")
         (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park"}))
         (b / ".done").write_text("")
         r = self.run_patched("b0", """ingest._cli = lambda *a: 0
-from contextlib import contextmanager
 from acroscope.store import edits
 from acroscope.store.db import Db
-real, n = Db.arriving, [0]
-@contextmanager
-def arriving(self, *a, **k):
-    with real(self, *a, **k):
-        yield
+real, n = Db.record_ingested, [0]
+def record(self, *a, **k):
+    real(self, *a, **k)
     n[0] += 1
-    if n[0] == 3:                      # the first clip's record and its folders, the second one's record
+    if n[0] == 2:
         (s,) = self.sessions()
         edits.rename_session(s["session"], "2026-10-11-renamed")
-Db.arriving = arriving""")
+Db.record_ingested = record""")
         self.assertEqual(r.returncode, 0, r.stderr)
         db = Db(self.root / "t.db")
         self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-renamed"])

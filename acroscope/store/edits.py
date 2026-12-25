@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import sessions
 from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
-from .db import now, renote
+from .db import KEEP, now, renote
 
 
 def purge(session: str, vid: str | None = None, days: float = 0) -> list[dict]:
@@ -67,27 +67,58 @@ def _carry_cache(session: str, to: str, file: str | None = None) -> None:
             continue
 
 
-def rename_session(session: str, new: str) -> dict:
-    """videos/<session> and originals/<session> become <new>; every row follows. The date is the new name's."""
+def rename_session(session: str, new: str, **what) -> dict:
+    """videos/<session> and originals/<session> become <new>; every row follows. The date is the new name's. `what`
+    else is stored of the session (`Db.describe`'s fields) is stored with it. When the rows cannot be written the
+    folders go back to where the rows say they are."""
     if sessions.remote():
-        return sessions.store().rename_session(session, new)
+        return sessions.store().rename_session(session, new, **what)
     sessions._check_name(session)
     _mounted()
     check_session(new)
     if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
-    _move_dir(VIDEOS_DIR / session, VIDEOS_DIR / new)
-    _move_dir(VIDEOS_DIR.parent / "originals" / session, VIDEOS_DIR.parent / "originals" / new)
-    sessions.store().rename_session(session, new)
+    moved = []
+    try:
+        for root in (VIDEOS_DIR, VIDEOS_DIR.parent / "originals"):
+            if (root / session).is_dir():
+                _move_dir(root / session, root / new)
+                moved.append(root)
+        sessions.store().rename_session(session, new, **what)
+    except BaseException as e:
+        for root in moved:
+            try:
+                _move_dir(root / new, root / session)
+            except (OSError, ValueError) as stuck:
+                e.add_note(f"{root / new} is still there, its rows are {session}'s: {stuck}")
+        raise
     _carry_cache(session, new)
     return sessions.load(new)
 
 
-def set_date(session: str, date: str) -> dict:
+def set_date(session: str, date: str, **what) -> dict:
     if not sessions.day(date):
         raise ValueError(f"{date}: not a date")
     rest = session[10:] if SESSION_RE.match(session) else "-" + session
-    return rename_session(session, date + rest)
+    return rename_session(session, date + rest, **what)
+
+
+def describe(session: str, **what) -> dict:
+    """What the picker's form says of a session in one go: `place`, `tags`, `note` and `date`, those named, all of
+    them or, when one is refused, none. Another date gives it another key: {session, date, place, tags, note} as it is
+    after."""
+    if sessions.remote():
+        return sessions.store().describe(session, **what)
+    db, date = sessions.store(), what.pop("date", KEEP)
+    db.described(**what)                                # all that can be refused is, before the folders move
+    if not db.exists(session):
+        raise FileNotFoundError(f"{session}: no such session")
+    if date is not KEEP and date != db.load(session)["date"]:
+        session = set_date(session, date, **what)["session"]
+    else:
+        db.describe(session, **what)
+    s = sessions.load(session)
+    return {k: s[k] for k in ("session", "date", "place", "tags", "note")}
 
 
 def move_clip(session: str, vid: str, to: str) -> dict:
@@ -190,9 +221,7 @@ def merge_sessions(session: str, into: str) -> dict:
     if s.get("note"):
         t = sessions.load(into).get("note", "")
         sessions.store().set_note(into, renote(t, "", "", s["note"].strip()).strip())       # one that stands there already is not said twice
-    if sessions.store().exists(into):
-        t = sessions.load(into)                         # its own place and tags first; the merged one's fill in
-        sessions.store().describe(into, place=t.get("place") or s.get("place"), tags=[*t.get("tags", []), *s.get("tags", [])])
+    sessions.store().merge_described(session, into)
     sessions.store().rehome_batches(session, into)
     sessions.store().rehome_bin(session, into)
     sessions.store().delete_session(session)

@@ -482,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sessions.store().set_tag(b["name"], b["category"], b.get("color")))
             if parts == ["api", "places"]:
                 b = self._body()
+                if not isinstance(b, dict) or ("rename" in b and "color" in b):
+                    return self._json({"error": "a place is {name, color} or {name, rename}"}, 400)
                 with _lock:
                     if "rename" in b:
                         return self._json(sessions.store().rename_place(b["name"], b["rename"]))
@@ -555,15 +557,17 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] != ["api", "session"] or len(parts) != 4:
                 return self._json({"error": "not found"}, 404)
             name, what, b = parts[2], parts[3], self._body()
+            if not isinstance(b, dict):
+                return self._json({"error": f"{what}: an object of fields expected"}, 400)
             with _lock:
                 if what == "moment":
                     return self._json(moments.tag(name, b["video"], float(b["start"]), float(b["end"]), b.get("title", ""),
-                                                   [t for t in b.get("tags", []) if t], b.get("note", ""), b.get("metrics"), b.get("id")))
+                                                   [t for t in tags if t] if isinstance(tags := b.get("tags", []), list) else tags, b.get("note", ""), b.get("metrics"), b.get("id")))
                 if what == "note":
                     moments.set_note(name, b.get("note", ""), b.get("video"))
                     return self._json({"ok": True})
                 if what == "describe":
-                    return self._json(sessions.store().describe(name, **{k: b[k] for k in ("place", "tags") if k in b}))
+                    return self._json(edits.describe(name, **{k: b[k] for k in ("place", "tags", "note", "date") if k in b}))
                 if what == "match":                     # resolves the clip and the log like the CLI does
                     return self._json(manual.set_match(name, b["video"], b["bbl"], int(b["arm"]), float(b["offset"]), b.get("note", ""))[0])
                 if what == "blackbox":
@@ -617,7 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] == ["api", "tags"] and len(parts) == 3:
                 return self._json({"removed": sessions.store().delete_tag(parts[2])})
             if parts[:2] == ["api", "places"] and len(parts) == 3:
-                return self._json({"removed": sessions.store().delete_place(parts[2])})
+                with _lock:
+                    return self._json({"removed": sessions.store().delete_place(parts[2])})
             if parts[:2] == ["api", "devices"] and len(parts) == 3:    # revoked: its token stops, what it had staged goes
                 return self._json({"revoked": ingest.drop.revoke(parts[2])})
             if parts == ["api", "tricks", "layer"]:

@@ -16,13 +16,13 @@ play.
 
 ## Picking a session
 
-The button in the header says the session on screen: its day, its place and its tags. On a phone it says the day and
-the place. It opens the picker.
+The button in the header says the session on screen: its day (with the year, when that is not this one), its place
+and its tags. On a phone it says the day and the place. It opens the picker.
 
 ![The session picker: the year as a strip, the month as a calendar with a dot a session, the month's sessions beside it](picker.png)
 
 - **The calendar** shows a month, Monday first. A dot is a session, in its place's colour; a grey one is a session
-  without a place.
+  without a place. Three dots are three sessions or more.
 - **‹ and ›** turn the month, and so do ← and → while the picker is open.
 - **The strip above the calendar** is the year, a square a day in its place's colour. A square turns the calendar to
   its month and marks its session. A month's letter under the strip turns to that month. A press in the gap between
@@ -31,9 +31,11 @@ the place. It opens the picker.
 - **A day** on the calendar marks its session in the list and brings the row into view. Pressed again it goes to the
   day's next session. Nothing is opened by that.
 - **A row** opens its session and closes the picker.
-- **Escape**, the button again or a press beside the picker closes it without opening anything.
+- **Escape**, the button again or a press beside the picker closes it without opening anything. In a field of a
+  session's form the first Escape leaves the field.
 - The player's keys wait while the picker is open.
-- The list is asked from the server again each time the picker opens.
+- The list is asked from the server again each time the picker opens. When none comes, the picker says so and keeps
+  the one it had.
 
 On a phone:
 
@@ -68,10 +70,12 @@ A row says, of its session:
 | note | free text |
 | date | the session's day; another day renames the session, since its key begins with its date |
 
-- **save**, or enter in a field, stores them. What the server refuses is said in the form, and nothing is stored.
+- **save**, or enter in a field, stores what was changed. What the server refuses is said in the form, and nothing is
+  stored. What another tab changed in the other fields meanwhile stays.
 - **cancel** leaves the session as it was.
 - **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
-- On a phone the form has the picker to itself while it is open.
+- The calendar, the chips and the other rows wait while the form is open. On a phone the form has the picker to
+  itself.
 
 What a place and a tag are, and what the counts are counted from, is in
 [What a session says of itself](data.md#what-a-session-says-of-itself).
