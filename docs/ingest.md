@@ -115,6 +115,8 @@ How automatch works is in [Matching clips to arms](matching.md).
   records it and decodes it.
 - A log pushed again before the retry is met after the one the run stopped on: the same dump is kept once, another
   dump under its name is kept beside it.
+- Both reads of a log pushed again are the batch's, in its record. The second is noted under
+  `<name>/<its name in blackbox/>`: no file in the inbox has a `/` in its name.
 - A log the run recorded is not recorded again. One the pilot took out of the session before the retry stays out.
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
   session, its sidecar no longer names it.
