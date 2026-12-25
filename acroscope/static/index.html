@@ -337,6 +337,7 @@ async function init() {
   const want = q.get('session') || localStorage.getItem('acro.session');
   const first = list.some(s => s.session === want) ? want : (list.filter(s => s.moments).pop() || list[list.length - 1]).session;
   await loadSession(first, q.get('clip') || localStorage.getItem('acro.clip'));
+  if (!S) return;
   if (q.get('m') && S.moments.some(m => m.id === q.get('m'))) { playMoment(q.get('m')); if (q.get('share')) openShare(q.get('m')); }   // &share=1: the shares tab's way to a moment's share
   else if (q.get('t') && clip) { v.currentTime = +q.get('t'); setUrl(); }
 }
@@ -358,7 +359,9 @@ async function copyLink(id) {
 
 async function loadSession(name, wantClip) {
   $('#status').textContent = 'loading…';
-  S = await api('/api/session/' + encodeURIComponent(name));
+  const got = await api('/api/session/' + encodeURIComponent(name));
+  if (got.error) { $('#status').textContent = `${name}: ${got.error}`; return; }     // renamed or merged since the list was read: the one on screen stays
+  S = got;
   localStorage.setItem('acro.session', name);
   closeShare(); SHARES = [];
   loadShares().then(() => { if (S && S.session === name) renderMoments(); });   // the marks come when they come: nothing here waits on them
@@ -379,6 +382,7 @@ async function refreshSession() {
   const name = S.session, keep = clip;
   const n = await api('/api/session/' + encodeURIComponent(name));
   if (S.session !== name) return;
+  if (n.error) { $('#status').textContent = `${name}: ${n.error}`; return; }
   S = n; armLen = {}; for (const a of S.arms || []) armLen[a.bbl + '#' + a.index] = a;
   const pending = (S.arms_pending || []).length || S.probe_pending;
   $('#status').textContent = pending ? 'decoding blackbox in the background…' : '';
@@ -488,9 +492,8 @@ function setHead() {
   b.title = `${S.session}: pick another session, or edit this one`;
 }
 function pkOpen() {
-  if (!S) return;
-  const d = dayOf(sDay(S)), at = isNaN(d) ? new Date() : d;
-  Object.assign(PK, {open: true, y: at.getUTCFullYear(), m: at.getUTCMonth(), sel: S.session, place: null, tag: null, edit: null});
+  const d = S ? dayOf(sDay(S)) : NaN, at = isNaN(d) ? new Date() : d;
+  Object.assign(PK, {open: true, y: at.getUTCFullYear(), m: at.getUTCMonth(), sel: S ? S.session : null, place: null, tag: null, edit: null});
   $('#picker').style.top = $('#pkShade').style.top = document.querySelector('header').getBoundingClientRect().bottom + 'px';   // the phone's header is taller
   $('#picker').hidden = $('#pkShade').hidden = false;
   $('#session').setAttribute('aria-expanded', 'true');
@@ -616,7 +619,7 @@ async function pkStore(name) {                                                  
     if (now.error) return now.error.replace(/^\w+Error: /, '');
     SESSIONS = SESSIONS.map(x => x.session === name ? {...x, ...now} : x);
   }
-  const key = now ? now.session : name, open = S.session === name;                             // another date is another key
+  const key = now ? now.session : name, open = S && S.session === name;                             // another date is another key
   await loadList();
   const row = SESSIONS.find(x => x.session === key), d = row && dayOf(sDay(row));
   if (open && key === name && row && S.session === name) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
@@ -628,7 +631,7 @@ async function pkStore(name) {                                                  
   }
   if (open && key !== name && S.session === name) { await loadSession(key, clip); if (PK.open && !PK.edit) pkRender(); }   // the session on screen under its new key
 }
-async function pkPick(name) { pkClose(); if (name !== S.session) await loadSession(name); }
+async function pkPick(name) { pkClose(); if (!S || name !== S.session) await loadSession(name); }
 $('#session').onclick = () => PK.open ? pkClose() : pkOpen();
 $('#pkShade').onclick = pkClose;
 $('#pkPrev').onclick = () => pkStep(-1);
@@ -654,7 +657,7 @@ $('#picker').addEventListener('click', async e => {
     known.classList.toggle('on', !have.includes(t));
   } else if (e.target.id === 'pkSave') await pkSave();
   else if (e.target.id === 'pkCancel') { PK.edit = null; pkRender(); }
-  else if (e.target.id === 'pkRename') { const name = PK.edit; pkClose(); if (name !== S.session) await loadSession(name); await renameSession(); }   // the prompt is about the open session
+  else if (e.target.id === 'pkRename') { const name = PK.edit; pkClose(); if (!S || name !== S.session) await loadSession(name); if (S && S.session === name) await renameSession(); }   // the prompt is about the open session
 });
 
 // ---- the inbox tab: batches the laptop dropped or a device handed in, what the server did with them and what became

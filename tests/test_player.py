@@ -1927,6 +1927,40 @@ class PlayerTest(unittest.TestCase):
         page.click(".pk-row[data-s='2026-09-28-redate'] .pk-edit")
         self.assertEqual(page.evaluate("() => PK.edit"), "2026-09-28-redate")
 
+    def test_a_session_that_has_gone_leaves_the_page_alive(self):
+        """Another tab renamed the session since the list was read. Its row says so and the one on screen stays,
+        with the picker working; so does a reload of the session on screen (the poll while its logs decode). A page
+        that could open no session at all still has the picker."""
+        s = "2026-09-12-hall"
+        gone = lambda r: r.fulfill(status=404, content_type="application/json", body='{"error": "no such session"}')
+        page = self.pick(s)
+        page.route("**/api/session/2026-09-21", gone)
+        page.click(".pk-row[data-s='2026-09-21'] .pk-open")
+        page.wait_for_function("() => $('#status').textContent.includes('no such session')")
+        self.assertIn("2026-09-21", page.inner_text("#status"))
+        self.assertEqual(page.evaluate("() => [S.session, $('#session').dataset.session, localStorage.getItem('acro.session')]"), [s, s, s])
+        page.route(f"**/api/session/{s}", gone)
+        page.evaluate("() => refreshSession()")
+        self.assertEqual(page.evaluate("() => [S.session, S.videos.length]"), [s, 1])
+        page.click("#session")
+        self.assertTrue(page.is_visible("#picker"))
+        page.click(".pk-row[data-s='2026-09-20'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-20'")
+        ctx = self.browser.new_context(**DESKTOP)                                         # the first one a page asks for: nothing on screen
+        self.addCleanup(ctx.close)
+        page, errors = ctx.new_page(), []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.clock.set_fixed_time(self.NOW)
+        page.route("**/api/session/*", gone)
+        page.goto(f"{self.url}/?session={s}&m=m01")
+        page.wait_for_function("() => $('#status').textContent.includes('no such session')")
+        page.unroute("**/api/session/*")
+        page.click("#session")
+        self.assertEqual(page.inner_text("#pkMonth"), "October 2026")                     # today's month
+        page.click(".pk-row[data-s='2026-10-16-two'] .pk-open")
+        page.wait_for_function("() => S && S.session === '2026-10-16-two'")
+        self.assertEqual(errors, [])
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
