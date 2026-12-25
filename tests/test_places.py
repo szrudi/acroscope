@@ -327,6 +327,48 @@ class ResolveTest(_Scratch):
         self.assertEqual(sessions.resolve_session("park"), "2026-10-16-park-run")
 
 
+class DescribeTest(_Scratch):
+    """The picker's form in one go: place, tags, note and date, all of what was asked or nothing."""
+    A, B = "2026-10-14-a", "2026-10-15-a"
+
+    def setUp(self):
+        super().setUp()
+        self.session_with_clip(self.A, "2026-10-14_001.mp4")
+        self.session_with_clip(self.B, "2026-10-15_001.mp4")
+        sessions.store().describe(self.A, place="park", tags=["windy"])
+        sessions.store().set_note(self.A, "as it was")
+
+    def says(self, s):
+        d = sessions.load(s)
+        return d["place"], d["tags"], d["note"]
+
+    def test_all_of_it(self):
+        got = edits.describe(self.A, place="home", tags=["gear-test"], note="new", date="2026-10-20")
+        self.assertEqual(got, {"session": "2026-10-20-a", "date": "2026-10-20", "place": "home", "tags": ["gear-test"], "note": "new"})
+        self.assertEqual(self.says("2026-10-20-a"), ("home", ["gear-test"], "new"))
+        self.assertFalse(sessions.store().exists(self.A))
+        self.assertTrue((sessions.VIDEOS_DIR / "2026-10-20-a" / "2026-10-14_001.mp4").exists())
+
+    def test_what_is_not_named_stays(self):
+        self.assertEqual(edits.describe(self.A, note="new")["session"], self.A)
+        self.assertEqual(self.says(self.A), ("park", ["windy"], "new"))
+        self.assertEqual(edits.describe(self.A, date="2026-10-14")["session"], self.A)      # the day it has: nothing to move
+        self.assertEqual(edits.describe(self.A, note="")["note"], "")
+
+    def test_one_refused_and_nothing_is_stored(self):
+        good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}
+        for field, bad in (("date", "2026-10-15"), ("date", "2026-02-30"), ("date", ""), ("date", None), ("date", 5), ("note", None), ("note", 7),
+                           ("note", "\ud800"), ("tags", ["ok", "a,b"]), ("place", "a\nb")):
+            with self.assertRaises(ValueError, msg=(field, bad)):
+                edits.describe(self.A, **{**good, field: bad})
+            self.assertEqual(self.says(self.A), ("park", ["windy"], "as it was"), (field, bad))
+            self.assertEqual([p["name"] for p in sessions.store().places()], ["park"], (field, bad))
+            self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir(), (field, bad))
+        with self.assertRaises(FileNotFoundError):
+            edits.describe("2026-10-30-nowhere", **good)
+        self.assertFalse(sessions.store().exists("2026-10-30-nowhere") or sessions.store().exists("2026-10-20-nowhere"))
+
+
 class MergeTest(_Scratch):
     def test_the_one_merged_into_keeps_its_place_and_gains_the_tags(self):
         a, b = "2026-10-14-a", "2026-10-14-b"

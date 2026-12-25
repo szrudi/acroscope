@@ -360,28 +360,39 @@ class Db:
         """Drop the place from the list; the sessions flown there keep its name, as a moment keeps an undefined tag."""
         return self.c.execute("DELETE FROM places WHERE name = ?", (self._place_named(name) or name,)).rowcount > 0
 
-    def describe(self, session: str, place=KEEP, tags=KEEP) -> dict:
-        """Set a session's place, its tags or both, and say what it has now: {place, tags}. A place not in the list
-        yet joins it; None or '' takes the place off. What is not named stays. A session that is not there is not
-        made."""
+    @classmethod
+    def described(cls, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """What describe() is asked, checked and as it is stored; a ValueError says what cannot be."""
+        out = {}
         if place is not KEEP and place is not None and not isinstance(place, str):
             raise ValueError(f"place {place!r}: a name, or nothing")
-        if place is not KEEP and place and place.strip():
-            place = self._label(place, "place")
-        elif place is not KEEP:
-            place = None
+        if place is not KEEP:
+            out["place"] = cls._label(place, "place") if place and place.strip() else None
         if tags is not KEEP:
             if not isinstance(tags, list):
                 raise ValueError("tags: a list of names")
-            tags = list(dict.fromkeys(self._label(t, "tag") for t in tags))
+            out["tags"] = list(dict.fromkeys(cls._label(t, "tag") for t in tags))
+        if note is not KEEP:
+            if not isinstance(note, str) or any(unicodedata.category(c) == "Cs" for c in note):
+                raise ValueError("note: text")
+            out["note"] = note
+        return out
+
+    def describe(self, session: str, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """Set a session's place, its tags, its note, those named, and say the first two as it has them now: {place,
+        tags}. A place not in the list yet joins it; None or '' takes the place off. What is not named stays. All of
+        it is checked before any is written. A session that is not there is not made."""
+        what = self.described(place, tags, note)
         with self._whole():
             r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
             if r is None:
                 raise FileNotFoundError(f"{session}: no such session")
-            if place is not KEEP and place != r["place"]:                     # the word it has: a place off the list stays off
-                self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(place)["name"] if place else None, session))
-            if tags is not KEEP:
-                self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(tags, ensure_ascii=False), session))
+            if what.get("place", r["place"]) != r["place"]:                   # the word it has: a place off the list stays off
+                self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(what["place"])["name"] if what["place"] else None, session))
+            if "tags" in what:
+                self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(what["tags"], ensure_ascii=False), session))
+            if "note" in what:
+                self.c.execute("UPDATE sessions SET note = ? WHERE name = ?", (what["note"], session))
             self._touch(session)
         r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
         return {"place": r["place"], "tags": json.loads(r["tags"])}

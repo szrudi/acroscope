@@ -612,8 +612,16 @@ class ApiTest(unittest.TestCase):
         """#127: a session's place and tags, and the places, over the API (and through the CLI's client)."""
         r, S = self.r, "2026-10-06-places"
         r.refresh(S, probe_videos=False)
-        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), {"place": "park", "tags": ["race-practice"]})
-        self.assertEqual(r.describe(S, tags=["gear-test"]), {"place": "park", "tags": ["gear-test"]})    # what is not named stays
+        said = {"session": S, "date": "2026-10-06", "place": "park", "tags": ["race-practice"], "note": ""}
+        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), said)
+        self.assertEqual(r.describe(S, tags=["gear-test"]), {**said, "tags": ["gear-test"]})             # what is not named stays
+        moved = r.describe(S, note="moved", date="2026-10-08")                                       # the note and the date in the same go
+        self.assertEqual((moved["session"], moved["note"], moved["place"]), ("2026-10-08-places", "moved", "park"))
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-08-places", place="wood", note="x", date="2026-02-30")
+        self.assertIn("not a date", str(e.exception))
+        self.assertEqual((r.load("2026-10-08-places")["note"], len(r.places())), ("moved", 1))
+        self.assertEqual(r.describe("2026-10-08-places", date="2026-10-06", note="")["session"], S)
         d = r.load(S)
         self.assertEqual((d["place"], d["tags"]), ("park", ["gear-test"]))
         self.assertEqual(r._call("GET", r._s(S))["place"], "park")                    # the session as the player loads it

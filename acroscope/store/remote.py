@@ -58,7 +58,7 @@ class Remote:
         self._call("POST", self._s(session) + "/note", {"note": note, **({"video": video} if video else {})})
 
     def describe(self, session, **what) -> dict:
-        """`place` and `tags`, those named: {place, tags} as the session has them after."""
+        """`place`, `tags`, `note` and `date`, those named: {session, date, place, tags, note} as it is after."""
         return self._call("POST", self._s(session) + "/describe", what)
 
     def places(self) -> list[dict]:

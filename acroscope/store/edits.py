@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import sessions
 from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
-from .db import now
+from .db import KEEP, now
 
 
 def purge(session: str, vid: str | None = None, days: float = 0) -> list[dict]:
@@ -88,6 +88,25 @@ def set_date(session: str, date: str) -> dict:
         raise ValueError(f"{date}: not a date")
     rest = session[10:] if SESSION_RE.match(session) else "-" + session
     return rename_session(session, date + rest)
+
+
+def describe(session: str, **what) -> dict:
+    """What the picker's form says of a session in one go: `place`, `tags`, `note` and `date`, those named, all of
+    them or, when one is refused, none. Another date gives it another key: {session, date, place, tags, note} as it is
+    after."""
+    if sessions.remote():
+        return sessions.store().describe(session, **what)
+    db, date = sessions.store(), what.pop("date", KEEP)
+    db.described(**what)                                # all that can be refused is, before the folders move
+    if not db.exists(session):
+        raise FileNotFoundError(f"{session}: no such session")
+    if date is not KEEP and date != db.load(session)["date"]:
+        if not isinstance(date, str):
+            raise ValueError(f"{date}: not a date")
+        session = set_date(session, date)["session"]
+    db.describe(session, **what)
+    s = sessions.load(session)
+    return {k: s[k] for k in ("session", "date", "place", "tags", "note")}
 
 
 def move_clip(session: str, vid: str, to: str) -> dict:
