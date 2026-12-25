@@ -19,9 +19,9 @@ A batch gets there from the laptop's import script, or from a paired device thro
 
 ## What happens to a batch
 
-1. **The date and the session** come from the sidecar, else from the import time. An unnamed batch goes to
-   `<date>-unsorted`. A date is `YYYY-MM-DD` in the digits 0 to 9: one written in another script's digits counts as
-   no date.
+1. **The date and the session** come from the sidecar. An unnamed batch goes to `<date>-unsorted`.
+   - The date is the first real `YYYY-MM-DD` day of: the sidecar's `date`, its `imported_at`, the folder's time.
+   - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
    fails no longer keeps its log out. See [A log's way in](#a-logs-way-in).
 3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe

@@ -60,6 +60,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `metrics <session> <video> <from> <to>` | Numbers for a window: a summary and the rotation segments. `--profile [STEP]` for a table, `--loop` adds the powerloop summary, `--orbit` the orbit table. |
 | `metrics --arm <bbl>:<n> <from> <to>` | The same, in arm seconds, without a session. |
 | `events <session> [video]` | The tricks file's suggestions: flip, roll, powerloop, split-s, dive, crash, gyro-kick, motor-loss. |
+| `events ... --shipped` | The same from the shipped tricks file alone, without the pilot's layer (what the real-data pins read). |
 | `frame <session> <video> <t>... [--osd]` | JPEGs of frames. `--osd` enlarges the OSD strip (arm timer, total, vbat). |
 | `sheet <session> <video> <t>...`, or `--from --to --every` | One JPEG tiling several timestamped frames: one look for the agent. |
 

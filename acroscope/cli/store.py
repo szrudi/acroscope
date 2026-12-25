@@ -61,7 +61,7 @@ def cmd_sessions(a):
                 print(f"    segment {r['index']:2}  no frames: {r.get('error') or 'empty'}")
                 continue
             vids = ", ".join(f"{names.get(x['video'], x['video'])[-3:]} +{x['offset']}" for x in r["videos"]) or "no clip"
-            flags = ("" if r["motors_spun"] else " (motors off)") + ("" if r["complete"] else " (cut off)")
+            flags = (" (motors off)" if r.get("motors_spun") is False else "") + ("" if r["complete"] else " (cut off)")
             vb = f"{r['vbat_start']:.2f}→{r['vbat_end']:.2f} V" if r.get("vbat_start") is not None else "no frames"
             print(f"    arm {r['index']:2}  {r['length']:6.1f} s  {vb:12}  {vids}{flags}")
     print("\n## moments")

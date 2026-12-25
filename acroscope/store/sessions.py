@@ -10,6 +10,7 @@ out, so a clip's timeline is not continuous across arms). Arm details come from 
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 from ..sources import blackbox, video
@@ -41,6 +42,16 @@ def remote() -> bool:
 
 
 # ---- folders ----------------------------------------------------------------------------------------------------
+
+def day(text) -> date | None:
+    """`text` as a calendar day, or None unless it is a real one written YYYY-MM-DD."""
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
 
 def session_dirs() -> list[Path]:
     if not VIDEOS_DIR.is_dir():   # data dir not mounted (yet): no sessions rather than a crash
