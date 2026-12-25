@@ -373,15 +373,23 @@ class Db:
                 raise ValueError("tags: a list of names")
             tags = list(dict.fromkeys(self._label(t, "tag") for t in tags))
         with self._whole():
-            if not self.exists(session):
+            r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
+            if r is None:
                 raise FileNotFoundError(f"{session}: no such session")
-            if place is not KEEP:
+            if place is not KEEP and place != r["place"]:                     # the word it has: a place off the list stays off
                 self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(place)["name"] if place else None, session))
             if tags is not KEEP:
                 self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(tags, ensure_ascii=False), session))
             self._touch(session)
         r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
         return {"place": r["place"], "tags": json.loads(r["tags"])}
+
+    def merge_described(self, session: str, into: str) -> None:
+        """What `session` says of itself goes to the one it is merged into: its place when that has none (the word
+        alone, which defines no place), its tags after that one's."""
+        s, t = self.load(session), self.load(into)
+        self.c.execute("UPDATE sessions SET place = COALESCE(place, ?), tags = ? WHERE name = ?",
+                       (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
 
     def place_from_name(self, session: str, name: str | None) -> str | None:
         """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one

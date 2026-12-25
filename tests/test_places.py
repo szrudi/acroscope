@@ -163,6 +163,13 @@ class PlacesDbTest(unittest.TestCase):
         self.db.rename_place("hall", "City")
         self.assertEqual((self.db.load(S)["place"], self.db.places()[0]["sessions"]), ("City", 2))
 
+    def test_a_place_off_the_list_stays_off(self):
+        """Saying the word a session has already changes nothing, so it defines nothing either."""
+        self.db.describe(S, place="park")
+        self.db.delete_place("park")
+        self.assertEqual(self.db.describe(S, place="park", tags=["windy"]), {"place": "park", "tags": ["windy"]})
+        self.assertEqual(self.db.places(), [])
+
     def test_a_rename_keeps_them(self):
         self.db.describe(S, place="park", tags=["gear-test"])
         self.db.rename_session(S, "2026-10-04-x")
@@ -327,6 +334,19 @@ class MergeTest(_Scratch):
         self.session_with_clip(b, "2026-10-14_002.mp4")
         sessions.store().describe(a, place="park")
         self.assertEqual(edits.merge_sessions(a, b)["place"], "park")
+
+
+    def test_a_merge_brings_no_place_back_to_the_list(self):
+        a, b, c = "2026-10-14-a", "2026-10-14-b", "2026-10-14-c"
+        for n, name in enumerate((a, b, c), 1):
+            self.session_with_clip(name, f"2026-10-14_00{n}.mp4")
+        db = sessions.store()
+        db.describe(a, place="park", tags=["windy"])
+        db.delete_place("park")
+        self.assertEqual(edits.merge_sessions(a, b)["place"], "park")         # the word goes along, to one without a place
+        self.assertEqual(db.places(), [])
+        s = edits.merge_sessions(c, b)
+        self.assertEqual((s["place"], s["tags"], db.places()), ("park", ["windy"], []))
 
 
 class CliTest(_Scratch):
