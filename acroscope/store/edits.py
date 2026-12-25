@@ -101,8 +101,6 @@ def describe(session: str, **what) -> dict:
     if not db.exists(session):
         raise FileNotFoundError(f"{session}: no such session")
     if date is not KEEP and date != db.load(session)["date"]:
-        if not isinstance(date, str):
-            raise ValueError(f"{date}: not a date")
         session = set_date(session, date)["session"]
     db.describe(session, **what)
     s = sessions.load(session)
