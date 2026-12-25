@@ -176,7 +176,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
   and never makes a session (`edits.describe` is the form's one save: the note and the date with them, all or none);
   a place is defined by being used and removing one leaves its sessions the word, which saying it again does not
-  define; a batch's name gives a place only to the session the batch makes; a merge keeps the place of the session
+  define; a batch gives a session its place once, and one taken off after that stays off; a merge keeps the place of the session
   merged into and both lists of tags. `sessions.listing()` is the list with
   what the picker shows: `air` and `crafts` come from the logs already decoded (`blackbox.arm_facts`, the cache's
   `arms.json` read again only when it changes), so the list never decodes. `sessions.resolve_session` takes a key

@@ -64,6 +64,8 @@ A session is described by fields, beside the key its folder is named by:
   [The session a batch joins](ingest.md#the-session-a-batch-joins).
 - **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
   other's tags to its own.
+- **A note both had** is there once after a merge. What both had, a tag or a note, is no longer a device's to take back
+  (see [The session a batch joins](ingest.md#the-session-a-batch-joins)).
 
 The session list shows more, counted and never stored:
 

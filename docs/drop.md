@@ -49,7 +49,8 @@ The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the c
 - A place and a tag are said once whatever their case.
 - A server from before places answers with `events` alone, what its sessions were called.
 - What the device sends back is the batch's [sidecar](ingest.md#the-sidecar): `place`, `tags` and `note`
-  (with `day_tags` and `day_note` where they differ from the day's), and `session` holding the place for a server from before places.
+  (with `day_tags` and `day_note` where they differ from the day's), and `session` holding the place for a server from
+  before places.
 
 ## From staging to the inbox
 
