@@ -1572,6 +1572,21 @@ os.link = linking""",
                 self.assertEqual((db.batch(batch)["status"], db.batch_clips(batch)), ("failed", {}))
                 self.assertFalse((self.data / "blackbox" / LOG).exists() or os.path.lexists(self.data / "blackbox" / LOG))
                 self.assertEqual(self.calls(), [])
+        with self.subTest("its name in blackbox/, and a third name elsewhere"):
+            batch, LOG = "held2", "BTFL_BLACKBOX_LOG_X_20261011_120002_B.bbl"
+            self.lone_log(batch, batch, LOG)
+            r = self.run_patched(batch, self.CALLS_NOTED + self.STOPS_AT_THE_RECORD["the server dies before the record"])
+            self.assertEqual(r.returncode, 9, r.stderr)
+            held = self.data / "originals" / ".ingest" / batch / "logs" / LOG
+            self.assertTrue(os.path.samefile(held, self.data / "blackbox" / LOG))   # the run gave it its name there
+            os.link(held, self.data / "aside" / "2.bbl")
+            r = self.run_patched(batch, self.CALLS_NOTED)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("has 3 links", r.stderr)
+            db = Db(self.root / "t.db")
+            self.assertEqual((db.batch(batch)["status"], db.batch_clips(batch)), ("failed", {}))
+            self.assertFalse(db.exists(f"2026-10-11-{batch}") and db.load(f"2026-10-11-{batch}")["blackbox"])
+            self.assertEqual(self.calls(), [])
 
 
     # ---- #76: a clip that cannot be read ----
