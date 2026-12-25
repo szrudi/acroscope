@@ -476,8 +476,8 @@ async function loadList() {
 function setHead() {
   const b = $('#session');
   b.dataset.session = S.session;
-  const [wd, ...day] = sWhen(S).split(' '), what = S.place || sName(S), tags = (S.tags || []).join(', ');
-  b.innerHTML = `<span class="pdot"${cvar(S)}></span><span class="lbl"><span class="wide">${esc(wd)} </span>${esc(day.join(' ') + (what ? ' · ' + what : ''))}${tags ? `<span class="wide"> · ${esc(tags)}</span>` : ''}</span>`;
+  const [wd, d, mo, yr] = sWhen(S).split(' '), what = S.place || sName(S), tags = (S.tags || []).join(', '), wide = t => t ? `<span class="wide">${esc(t)}</span>` : '';   // wide: not on the phone, which has room for the day and the place
+  b.innerHTML = `<span class="pdot"${cvar(S)}></span><span class="lbl">${d ? wide(wd + ' ') + esc(`${d} ${mo}`) + wide(yr && ' ' + yr) : esc(wd)}${esc(what ? ' · ' + what : '')}${wide(tags && ' · ' + tags)}</span>`;
   b.title = `${S.session}: pick another session, or edit this one`;
 }
 function pkOpen() {

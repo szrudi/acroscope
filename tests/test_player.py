@@ -151,10 +151,13 @@ class PlayerTest(unittest.TestCase):
         cls.proc.wait(5)
         cls.tmp.cleanup()
 
-    def open(self, session, size=DESKTOP):
+    def open(self, session, size=DESKTOP, now=None):
+        """The player on `session`; `now` stops the page's clock there, for what depends on today."""
         ctx = self.browser.new_context(**size)
         self.addCleanup(ctx.close)
         page = ctx.new_page()
+        if now:
+            page.clock.set_fixed_time(now)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         self.addCleanup(lambda: self.assertEqual(errors, [], "script errors on the page"))
@@ -1333,8 +1336,10 @@ class PlayerTest(unittest.TestCase):
 
     # ---- the session picker (#127) --------------------------------------------------------------------------------
 
-    def pick(self, session, size=DESKTOP):
-        page = self.open(session, size)
+    NOW = datetime.datetime(2026, 10, 20, 12)                          # the picker's today: a session of another year says its year
+
+    def pick(self, session, size=DESKTOP, now=NOW):
+        page = self.open(session, size, now)
         page.click("#session")
         page.wait_for_selector("#picker:not([hidden])")
         return page
@@ -1354,28 +1359,29 @@ class PlayerTest(unittest.TestCase):
         c = next(p["color"] for p in self.api.places() if p["name"] == place).lstrip("#")
         return "rgb(%d, %d, %d)" % tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
 
-    YEAR = r"( 2026)?"                                                 # a session of another year than today's says its year
-
     def test_the_header_says_the_session(self):
         """Where the dropdown was: a button that says the open session's day, its place and its tags, with a dot in
         the place's colour. A session with no place yet goes by what its key says after the date, one with nothing
-        there by its day. The phone has room for the day and a short place: the weekday and the tags are left out
-        there, and a longer place is cut short, never the header widened."""
+        there by its day. The phone has room for the day and a short place: the weekday, another year and the tags are
+        left out there, and a longer place is cut short, never the header widened."""
         shown = """() => [...$('#session .lbl').childNodes].filter(n => n.nodeType === 3 || getComputedStyle(n).display !== 'none').map(n => n.textContent).join('')"""
         dot = "() => getComputedStyle($('#session .pdot')).backgroundColor"
-        for session, wide, narrow, place in (("2026-09-05-laps", "Sat 5 Sep%s · park · race-practice", "5 Sep%s · park", "park"),
-                                             ("2026-09-12-hall", "Sat 12 Sep%s · sports hall · race-practice, with-friends", "12 Sep%s · sports hall", "sports hall"),
-                                             ("2026-09-05-evening", "Sat 5 Sep%s · evening", "5 Sep%s · evening", None),
-                                             ("2026-09-21", "Mon 21 Sep%s", "21 Sep%s", None),
-                                             ("2025-11-02-past", "Sun 2 Nov 2025%.0s · past", "2 Nov 2025%.0s · past", None)):   # another year than today's: said
-            with self.subTest(session=session):
-                page = self.open(session)
-                self.assertRegex(page.evaluate(shown), "^" + wide % self.YEAR + "$")
+        later = datetime.datetime(2027, 1, 2, 12)
+        for session, now, wide, narrow, place in (
+                ("2026-09-05-laps", self.NOW, "Sat 5 Sep · park · race-practice", "5 Sep · park", "park"),
+                ("2026-09-12-hall", self.NOW, "Sat 12 Sep · sports hall · race-practice, with-friends", "12 Sep · sports hall", "sports hall"),
+                ("2026-09-05-evening", self.NOW, "Sat 5 Sep · evening", "5 Sep · evening", None),
+                ("2026-09-21", self.NOW, "Mon 21 Sep", "21 Sep", None),
+                ("2025-11-02-past", self.NOW, "Sun 2 Nov 2025 · past", "2 Nov · past", None),                # another year than today's
+                ("2026-09-05-laps", later, "Sat 5 Sep 2026 · park · race-practice", "5 Sep · park", "park")):    # as this one is come January
+            with self.subTest(session=session, now=now.year):
+                page = self.open(session, now=now)
+                self.assertEqual(page.evaluate(shown), wide)
                 self.assertEqual(page.evaluate(dot), self.color(place, page))
                 self.assertEqual(page.get_attribute("#session", "data-session"), session)
                 self.assertIn(session, page.get_attribute("#session", "title"))          # the key is a hover away
-                page = self.open(session, PHONE)
-                self.assertRegex(page.evaluate(shown), "^" + narrow % self.YEAR + "$")
+                page = self.open(session, PHONE, now)
+                self.assertEqual(page.evaluate(shown), narrow)
                 page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
                 box = page.evaluate("""() => { const l = $('#session .lbl'), r = q => document.querySelector(q).getBoundingClientRect();
                     return {text: [l.scrollWidth, l.clientWidth], head: r('header').height, btn: r('#session').toJSON(), status: r('#status').width, gear: r('#toConfig').right,
@@ -1457,7 +1463,7 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => S.session === '2026-09-05-laps'")
         self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
         self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
-        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 5 Sep%s · park · race-practice$" % self.YEAR)
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 5 Sep · park · race-practice")
         page.wait_for_function("() => new URL(location).searchParams.get('session') === '2026-09-05-laps'")   # a reload comes back here
         self.assertEqual(page.evaluate("() => localStorage.getItem('acro.session')"), "2026-09-05-laps")
         # a month with more sessions than the list shows at once: the day's row is brought into view
@@ -1560,9 +1566,10 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(month(), "March 2026")
         page.click("#pkYearMonths span[data-m='9']")
         self.assertEqual(month(), "October 2026")
-        today = page.evaluate("() => { const n = new Date(); PK.y = n.getFullYear(); PK.m = n.getMonth(); pkRender(); return [...document.querySelectorAll('.pk-day.today')].map(d => d.textContent.trim()).concat(String(n.getDate())); }")
-        self.assertEqual(today[0], today[1], today)                                       # today has its mark
-        self.assertEqual(len(today), 2, today)
+        # today is the pilot's day, not Greenwich's: half past midnight in Amsterdam is still the day before there
+        night = {**DESKTOP, "timezone_id": "Europe/Amsterdam"}
+        page = self.pick("2026-10-13-phone", night, datetime.datetime(2026, 10, 20, 22, 30, tzinfo=datetime.timezone.utc))
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('.pk-day.today')].map(d => d.textContent.trim())"), ["21"])
 
     def test_a_press_between_the_years_squares_lands_on_a_day(self):
         """The year's squares leave no dead ground between them: a press on the gap beside a square or under it is a
@@ -1651,7 +1658,7 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual((got["place"], got["tags"], got["note"]), ("field", ["windy", "with-friends"], "first pack was the good one"))
         self.assertIn("field", [p["name"] for p in self.api.places()])                    # a place from now on
         self.assertEqual((row()["place"], row()["tags"], row()["sel"]), ("field", ["windy", "with-friends"], True))
-        self.assertRegex(page.inner_text("#session .lbl"), "^Sun 27 Sep%s · field · windy, with-friends$" % self.YEAR)
+        self.assertEqual(page.inner_text("#session .lbl"), "Sun 27 Sep · field · windy, with-friends")
         self.assertEqual(page.evaluate("() => getComputedStyle($('#session .pdot')).backgroundColor"), self.color("field"))
         self.assertEqual(page.evaluate("() => [$('#snote').textContent, S.place, S.note]"), ["first pack was the good one", "field", "first pack was the good one"])
         self.assertEqual(page.evaluate("() => document.querySelector('#pkChips [data-place=field] .n').textContent"), "1")
@@ -1680,7 +1687,7 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(len(posts), 1, posts)
         self.assertEqual(self.api.load(s)["tags"], ["windy"])
         self.assertEqual(page.evaluate("() => [S.session, S.tags, PK.open]"), ["2026-09-12-hall", ["race-practice", "with-friends"], True])
-        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 12 Sep%s · sports hall · race-practice, with-friends$" % self.YEAR)
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 12 Sep · sports hall · race-practice, with-friends")
 
     def test_a_new_date_moves_the_session(self):
         """The date in the form is the session's day: another one renames it (its key begins with its date), the
@@ -1697,7 +1704,7 @@ class PlayerTest(unittest.TestCase):
         names = [s["session"] for s in self.api.sessions()]
         self.assertTrue(new in names and old not in names, names)
         self.assertTrue((self.data / "videos" / new / "2026-09-28_001.mp4").exists())
-        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 29 Aug%s · redate$" % self.YEAR)
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 29 Aug · redate")
         self.assertEqual(page.get_attribute("#session", "data-session"), new)
 
     def test_rename_from_the_picker_is_about_that_session(self):

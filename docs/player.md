@@ -16,8 +16,8 @@ play.
 
 ## Picking a session
 
-The button in the header says the session on screen: its day, its place and its tags. On a phone it says the day and
-the place. It opens the picker.
+The button in the header says the session on screen: its day (with the year, when that is not this one), its place
+and its tags. On a phone it says the day and the place. It opens the picker.
 
 ![The session picker: the year as a strip, the month as a calendar with a dot a session, the month's sessions beside it](picker.png)
 
