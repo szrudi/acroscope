@@ -44,10 +44,12 @@ none, nor does one whose clips all failed to encode.
 3. Recorded: attached to the session, and noted as the batch's.
 4. Its name on the server's side removed.
 
-- A log that is in `blackbox/` already, byte for byte, is kept once: the batch is given the one there.
+- A log that is in `blackbox/` already under its name or a counter of it (`<name>-2.bbl`), byte for byte, is kept
+  once: the batch is given the one there. The same dump under another name is kept again.
 - The bytes are compared as the log comes in. The take renames the push user's own file, so a writer they kept
   open across it can still change a log after it was kept once.
 - Two of a batch's logs that come to one file in `blackbox/` are both noted as the batch's.
+- The second of them is not attached again: one the pilot took out of the session stays out.
 - Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
 - Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
 - The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.
