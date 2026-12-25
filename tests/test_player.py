@@ -1899,8 +1899,12 @@ class PlayerTest(unittest.TestCase):
             self.assertNotEqual(page.inner_text("#pkFacts"), "no sessions")
             page.keyboard.press("Escape")
             page.unroute("**/api/sessions")
+            page.evaluate("() => loadList()")                                             # a good one between: the next complaint is the next one's
+            self.assertIsNone(page.evaluate("() => PK.stale"))
+        page.route("**/api/places", lambda r: r.abort())                                  # the places alone: the list is a fresh one
         page.click("#session")
-        page.wait_for_function("() => !document.querySelector('#pkList .pk-stale')")
+        page.evaluate("() => loadList()")
+        self.assertEqual((page.evaluate("() => PK.stale"), page.evaluate("() => PLACES.length > 1")), (None, True))
         self.assertEqual([r["s"] for r in self.rows(page)], month)
 
     def test_an_open_form_keeps_what_was_typed(self):
@@ -2119,6 +2123,18 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => !PK.edit")
         self.assertEqual(self.said(moved)[2], "typed since")
         self.assertIn(moved, [r["s"] for r in self.rows(page)])
+
+    def test_the_decoding_poll_outlives_an_error(self):
+        """While logs decode the page asks again and again. An error or no answer on the way does not end that; the
+        session gone does."""
+        page = self.open("2026-09-12-hall")
+        asks = """async () => { S.arms_pending = ['x.bbl']; clearTimeout(window._poll); window._poll = null; await refreshSession(); const on = window._poll !== null; clearTimeout(window._poll); return on; }"""
+        for answer, goes_on in ((lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "database is locked"}'), True), (lambda r: r.abort(), True),
+                                (lambda r: r.fulfill(status=404, content_type="application/json", body='{"error": "2026-09-12-hall: no such session"}'), False)):
+            page.route("**/api/session/2026-09-12-hall", answer)
+            self.assertEqual(page.evaluate(asks), goes_on)
+            page.unroute("**/api/session/2026-09-12-hall")
+        self.assertEqual(page.evaluate("() => S.session"), "2026-09-12-hall")
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""

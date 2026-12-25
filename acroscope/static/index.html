@@ -380,9 +380,13 @@ async function loadSession(name, wantClip) {
 
 async function refreshSession() {
   const name = S.session, keep = clip;
-  const n = await api('/api/session/' + encodeURIComponent(name));
+  const n = await api('/api/session/' + encodeURIComponent(name)).catch(e => ({error: 'no answer from acroscope: ' + e.message}));
   if (S.session !== name) return;
-  if (n.error) { $('#status').textContent = `${name}: ${n.error}`; return; }
+  if (n.error) {
+    $('#status').textContent = `${name}: ${n.error}`;
+    if (((S.arms_pending || []).length || S.probe_pending) && !/no such session/.test(n.error)) window._poll = setTimeout(refreshSession, 8000);   // what was awaited may still come
+    return;
+  }
   S = n; armLen = {}; for (const a of S.arms || []) armLen[a.bbl + '#' + a.index] = a;
   const pending = (S.arms_pending || []).length || S.probe_pending;
   $('#status').textContent = pending ? 'decoding blackbox in the background…' : '';
@@ -478,7 +482,7 @@ let listAsked = 0;
 async function loadList() {
   const n = ++listAsked, get = p => api(p).catch(e => ({error: e.message})), [l, p] = await Promise.all([get('/api/sessions'), get('/api/places')]);
   if (n === listAsked) {                                                 // an answer overtaken by a later question is older than what is here
-    PK.stale = l.error || p.error || null;                               // no list came: the one from before stays
+    PK.stale = l.error || null;                                          // no list came: the one from before stays
     if (Array.isArray(l)) SESSIONS = l;
     if (Array.isArray(p)) PLACES = p;
   }
