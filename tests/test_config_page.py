@@ -725,8 +725,8 @@ class ConfigPageTest(unittest.TestCase):
         page.wait_for_selector("[data-tn=hover]")
         t = self.api.tags()
         self.assertIn(("hover", "cruise"), [(x["name"], x["category"]) for x in t["tags"]])
-        page.locator("[data-tn=hover] [data-tcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
-        page.wait_for_function("() => document.querySelector('[data-tn=hover] [data-tcolor]').value === '#112233'")
+        with page.expect_response(lambda r: r.request.method == "POST"):
+            page.locator("[data-tn=hover] [data-tcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
         self.assertEqual(next(x["color"] for x in self.api.tags()["tags"] if x["name"] == "hover"), "#112233")
         page.click("[data-tn=hover] [data-tdel]")
         page.wait_for_function("() => !document.querySelector('[data-tn=hover]')")
