@@ -174,6 +174,115 @@ class UploaderTest {
         assertEquals(emptyList(), drop.calls)
     }
 
+    /** An uploader that says what it does, and what it said. */
+    private val said = mutableListOf<String>()
+    private fun telling(server: Drop = drop) = Uploader(store, { said += it }) { server }
+
+    @Test
+    fun `a run says what waits, each file it sends by name and size, what the server made of the batch, and how it ended`() {
+        paired()
+        batch(a, "whoop race", "VID00002.mov" to 2000, "x.bbl" to 5, "VID00001.mov" to 1000)
+        batch(b, "park", "VID00003.mov" to 30)
+        assertEquals(UploadResult.Done(2), telling().run())
+        assertEquals(listOf("upload run: 2 batches wait, 3.0 kB",
+            "batch $a: 3 files to send, 3.0 kB", "sending x.bbl (5 B)", "sending VID00001.mov (1.0 kB)", "sending VID00002.mov (2.0 kB)", "batch $a handed in: the server has it as pending",
+            "batch $b: 1 file to send, 30 B", "sending VID00003.mov (30 B)", "batch $b handed in: the server has it as pending",
+            "upload run ended: everything is up, 2 batches handed in"), said)
+        assertTrue(said.none { "whoop race" in it || "park" in it }, said.toString())      // a batch by its id: where it was flown is not the log's to tell
+    }
+
+    @Test
+    fun `a run says how it ended when it did not go through, with what the server answered`() {
+        batch(a, "park", "VID00001.mov" to 10)
+        telling().run()
+        assertEquals(listOf("upload run ended: not paired with a server"), said)
+        paired()
+        fun ending(fail: IOException): String {
+            said.clear()
+            drop.failAt = { if (it.startsWith("upload")) fail else null }
+            telling().run()
+            assertEquals("sending VID00001.mov (10 B)", said[said.size - 2])           // the file it was at
+            return said.last()
+        }
+        assertEquals("upload run ended: the server refused (507): the drop is full", ending(DropException(507, "the drop is full")))
+        assertEquals("upload run ended: the server refused (401): this door takes a paired device's token", ending(DropException(401, "this door takes a paired device's token")))
+        assertEquals("upload run ended: the server could not be reached: connection reset", ending(IOException("connection reset")))
+        assertEquals("upload run ended: stopped, what went up stays", ending(DropStopped()))
+        drop.failAt = { null }
+        said.clear()
+        File(store.dir(a), "VID00001.mov").delete()
+        assertTrue(telling().run() is UploadResult.Broken)
+        assertEquals(listOf("upload run: 1 batch waits, 10 B", "batch $a: VID00001.mov is not on the phone as it was collected (10 B then, 0 B now)", "upload run ended: a batch is not what was collected, nothing of it was handed in"), said)
+        said.clear()
+        store.update { it.copy(batches = emptyList()) }
+        assertEquals(UploadResult.Done(0), telling().run())
+        assertEquals(listOf("upload run: nothing waits", "upload run ended: nothing to send"), said)
+    }
+
+    @Test
+    fun `a file the server has part of is said to go on from there`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 3000, "VID00002.mov" to 500, "VID00003.mov" to 700)
+        val partly = object : Drop by drop {
+            override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
+                progress(when (name) { "VID00001.mov" -> 1200L; "VID00002.mov" -> 500L; else -> 0L })   // where the server has it
+                progress(file.length())
+                drop.upload(batch, name, file, {}, stop)
+            }
+        }
+        telling(partly).run()
+        assertEquals(listOf("sending VID00001.mov (3.0 kB)", "VID00001.mov goes on from 1.2 kB", "sending VID00002.mov (500 B)", "sending VID00003.mov (700 B)"),
+            said.filter { "VID0000" in it })
+    }
+
+    @Test
+    fun `a batch whose commit answer was lost is said to be found handed in`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10)
+        drop.loseAnswer = true
+        telling().run()
+        assertEquals("upload run ended: the server could not be reached: connection reset", said.last())
+        drop.loseAnswer = false
+        said.clear()
+        assertEquals(UploadResult.Done(1), telling().run())
+        assertEquals("batch $a was handed in before, its answer lost: the server has it as pending", said[said.size - 2])
+    }
+
+    @Test
+    fun `what the server says of a batch handed in is said when it changes, and that the phone's copy went`() {
+        paired()
+        batch(a, "park", "VID00001.mov" to 10, "x.bbl" to 5)
+        batch(b, "park", "VID00002.mov" to 10)
+        telling().run()
+        said.clear()
+        telling().refresh()
+        assertEquals(emptyList(), said)                                          // still pending: nothing new to say
+        drop.statuses[a] = ServerStatus("running")
+        drop.statuses[b] = ServerStatus("failed", error = "VID00002.mov: no video stream")
+        telling().refresh()
+        assertEquals(listOf("the server says of batch $a: running", "the server says of batch $b: failed: VID00002.mov: no video stream"), said)
+        said.clear()
+        telling().refresh()
+        assertEquals(emptyList(), said)
+        drop.statuses[a] = ServerStatus("done", session = "2026-12-12-park", clips = listOf("2026-12-12_001"), logs = listOf("x.bbl"), place = "park")
+        telling().refresh()
+        assertEquals(listOf("the server says of batch $a: done (1 clip, 1 log); the phone's copy of it is deleted"), said)
+        said.clear()
+        drop.statuses[a] = drop.statuses[a]!!.copy(gone = listOf("VID00001.mov"))
+        telling().refresh()
+        assertEquals(listOf("the server says of batch $a: done (1 clip, 1 log; 1 deleted since)"), said)
+        said.clear()
+        telling().retry(b)
+        assertEquals(listOf("asked the server to try batch $b again: it has it as pending"), said)
+    }
+
+    @Test
+    fun `a pairing is said by the server's host name, never by its code`() {
+        val code = "acroscope://pair?url=https%3A%2F%2Fdrop.example.org%3A8443%2Fx&token=" + "t".repeat(43)
+        telling().pair(Pairing.parse(code))
+        assertEquals(listOf("paired with drop.example.org"), said)
+    }
+
     @Test
     fun `nothing pending only asks how the committed ones are doing`() {
         paired()

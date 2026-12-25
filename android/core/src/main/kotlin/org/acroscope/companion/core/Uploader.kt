@@ -35,16 +35,35 @@ sealed interface UploadResult {
  * Collecting goes on while a run sends: a file that joins a batch before it is closed goes up with it, one that
  * comes later starts another batch, which the same run sends after it. A batch is closed only once every file it
  * holds is up, and its manifest is what it holds then.
+ *
+ * What a run does goes to `log` (the app's [ActivityLog]): what waits, each file by name and size, what the server
+ * made of a batch, how the run ended. A batch is said by its id, never by where it was flown.
  */
-class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
+class Uploader(private val store: Store, private val log: (String) -> Unit = {}, private val drop: (Pairing) -> Drop) {
     /** One run at a time: the button, the job by itself and a run asked for twice would send the same files. */
     private val running = ReentrantLock()
 
     private class Broken(message: String) : Exception(message)
 
     fun run(progress: (UploadProgress) -> Unit = {}, stop: () -> Boolean = { false }): UploadResult = running.withLock {
+        send(progress, stop).also { result ->
+            log("upload run ended: " + when (result) {
+                is UploadResult.Done -> if (result.batches == 0) "nothing to send" else "everything is up, ${count(result.batches, "batch", "es")} handed in"
+                UploadResult.NotPaired -> "not paired with a server"
+                UploadResult.Stopped -> "stopped, what went up stays"
+                is UploadResult.Unreachable -> "the server could not be reached: ${result.message}"
+                is UploadResult.Refused -> "the server refused (${result.status}): ${result.message}"
+                is UploadResult.Broken -> "a batch is not what was collected, nothing of it was handed in"
+            })
+        }
+    }
+
+    private fun count(n: Int, one: String, more: String = "s") = "$n $one${if (n == 1) "" else more}"
+
+    private fun send(progress: (UploadProgress) -> Unit, stop: () -> Boolean): UploadResult {
         val pairing = store.now.settings.pairing ?: return UploadResult.NotPaired
         store.update { s -> s.copy(batches = s.batches.filterNot { it.stage == Stage.PENDING && it.items.isEmpty() }) }
+        store.now.pending.let { p -> log(if (p.isEmpty()) "upload run: nothing waits" else "upload run: ${p.size} batch${if (p.size == 1) " waits" else "es wait"}, ${Format.bytes(p.sumOf { it.bytes })}") }
         for (b in store.now.pending) for (i in b.items) broken(b, i)?.let { return UploadResult.Broken(it) }
         val sent = mutableMapOf<String, MutableSet<Item>>()
         var before = 0L
@@ -56,6 +75,7 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
         fun handIn(server: Drop, id: String): Boolean {
             val mine = sent.getOrPut(id) { mutableSetOf() }
             var named = false
+            var rounds = 0
             while (true) {
                 // what is left to send, and the close when nothing is, decided in one change of the state: a file
                 // placed by a collect comes before it (and is sent) or after it (and starts another batch)
@@ -72,6 +92,9 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                 fun held(i: Item) = store.now.batch(id)?.items?.contains(i) == true                  // not taken out meanwhile
                 if (stop()) throw DropStopped()                                                      // told before a batch begins: the server hears nothing of it
                 for (i in inOrder) if (held(i)) broken(batch, i)?.let { throw Broken(it) }            // nor of one that is not what was collected
+                inOrder.filter { held(it) }.takeIf { it.isNotEmpty() }?.let { going ->
+                    log("batch $id: ${count(going.size, if (rounds++ == 0) "file" else "more file")} to send, ${Format.bytes(going.sumOf { it.size })}")
+                }
                 if (!named && inOrder.any { held(it) }) {                                             // once a run, and for a batch that still holds something; the one that counts goes last
                     server.put(id, Names.SIDECAR, batch.sidecar(store.now.settings.device).toByteArray())
                     named = true
@@ -88,7 +111,13 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                     broken(batch, i)?.let { throw Broken(it) }
                     val base = before
                     val all = total()
-                    server.upload(id, i.name, File(store.dir(id), i.name), { progress(UploadProgress(id, i.name, base + it, all)) }, stop)
+                    log("sending ${i.name} (${Format.bytes(i.size)})")
+                    var asked = false                                                                // the first word is where the server has the file
+                    server.upload(id, i.name, File(store.dir(id), i.name), {
+                        if (!asked && it > 0 && it < i.size) log("${i.name} goes on from ${Format.bytes(it)}")
+                        asked = true
+                        progress(UploadProgress(id, i.name, base + it, all))
+                    }, stop)
                     before += i.size
                     mine += i
                 }
@@ -98,6 +127,7 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
             server.put(id, Names.SIDECAR, sidecar)
             val status = server.commit(id, now.items.associate { it.name to it.size } + (Names.SIDECAR to sidecar.size.toLong()))
             store.updateBatch(id) { it.copy(stage = Stage.COMMITTED, server = status) }
+            log("batch $id handed in: the server has it as ${status.status}")
             return true
         }
 
@@ -116,6 +146,7 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
                     if (e.status != 409) throw e
                     val status = server.batches()[b.id] ?: throw e
                     store.updateBatch(b.id) { it.copy(stage = Stage.COMMITTED, server = status) }
+                    log("batch ${b.id} was handed in before, its answer lost: the server has it as ${status.status}")
                     committed++
                 }
             }
@@ -129,39 +160,61 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
         } catch (e: IOException) {
             return UploadResult.Unreachable(e.message ?: e.javaClass.simpleName)
         }
-        UploadResult.Done(committed)
+        return UploadResult.Done(committed)
     }
 
     /** Why a file of a batch cannot go up as it is: gone from the phone, or not the size it was collected with. */
-    private fun broken(b: Batch, i: Item): String? =
-        if (File(store.dir(b.id), i.name).length() != i.size) "${i.name} of ${b.session} is not on the phone as it was collected" else null
-
-    /** Ask the server how the committed batches are doing; a batch it reports done loses its copy on the phone. A
-     *  batch done before hears what became of it since (moved, merged, a clip deleted): the same one request. */
-    fun refresh() {
-        val pairing = store.now.settings.pairing ?: return
-        follow(drop(pairing))
+    private fun broken(b: Batch, i: Item): String? {
+        val now = File(store.dir(b.id), i.name).length()
+        if (now == i.size) return null
+        log("batch ${b.id}: ${i.name} is not on the phone as it was collected (${Format.bytes(i.size)} then, ${Format.bytes(now)} now)")
+        return "${i.name} of ${b.session} is not on the phone as it was collected"
     }
 
-    private fun follow(server: Drop) {
+    /** Ask the server how the committed batches are doing; a batch it reports done loses its copy on the phone. A
+     *  batch done before hears what became of it since (moved, merged, a clip deleted): the same one request. False
+     *  when there was nothing to ask about, and the server was not asked. */
+    fun refresh(): Boolean {
+        val pairing = store.now.settings.pairing ?: return false
+        return follow(drop(pairing))
+    }
+
+    private fun follow(server: Drop): Boolean {
         val asked = store.now.batches.filter { it.stage == Stage.COMMITTED || it.stage == Stage.DONE }
-        if (asked.isEmpty()) return
+        if (asked.isEmpty()) return false
         val said = server.batches()
         for (b in asked) {
             val status = said[b.id] ?: continue                                  // not this server's: leave it, files and all
+            val done = status.status == "done"
             if (b.stage == Stage.DONE) {                                         // done stays done; what it says of it now
-                if (status.status == "done" && status != b.server) store.updateBatch(b.id) { it.copy(server = status) }
+                if (done && status != b.server) {
+                    store.updateBatch(b.id) { it.copy(server = status) }
+                    log("the server says of batch ${b.id}: ${word(status)}")
+                }
                 continue
             }
-            if (status.status == "done") store.dir(b.id).deleteRecursively()
-            store.updateBatch(b.id) { it.copy(stage = if (status.status == "done") Stage.DONE else Stage.COMMITTED, server = status) }
+            if (done) store.dir(b.id).deleteRecursively()
+            store.updateBatch(b.id) { it.copy(stage = if (done) Stage.DONE else Stage.COMMITTED, server = status) }
+            if (done || status != b.server) log("the server says of batch ${b.id}: ${word(status)}" + if (done) "; the phone's copy of it is deleted" else "")
         }
+        return true
+    }
+
+    /** The server's word on a batch, for the log: how many it made of it, not where it filed them. */
+    private fun word(s: ServerStatus): String = when (s.status) {
+        "failed" -> "failed: ${s.error ?: "no reason given"}"
+        "done" -> listOfNotNull(
+            listOfNotNull(count(s.clips.size, "clip").takeIf { s.clips.isNotEmpty() }, count(s.logs.size, "log").takeIf { s.logs.isNotEmpty() }).joinToString(", ").ifEmpty { null },
+            "${s.gone.size} deleted since".takeIf { s.gone.isNotEmpty() }, "${s.short.size} too short to keep".takeIf { s.short.isNotEmpty() },
+        ).joinToString("; ").let { if (it.isEmpty()) "done" else "done ($it)" }
+        else -> s.status
     }
 
     fun retry(batch: String) {
         val pairing = store.now.settings.pairing ?: return
         val status = drop(pairing).retry(batch)
         store.updateBatch(batch) { it.copy(server = status) }
+        log("asked the server to try batch $batch again: it has it as ${status.status}")
     }
 
     /** What the next batch's place and tags may be called: the names used on this phone first, then the server's,
@@ -178,6 +231,7 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
     fun pair(pairing: Pairing): String {
         val device = drop(pairing).device()
         store.update { it.copy(settings = it.settings.copy(url = pairing.url, token = pairing.token, device = device.name)) }
+        log("paired with ${runCatching { java.net.URI(pairing.url).host }.getOrNull() ?: "a server"}")
         return device.name
     }
 }
