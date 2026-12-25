@@ -397,6 +397,14 @@ class DescribeTest(_Scratch):
         self.assertEqual(edits.describe(self.A, date="2026-10-14")["session"], self.A)      # the day it has: nothing to move
         self.assertEqual(edits.describe(self.A, note="")["note"], "")
 
+    def test_a_write_that_fails_after_the_move_takes_it_back(self):
+        sessions.store().c.execute("CREATE TRIGGER full BEFORE UPDATE OF note ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with self.assertRaises(sqlite3.Error):
+            edits.describe(self.A, place="wood", note="new", date="2026-10-20")
+        self.assertEqual(self.says(self.A), ("park", ["windy"], "as it was"))
+        self.assertFalse(sessions.store().exists("2026-10-20-a"))
+        self.assertTrue((sessions.VIDEOS_DIR / self.A / "2026-10-14_001.mp4").exists())
+
     def test_one_refused_and_nothing_is_stored(self):
         good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}
         for field, bad in (("date", "2026-10-15"), ("date", "2026-02-30"), ("date", ""), ("date", None), ("date", 5), ("note", None), ("note", 7),

@@ -100,9 +100,15 @@ def describe(session: str, **what) -> dict:
     db.described(**what)                                # all that can be refused is, before the folders move
     if not db.exists(session):
         raise FileNotFoundError(f"{session}: no such session")
+    was = session
     if date is not KEEP and date != db.load(session)["date"]:
         session = set_date(session, date)["session"]
-    db.describe(session, **what)
+    try:
+        db.describe(session, **what)
+    except Exception:
+        if session != was:
+            rename_session(session, was)
+        raise
     s = sessions.load(session)
     return {k: s[k] for k in ("session", "date", "place", "tags", "note")}
 
