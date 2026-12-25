@@ -13,6 +13,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -188,6 +189,22 @@ class Db:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("PRAGMA foreign_keys=ON")
         return c
+
+    @contextmanager
+    def _whole(self):
+        """The writes inside it all, or none of them. The write lock first: a read-then-write transaction cannot wait
+        out a concurrent commit. Inside another one it is part of that one."""
+        if self.c.in_transaction:
+            yield
+            return
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.c.execute("COMMIT")
+        except BaseException:
+            if self.c.in_transaction:                      # SQLite ends some itself (a full disk): the error is the one to tell
+                self.c.execute("ROLLBACK")
+            raise
 
     def _migrate(self) -> None:
         """Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS does not add them)."""
@@ -426,81 +443,91 @@ class Db:
         before = [n for n, p in day.items() if not p and whole and n.casefold() == f"{date}-{slug(where)}".casefold()]
         return {"session": before[0] if before else own if said or old in elsewhere else old, "place": where}
 
-    def arrive(self, session: str, place=None, tags=None, note=None, batch: str | None = None, made: str | None = None) -> None:
-        """What a batch says of the session it joined, taken more carefully than the pilot's own word:
-        - its place only when the session has none;
+    @contextmanager
+    def arriving(self, session: str, **said):
+        """What a batch writes that may make `session`, and what it says of it (`arrive`), in one transaction: ingest
+        takes a file whose record failed again from the start."""
+        with self._whole():
+            yield
+            self._arrive(session, **said)
+
+    def arrive(self, session: str, **said) -> None:
+        """What a batch says of the session it joined (`place`, `tags`, `note`), taken more carefully than the pilot's
+        own word:
+        - its place when the session has none and no batch gave it one before (then the pilot took it off);
         - its tags added to the ones there (TAGS_MAX in all; a tag in another case is the same tag);
         - its note on a line of its own unless it is there already (what fits in NOTE_MAX; what is there is never cut).
         What could not be a label is left out, and a session that is not there is not made.
 
         A `batch` says it once: asked again (its next clip, a retry) nothing changes, so what the pilot changed
-        meanwhile stays. A device says its day's words whole with every batch, so a later batch of the same device in
-        the same session, `made` on the same day, is that word brought up to date: what the device said before and no
-        longer says goes, what it says anew joins, and what it says again stays as the pilot left it. A batch older
-        than the last one taken says nothing more."""
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
-            self._arrive(session, as_label(place), tags, note, batch, made)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
+        meanwhile stays. A device says its words whole with every batch, so a later batch of the same device in the
+        same session, `made` on the same day, is that word brought up to date: what the device gave the session and no
+        longer says goes, what it says anew joins, and what it says again stays as the pilot left it. `day` is
+        {tags, note} of the day where the batch's own were put right on the device: the day's are what the next batch
+        is compared with. A batch older than the last one taken says nothing more."""
+        with self._whole():
+            self._arrive(session, **said)
 
-    def _arrive(self, session: str, place: str | None, tags, note, batch: str | None, made: str | None) -> None:
+    def _arrive(self, session: str, place=None, tags=None, note=None, batch: str | None = None, made: str | None = None, day: dict | None = None) -> None:
+        def labels(said) -> list[str]:
+            ok = [t for t in map(as_label, said if isinstance(said, list) else []) if t]
+            return [t for i, t in enumerate(ok) if t.casefold() not in {x.casefold() for x in ok[:i]}]
+
+        def text(said) -> str:                                          # half a character: no database holds it
+            said = said.strip() if isinstance(said, str) else ""
+            return "" if any(0xD800 <= ord(c) <= 0xDFFF for c in said) else said[:NOTE_MAX].rstrip()
+
+        def keys(tags) -> set[str]:
+            return {t.casefold() for t in tags}
         r = self.c.execute("SELECT place, tags, note FROM sessions WHERE name = ?", (session,)).fetchone()
-        if r is None:
+        done = self._said(batch) if batch else {}
+        if r is None or "tags" in done:                                 # no session, or its words were taken
             return
-        labels = [t for t in map(as_label, tags if isinstance(tags, list) else []) if t]
-        tags = [t for i, t in enumerate(labels) if t.casefold() not in {x.casefold() for x in labels[:i]}]
-        note = note.strip() if isinstance(note, str) else ""
-        note = "" if any(0xD800 <= ord(c) <= 0xDFFF for c in note) else note[:NOTE_MAX].rstrip()     # half a character: no database holds it
-        said, last = self._said(batch) if batch else {}, {}
-        if "tags" in said:                                              # its words were taken
-            return
-        device = batch and self.c.execute("SELECT device FROM batches WHERE id = ?", (batch,)).fetchone()
-        if device and device["device"]:
-            for b in self.c.execute("SELECT id FROM batches WHERE session = ? AND device = ? AND said IS NOT NULL ORDER BY id", (session, device["device"])).fetchall():
-                other = self._said(b["id"])
-                if "tags" in other and other.get("made") == made:
-                    last = {"id": b["id"], **other}
-        words = {"place": place, "tags": tags, "note": note, "made": made}
-        if last and last["id"] > batch:                                 # a later word was taken: this one is old
-            self._say(batch, {**said, **words, "gave": [], "wrote": ""})
-            return
+        place, tags, note = as_label(place), labels(tags), text(note)
+        day = {"tags": labels(day.get("tags")), "note": text(day.get("note"))} if day else {"tags": tags, "note": note}
+        device = self.c.execute("SELECT device FROM batches WHERE id = ?", (batch,)).fetchone() if batch else None
+        taken = [(b["id"], b["device"], json.loads(b["said"])) for b in
+                 self.c.execute("SELECT id, device, said FROM batches WHERE session = ? AND said IS NOT NULL ORDER BY id", (session,))]
+        taken = [b for b in taken if "tags" in b[2]]
+        mine = [b for b in taken if device and device["device"] and b[1] == device["device"] and b[2]["made"] == made]
+        last = mine[-1][2] if mine else {"day": {"tags": [], "note": ""}, "gave": [], "wrote": ""}
+        words = {"place": place, "tags": tags, "note": note, "day": day, "made": made, "gave": [], "wrote": ""}
+        if mine and mine[-1][0] > batch:                                # a later word was taken: this one is old
+            return self._say(batch, {**done, **words})
         what = {}
-        if place and not r["place"] and place.casefold() != (last.get("place") or "").casefold():      # said before, and gone since: the pilot took it off
+        if place and not r["place"] and not any(b[2]["place"] for b in taken):
             what["place"] = place
-        now_, was = {t.casefold() for t in tags}, {t.casefold() for t in last.get("tags", [])}
-        gave = {t.casefold() for t in last.get("gave", [])}             # the tags that came from the device, not from the pilot
-        before = json.loads(r["tags"] or "[]")
-        have = [t for t in before if t.casefold() not in gave or t.casefold() in now_]
-        there = {t.casefold() for t in have}
-        more = [t for t in tags if t.casefold() not in there | was][:max(0, TAGS_MAX - len(have))]
+        before, gave = json.loads(r["tags"] or "[]"), keys(last["gave"])
+        have = [t for t in before if t.casefold() not in gave or t.casefold() in keys(tags)]
+        known = keys(have) | (keys(day["tags"]) & keys(last["day"]["tags"]))      # said before and not there: the pilot took it off
+        more = [t for t in tags if t.casefold() not in known][:max(0, TAGS_MAX - len(have))]
         if have + more != before:
             what["tags"] = have + more
         if what:
             self.describe(session, **what)
-        own, was_, wrote = r["note"] or "", last.get("note", ""), last.get("wrote", "")
-        stands, most = note, max(NOTE_MAX, len(own))
-        new = renote(own, was_, wrote, stands)
-        if len(new) > most:                                             # only as much of its end as there is room for
-            stands = note[:max(0, len(note) - (len(new) - most))].rstrip()
-            new = renote(own, was_, wrote, stands) if stands else own
-            if len(new) > most or not stands:
-                new, stands = own, wrote
+        own, was, wrote = r["note"] or "", last["day"]["note"], last["wrote"]
+        new, put, most = own, note, max(NOTE_MAX, len(own))
+        if not (note == day["note"] == was):
+            new = renote(own, was, wrote, put)
+            if len(new) > most:                                         # only as much of its end as there is room for
+                put = note[:max(0, len(note) - (len(new) - most))].rstrip()
+                new = renote(own, was, wrote, put) if put else own
+                new = new if len(new) <= most else own
         if new != own:
             self.set_note(session, new)
         if batch:
-            words["gave"] = [t for t in have if t.casefold() in gave] + more
+            words["gave"] = [t for t in have if t.casefold() in gave] + [t for t in more if t.casefold() in keys(day["tags"])]
+            # what of the day's note stands there because the device put it there: the next word takes its place
+            stands = put if new != own and note == day["note"] else wrote
             words["wrote"] = stands if stands and f"\n{stands}\n" in f"\n{new}\n" else ""
-            self._say(batch, {**said, **words})
+            self._say(batch, {**done, **words})
 
     def _said(self, batch: str) -> dict:
         r = self.c.execute("SELECT said FROM batches WHERE id = ?", (batch,)).fetchone()
         return json.loads(r["said"]) if r and r["said"] else {}
 
     def _say(self, batch: str, said: dict) -> None:
-        self.c.execute("UPDATE batches SET said = ? WHERE id = ?", (json.dumps(said, ensure_ascii=False), batch))
+        self.c.execute("UPDATE batches SET said = ? WHERE id = ?", (json.dumps(said), batch))
 
     # ---- clips and logs ---------------------------------------------------------------------------------------
 
@@ -987,29 +1014,19 @@ class Db:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
         clips: the retry's size check passes a log no longer in the batch), in one transaction."""
         self.ensure_session(session)
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._whole():
             self.attach(session, bbl)
             self.add_batch_clip(batch, source, bbl, session)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
                         **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._whole():
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def expired_originals(self, before: str) -> list[tuple[str, str, str]]:
         return [(r["session"], r["file"], r["original"]) for r in self.c.execute(

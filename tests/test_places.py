@@ -328,7 +328,7 @@ class ArrivalTest(unittest.TestCase):
         self.db.set_note(key, "very windy")
         self.assertEqual(self.batch("b1", key, **words), (None, ["race"], "very windy"))
         self.assertEqual(self.batch("b2", key, **words), (None, ["race"], "very windy"))     # nor does the next batch that says the same
-        self.assertEqual(self.batch("b3", key, device="other", **words), ("park", ["race", "test"], "very windy\nwindy"))   # another device's word is its own
+        self.assertEqual(self.batch("b3", key, device="other", **words), (None, ["race", "test"], "very windy\nwindy"))     # another device's tags and note are its own; the place was said here, and taken off
 
     def test_a_batch_whose_session_is_not_there_yet_says_it_when_it_is(self):
         self.db.set_batch("b1")
@@ -358,6 +358,39 @@ class ArrivalTest(unittest.TestCase):
         self.db.set_note(key, "a\nb")
         self.batch("b3", key, note="windy")
         self.assertEqual(self.batch("b4", key)[2], "a\nb")
+
+    def test_what_was_put_right_in_one_batch_is_not_taken_for_the_day(self):
+        """The app says a batch's own words, and the day's beside them where they differ (`day_tags`, `day_note`): the
+        next batch of that day, with the day's words as they were, undoes nothing."""
+        key = self.made("2026-10-04-s0123456789")
+        day = {"tags": ["race"], "note": "windy"}
+        self.assertEqual(self.batch("b1", key, tags=["race", "mine"], note="crash on lap 3", day=day)[1:], (["race", "mine"], "crash on lap 3"))
+        self.assertEqual(self.batch("b2", key, **day)[1:], (["race", "mine"], "crash on lap 3"))
+        self.assertEqual(self.batch("b3", key, tags=["race"], note="windy\nnew props")[1:], (["race", "mine"], "crash on lap 3\nnew props"))
+        key = self.made("2026-10-04-s1111111111")
+        self.batch("c1", key, **day)
+        self.assertEqual(self.batch("c2", key, tags=[], note="calm", day=day)[1:], ([], "calm"))       # put right on the phone: the latest word
+        self.assertEqual(self.batch("c3", key, **day)[1:], ([], "calm"))
+        self.assertEqual(self.batch("c4", key, tags=["race", "gear"], note="windy", day={"tags": ["race"], "note": "windy"})[1:], (["gear"], "calm"))
+
+    def test_only_what_the_device_put_there_is_its_to_take(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.set_note(key, "windy")                                                      # the pilot's, and the device says the same
+        self.batch("b1", key, note="windy")
+        self.assertEqual(self.batch("b2", key)[2], "windy")
+        key = self.made("2026-10-04-s1111111111")
+        self.batch("c1", key, device="a", note="windy")
+        self.batch("c2", key, device="b", note="windy")
+        self.assertEqual(self.batch("c3", key, device="b")[2], "windy")
+        self.assertEqual(self.batch("c4", key, device="a", note="calm")[2], "calm")
+
+    def test_a_note_cut_to_fit_is_still_the_devices(self):
+        key = self.made("2026-10-04-s0123456789")
+        own = "x" * (dbmod.NOTE_MAX - 6)
+        self.db.set_note(key, own)
+        self.assertEqual(self.batch("b1", key, note="windy day")[2], own + "\nwindy")
+        self.batch("b2", key, note="windy day")
+        self.assertEqual(self.batch("b3", key, note="calm")[2], own + "\ncalm")
 
     def test_a_word_of_another_day_replaces_nothing(self):
         """A batch collected the day after and dated back says that day's words, or none: it adds, it takes nothing."""
@@ -511,6 +544,15 @@ class MergeTest(_Scratch):
         self.session_with_clip(b, "2026-10-14_002.mp4")
         sessions.store().describe(a, place="park")
         self.assertEqual(edits.merge_sessions(a, b)["place"], "park")
+
+    def test_a_note_both_have_is_there_once(self):
+        """Two batches of one day said the same of two places: merged, it is not said twice."""
+        a, b, c = "2026-10-14-a", "2026-10-14-b", "2026-10-14-c"
+        for i, (s, note) in enumerate(((a, "windy"), (b, "windy"), (c, "windy, cold"))):
+            self.session_with_clip(s, f"2026-10-14_00{i + 1}.mp4")
+            sessions.store().set_note(s, note)
+        self.assertEqual(edits.merge_sessions(a, b)["note"], "windy")
+        self.assertEqual(edits.merge_sessions(c, b)["note"], "windy\nwindy, cold")
 
 
 class CliTest(_Scratch):

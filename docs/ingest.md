@@ -27,6 +27,7 @@ A batch gets there from the laptop's import script, or from a paired device thro
 | `place` | where it was flown: a place's name, as the companion app says it |
 | `tags` | what the outing was: a list of names |
 | `note` | free text for the session's note |
+| `day_tags`, `day_note` | the device's tags and note of the day, said where this batch's own were put right on it |
 | `session` | a name for the session, from before places: the laptop's script and an older app say only this |
 | `imported_at` | when the batch was made, with its offset; its day stands in for a missing `date` |
 | `host` | the machine it came from |
@@ -62,14 +63,15 @@ What the session takes from its batch:
 
 | From the sidecar | What happens |
 |---|---|
-| the place | set when the session has none; a place the pilot set stays |
+| the place | set when the session has none and no batch gave it one before; a place the pilot set or took off stays so |
 | the tags | added to the session's, 20 in all at most; a tag in another case is the same tag |
 | the note | added on a line of its own unless it is there already, as much of it as fits in 2000 characters; the note that is there is never cut |
 
 - A batch says it once, with its first file: what the pilot changes in the session after that stays, whatever the
   batch still brings.
 - A batch of logs alone makes the session too, with all of this.
-- A run that stopped between a file and these words says them on its retry.
+- The file and these words are one write: a run that stops there does both on its retry.
+- A session renamed or merged while its batch is being taken takes the rest of the batch along.
 
 A device says its day's tags and note whole with every batch. A later batch of the same device in the same session,
 put together on the same day (`imported_at`), brings them up to date:
@@ -81,6 +83,8 @@ put together on the same day (`imported_at`), brings them up to date:
 | the note changed | takes the place of what the device said before |
 | nothing | nothing |
 
+- What was put right in one batch on the device is that batch's: `day_tags` and `day_note` say what the day's were, and
+  the next batch is compared with those.
 - What the pilot changed in the session meanwhile stays: a tag taken off there does not come back, and of a note
   rewritten there only the device's new lines join.
 - A batch older than the last one taken changes nothing.

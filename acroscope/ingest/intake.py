@@ -58,10 +58,8 @@ def sidecar(d: Path) -> dict:
         raise ValueError(f"import.json: {e}") from None
     if not isinstance(sc, dict):
         raise ValueError("import.json: not an object")
-    out = {k: v for k, v in sc.items() if isinstance(v, str)}                # words; and one list of words, the tags
-    if isinstance(sc.get("tags"), list):
-        out["tags"] = [t for t in sc["tags"] if isinstance(t, str)]
-    return out
+    lists = {k: [t for t in sc[k] if isinstance(t, str)] for k in ("tags", "day_tags") if isinstance(sc.get(k), list)}
+    return {**{k: v for k, v in sc.items() if isinstance(v, str)}, **lists}         # words, and two lists of words
 
 
 def manifest(d: Path) -> dict:

@@ -763,7 +763,7 @@ clock.fix_clock = fix""")
         (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["race"], "note": "windy"}))
         (b / ".done").write_text("")
         quiet = "ingest._cli = lambda *a: 0"
-        r = self.run_patched("b0", quiet + "\nfrom acroscope.store.db import Db\ndef dies(*a, **k): raise OSError('database is locked')\nDb.arrive = dies")
+        r = self.run_patched("b0", quiet + "\nfrom acroscope.store.db import Db\ndef dies(*a, **k): raise OSError('database is locked')\nDb._arrive = dies")
         self.assertNotEqual(r.returncode, 0)
         db = Db(self.root / "t.db")
         db.retry_batch("b0")
@@ -772,6 +772,31 @@ clock.fix_clock = fix""")
         (s,) = db.sessions()
         s = db.load(s["session"])
         self.assertEqual((s["place"], s["tags"], s["note"], s["blackbox"]), ("park", ["race"], "windy", ["BTFL_first.bbl"]))
+
+    def test_a_session_renamed_while_its_batch_is_taken(self):
+        """#127: minutes pass between two clips, and the pilot renames the session: the next clip goes where the first
+        went, and no session is made again under the old key."""
+        b = self.two_clip_batch("b0")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["race"], "imported_at": "half \ud83d"}))
+        (b / ".done").write_text("")
+        r = self.run_patched("b0", """ingest._cli = lambda *a: 0
+from acroscope.store import edits, sessions
+real, n = encode.compress, [0]
+def compress(src, dst, pct=None):
+    n[0] += 1
+    if n[0] == 2:
+        (s,) = sessions.store().sessions()
+        edits.rename_session(s["session"], "2026-10-11-renamed")
+    return real(src, dst, pct)
+encode.compress = compress""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-renamed"])
+        s = db.load("2026-10-11-renamed")
+        self.assertEqual((s["place"], s["tags"], len(s["videos"])), ("park", ["race"], 2))
+        for v in s["videos"]:
+            self.assertTrue((self.data / "videos" / "2026-10-11-renamed" / v["file"]).exists() and (self.data / v["original"]).exists(), v)
+        self.assertEqual([p.name for p in (self.data / "videos").iterdir()], ["2026-10-11-renamed"])
 
     def two_clip_batch(self, name: str) -> Path:
         b = self.data / "inbox" / name

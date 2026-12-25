@@ -121,12 +121,14 @@ def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
 
 def batch_plan(db, d: Path, sc: dict) -> dict:
     """Where a batch goes and what it says of the session there: {date, session, place, tags, note,
-    made}, `made` being the day it was put together, whatever day it is dated. The session is
+    made, day}, `made` being the day it was put together, whatever day it is dated, and `day` the device's tags and note
+    of that day, where the batch's own were put right. The session is
     the store's to say (`Db.arrival`): the day's session at the sidecar's place, a key of the date and an id for a
     new one; for a sidecar that says only a name, the key `batch_date_session` gives."""
     date = batch_date_session(d, sc)[0]
     return {"date": date, **db.arrival(date, place=sc.get("place"), name=sc.get("session")), "tags": sc.get("tags"), "note": sc.get("note"),
-            "made": (sc.get("imported_at") or "")[:10] or None}
+            "made": (sc.get("imported_at") or "")[:10] if sessions.day((sc.get("imported_at") or "")[:10]) else None,
+            "day": {"tags": sc.get("day_tags", sc.get("tags")), "note": sc.get("day_note", sc.get("note"))}}
 
 
 def planned_label(d: Path, sc: dict) -> str:
@@ -275,16 +277,19 @@ def process_batch(batch: str, log=print) -> dict:
         plan = batch_plan(db, d, sc)
         session = db.file_batch(batch, plan["session"], plan["place"])
         date = session[:10]                                              # a session's name begins with its date
-        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made")}}     # what it says of its session, once
-        if any(done_clips.values()):                                     # a run before this one filed something, and may have stopped before saying it
-            db.arrive(session, **said)
+        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made", "day")}}     # what it says of its session, once
+
+        def at() -> None:
+            """The session as it is called by now: a rename or a merge while the batch is taken takes the batch along."""
+            nonlocal session
+            session = db.file_batch(batch, session)
 
         def into() -> None:
             """The session and its folders come with the first clip kept, just before its files go into place (a
             log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
             retry with nothing left."""
-            db.ensure_session(session)                                # dated by its name, as a log's note dates it
-            db.arrive(session, **said)
+            with db.arriving(session, **said):
+                db.ensure_session(session)                            # dated by its name, as a log's note dates it
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 
@@ -308,8 +313,9 @@ def process_batch(batch: str, log=print) -> dict:
             kept = _to_blackbox(f, name)
             if kept not in logged.values():
                 source = name if name not in logged else f"{name}/{kept}"
-                db.record_log(batch, source, session, kept)
-                db.arrive(session, **said)                              # a log makes the session too
+                at()
+                with db.arriving(session, **said):                      # a log makes the session too
+                    db.record_log(batch, source, session, kept)
                 logged[source] = kept
             elif name not in logged:
                 db.add_batch_clip(batch, name, kept, session)
@@ -341,6 +347,7 @@ def process_batch(batch: str, log=print) -> dict:
         early = {}                       # clip -> its matches as its early automatch left them
         for i, source in enumerate(todo):
             src = d / source
+            at()
             # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
             kept = _triage(batch, source, taken, session, work, db, log)
@@ -351,9 +358,7 @@ def process_batch(batch: str, log=print) -> dict:
             prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
             db.set_batch(batch, progress=prog)
             log(f"{batch}: {source} -> {session}/{cid}.mp4 ({name})")
-            orig = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}"
             part = work / "out" / f"{cid}.mp4"                           # not under videos/ until whole: the scan would take it
-            dst = VIDEOS_DIR / session / f"{cid}.mp4"
 
             def pct(x, prog=prog):
                 prog["pct"] = round(x * 100)
@@ -377,9 +382,12 @@ def process_batch(batch: str, log=print) -> dict:
                 duration = video.probe(part)["duration"] if k else res["duration"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
-                db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
-                                   original=str(orig.relative_to(DATA_DIR)),
-                                   original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
+                at()                                                     # the encode took minutes
+                orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / f"{cid}.mp4"
+                with db.arriving(session, **said):
+                    db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
+                                       original=str(orig.relative_to(DATA_DIR)),
+                                       original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:
@@ -404,6 +412,7 @@ def process_batch(batch: str, log=print) -> dict:
                 early[dst.name] = _matches_of(db.load(session), dst.name)
         _tidy(work)
         decode.join()
+        at()
         # this batch's clips, and with a log: every clip of the session without a match yet (the log may come in a
         # batch of its own after its clips, as on 2026-10-14; a clip already matched keeps its matches)
         now_in = db.load(session)
