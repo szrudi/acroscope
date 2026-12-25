@@ -529,6 +529,8 @@ function pkRender() {
   const days = {};
   for (const s of SESSIONS) (days[sDay(s)] ||= []).push(s);
   for (const d in days) days[d].sort(sOrder);
+  if (!SESSIONS.some(s => s.place === PK.place)) PK.place = null;        // the last session with it changed: no chip is left to take the filter off
+  if (!SESSIONS.some(s => (s.tags || []).includes(PK.tag))) PK.tag = null;
   const sel = SESSIONS.find(s => s.session === PK.sel), filtered = PK.place || PK.tag;
   const iso = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10), month = iso(PK.y, PK.m, 1).slice(0, 7);
   const inMonth = SESSIONS.filter(s => sDay(s).startsWith(month));

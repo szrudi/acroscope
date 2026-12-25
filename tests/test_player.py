@@ -1819,6 +1819,21 @@ class PlayerTest(unittest.TestCase):
         page.evaluate("async () => { letGo(); await new Promise(z => setTimeout(z, 200)); }")
         self.assertEqual((row(), page.evaluate("() => SESSIONS.find(x => x.session === '2026-09-27-edit').place")), ("park", "park"))
 
+    def test_a_filter_goes_with_the_last_session_that_fits(self):
+        """The tag filtered on taken off the only session that had it: its chip is gone, so the filter is too."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="wood", tags=["once"])
+        for chip, field in (("[data-tag=once]", "#pkTags"), ("[data-place=wood]", "#pkPlace")):
+            page = self.pick("2026-09-12-hall")
+            page.click(f"#pkChips {chip}")
+            self.edit(page, s)
+            page.fill(field, "")
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.edit")
+            self.assertEqual(page.locator(f"#pkChips {chip}").count(), 0)
+            self.assertIn("2026-09-12-hall", [r["s"] for r in self.rows(page)], chip)      # the month again
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
