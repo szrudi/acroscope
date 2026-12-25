@@ -523,15 +523,23 @@ function renderPlaces() {
 let OSD = null, ODOC = {doc: {}, etag: null}, OE = null, OSESS = null, oSeq = 0;
 const ofmt = v => v === null || v === undefined ? '–' : (() => { const m = Math.floor(v / 60), s = v - m * 60; return `${m}:${(Number.isInteger(s) ? String(s).padStart(2, '0') : s.toFixed(1).padStart(4, '0'))}`; })();
 // a session where a list names one, as the player says it: its key, unless that is a date and an id, which says nothing;
-// then its day and its place, the second of one day and place "(2)". One that is gone says its day.
+// then its day and its place. One that is gone says its day.
 const idKeyed = k => /^\d{4}-\d{2}-\d{2}-s[0-9a-f]{10}$/.test(k);
-const says = k => {
-  if (!idKeyed(k)) return k;
-  const day = k.slice(0, 10);
-  if (!PLACED.has(k)) return day;
-  const n = [...PLACED].filter(([o, p]) => idKeyed(o) && o < k && o.slice(0, 10) === day && p === PLACED.get(k)).length;
-  return `${day} · ${PLACED.get(k) || 'no place'}${n ? ` (${n + 1})` : ''}`;
+const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + ' · ' + (place || 'no place') : k;
+// The words for each session keyed by an id, by its key: the second of one day and place is "(2)", and no two are
+// the same, however they are spaced or cased (the player and the configuration page have this alike).
+const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
+const wordsOf = list => {                               // [[key, place]] -> Map(key -> words)
+  const out = new Map(), used = new Set();
+  for (const [k, place] of list.filter(([k]) => idKeyed(k)).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const says = placed(k, place);
+    let w = says;
+    for (let n = 2; used.has(norm(w)); n++) w = `${says} (${n})`;
+    used.add(norm(w)); out.set(k, w);
+  }
+  return out;
 };
+const says = k => idKeyed(k) ? wordsOf([...PLACED]).get(k) || k.slice(0, 10) : k;
 async function loadSays() {
   const r = await api('/api/sessions');
   if (!r.error) PLACED = new Map(r.map(s => [s.session, s.place || '']));

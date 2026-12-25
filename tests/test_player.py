@@ -1510,6 +1510,11 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(page.evaluate("""() => { const all = SESSIONS; SESSIONS = all.concat([{session: '2026-08-16-s9999999999', place: 'garden'}]);
           const r = ['2026-08-16-s0123456789', '2026-08-16-s9999999999'].map(k => [sessionSays(k), sessionFrom(sessionSays(k))]); SESSIONS = all; return r; }"""),
                          [["2026-08-16 · garden", placed], ["2026-08-16 · garden (2)", "2026-08-16-s9999999999"]])
+        # whatever the places are called: every session has words of its own, and they lead back to it
+        self.assertEqual(page.evaluate("""() => { const all = SESSIONS, places = ['park', 'park', 'park (2)', 'Park', 'a b', 'a  b', 'no place', null];
+          SESSIONS = places.map((place, i) => ({session: `2026-07-01-s000000000${i}`, place}));
+          const wrong = SESSIONS.filter(x => sessionFrom(sessionSays(x.session)) !== x.session).map(x => x.place), one = new Set(SESSIONS.map(x => norm(sessionSays(x.session)))).size;
+          SESSIONS = all; return [wrong, one, sessionSays('2026-07-01-s0000000009')]; }"""), [[], 8, "2026-07-01"])
         page.evaluate("() => { SESSIONS = ALL; }")
         page.fill("#askInput", "2026-08-17 · no place")
         page.click("#askOk")

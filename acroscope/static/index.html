@@ -463,20 +463,26 @@ const sWhen = s => { const d = dayOf(sDay(s)); return isNaN(d) ? sDay(s) : `${DO
 const idKeyed = k => /^\d{4}-\d{2}-\d{2}-s[0-9a-f]{10}$/.test(k);   // a key of a date and an id: what a batch that names its place makes
 const sName = s => idKeyed(s.session) ? '' : s.session.slice(11);   // what its key says after the date: all a session without a place has to go by, and an id is no name
 // a session where a list or a question names one: its key, unless that is a date and an id, which says nothing; then
-// its day and its place. `placed` for a caller that knows the place (a batch's row), `sessionSays` by the list's, where
-// two of one day and place are told apart: the second by its key is "(2)".
+// its day and its place. `placed` for a caller that knows the place (a batch's row), `sessionSays` by the list's; one
+// that is not in the list says its day.
 const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + ' · ' + (place || 'no place') : k;
-const sessionSays = k => {
-  const place = SESSIONS.find(x => x.session === k)?.place, says = placed(k, place);
-  if (!idKeyed(k)) return says;
-  const n = SESSIONS.filter(x => idKeyed(x.session) && x.session < k && placed(x.session, x.place) === says).length;
-  return n ? `${says} (${n + 1})` : says;
+// The words for each session keyed by an id, by its key: the second of one day and place is "(2)", and no two are
+// the same, however they are spaced or cased (the player and the configuration page have this alike).
+const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
+const wordsOf = list => {                               // [[key, place]] -> Map(key -> words)
+  const out = new Map(), used = new Set();
+  for (const [k, place] of list.filter(([k]) => idKeyed(k)).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const says = placed(k, place);
+    let w = says;
+    for (let n = 2; used.has(norm(w)); n++) w = `${says} (${n})`;
+    used.add(norm(w)); out.set(k, w);
+  }
+  return out;
 };
+const sessionWords = () => wordsOf(SESSIONS.map(x => [x.session, x.place]));
+const sessionSays = k => idKeyed(k) ? sessionWords().get(k) || k.slice(0, 10) : k;
 // what was typed for a session, as its key: the words a session keyed by an id is said by, else the text itself (a key, a new one's too)
-const sessionFrom = text => {
-  const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
-  return SESSIONS.find(x => idKeyed(x.session) && norm(sessionSays(x.session)) === norm(text))?.session || text.trim();
-};
+const sessionFrom = text => [...sessionWords()].find(([, w]) => norm(w) === norm(text))?.[0] || text.trim();
 const sOrder = (a, b) => (sDay(a) + a.session).localeCompare(sDay(b) + b.session);
 const placeColor = p => PLACES.find(x => x.name === p)?.color || '';
 const cvar = s => placeColor(s.place) ? ` style="--c:${esc(placeColor(s.place))}"` : '';

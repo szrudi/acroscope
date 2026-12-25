@@ -839,9 +839,13 @@ class ConfigPageTest(unittest.TestCase):
         for k in keys[:2]:
             self.api.describe(k, place="mill")
         self.addCleanup(lambda: [db.delete_session(k) for k in keys] + [shutil.rmtree(p) for p in (root / "data" / "trash").glob(f"*/{keys[0]}")])
+        self.addCleanup(lambda: db.delete_place("mill"))
         said = ["2026-07-11 · mill", "2026-07-11 · mill (2)", "2026-07-11 · no place"]
         db.add_share("k" * 24, keys[1], "2026-07-11_001.mp4", "m01", 1, 2, "x", "2099-01-01T00:00:00+00:00")
         self.addCleanup(lambda: db.c.execute("DELETE FROM shares WHERE token = ?", ("k" * 24,)))
+        # the words are made alike in the player and here
+        cut = lambda f: (t := (Path(__file__).parent.parent / "acroscope" / "static" / f).read_text())[t.index("// The words for each session"):t.index("  return out;\n};\n", t.index("// The words for each session"))]
+        self.assertEqual(cut("index.html"), cut("config.html"))
         page = self.open("/config#detection")
         options = "els => els.filter(o => o.value.startsWith('2026-07-11')).map(o => [o.value, o.textContent.replace(/ \\(\\d+ moments\\)/, '')]).sort()"
         self.assertEqual(page.eval_on_selector_all("#evalSession option", options), [list(x) for x in zip(keys, said)])
