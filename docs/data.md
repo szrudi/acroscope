@@ -55,7 +55,9 @@ A session is described by fields, beside the key its folder is named by:
 - **A place's and a tag's name** is one line of at most 40 characters, without a comma.
 - **The key** is `<date>-<name>` for a session a name made, and `<date>-<id>` for one a batch that says its place
   made (`s` and ten hex digits). Either way its first ten characters are its date.
-- **A key of a date and an id** is never shown as a name: the player and the lists say the day and the place.
+- **A key of a date and an id** is not shown for a name: the player and the lists say the day and the place
+  (`2026-10-04 · park`, the second of one day and place `2026-10-04 · park (2)`). The key itself, which is the folder's
+  name, is in the head of the picker's form, in the tooltips and in the CLI.
 - **Which session a batch joins**, and what the session takes from it, is in
   [The session a batch joins](ingest.md#the-session-a-batch-joins).
 - **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the

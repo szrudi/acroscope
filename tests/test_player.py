@@ -1493,24 +1493,72 @@ class PlayerTest(unittest.TestCase):
         self.addCleanup(lambda: db.c.execute("DELETE FROM sessions WHERE name = '2026-08-18-s5555555555'"))
         said = page.evaluate("""async () => { await renderInbox();
           return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.querySelector('b')?.textContent])); }""")
-        self.assertEqual({b: said[b] for b in made}, {"20260816-120000-idky": "2026-08-16 · garden", "20260817-120000-idkb": "2026-08-17",
+        self.assertEqual({b: said[b] for b in made}, {"20260816-120000-idky": "2026-08-16 · garden", "20260817-120000-idkb": "2026-08-17 · no place",
                                                       "20260905-120000-oldk": "2026-09-05-laps", "20260818-120000-late": "2026-08-18 · garden"})
         # the questions: the others by what they say, and those words taken for the key
         page.click(".clip .mv")
         page.wait_for_function("() => $('#askbox').classList.contains('open')")
         self.assertEqual(page.input_value("#askInput"), "2026-08-16 · garden")            # this session, as it is said
-        label = page.inner_text("#askLabel")
-        self.assertNotRegex(label, r"-s[0-9a-f]{10}")                                     # the others too: no id
-        self.assertEqual(page.evaluate("() => { const all = SESSIONS; SESSIONS = all.concat([{session: '2026-08-17-s1111111111', date: '2026-08-17'}]);"
-                                       " const r = sessionFrom('2026-08-17'); SESSIONS = all; return r; }"), "2026-08-17")   # two said alike: neither by guessing
-        self.assertEqual(page.evaluate("() => [sessionFrom('2026-08-17'), sessionFrom(' 2026-08-16 ·  GARDEN '), sessionFrom('2026-09-05-laps'), sessionFrom('2026-09-30-new'), sessionFrom('2026-09-05')]"),
-                         [bare, placed, "2026-09-05-laps", "2026-09-30-new", "2026-09-05"])     # two sessions that day: not one of them by guessing
-        page.fill("#askInput", "2026-08-17")
+        page.keyboard.press("Escape")
+        page.evaluate("() => { window.ALL = SESSIONS; SESSIONS = SESSIONS.filter(x => x.session <= '2026-08-17-z'); }")     # as if these were the latest
+        page.click(".clip .mv")
+        self.assertIn("(existing: 2026-08-17 · no place, ", page.inner_text("#askLabel"))   # the others too: no id
+        self.assertNotRegex(page.inner_text("#askLabel"), r"-s[0-9a-f]{10}")
+        self.assertEqual(page.evaluate("() => [sessionFrom('2026-08-17 · No place'), sessionFrom(' 2026-08-16 ·  GARDEN '), sessionFrom('2026-08-17'), sessionFrom('2026-09-05-Laps'), sessionFrom('2026-09-30-new')]"),
+                         [bare, placed, "2026-08-17", "2026-09-05-Laps", "2026-09-30-new"])     # a plain day, and a name in another case, are what was typed
+        # two of one day and place are told apart, and each leads back to its own
+        self.assertEqual(page.evaluate("""() => { const all = SESSIONS; SESSIONS = all.concat([{session: '2026-08-16-s9999999999', place: 'garden'}]);
+          const r = ['2026-08-16-s0123456789', '2026-08-16-s9999999999'].map(k => [sessionSays(k), sessionFrom(sessionSays(k))]); SESSIONS = all; return r; }"""),
+                         [["2026-08-16 · garden", placed], ["2026-08-16 · garden (2)", "2026-08-16-s9999999999"]])
+        page.evaluate("() => { SESSIONS = ALL; }")
+        page.fill("#askInput", "2026-08-17 · no place")
         page.click("#askOk")
         page.wait_for_function("() => S.videos.length === 1 && !$('#askbox').classList.contains('open')")     # the clip left this session
         self.assertEqual(len(self.api.load(bare)["videos"]), 2)
         self.assertNotIn("2026-08-17", [s["session"] for s in self.api.sessions()])        # no session by the words typed
         self.api.move_clip(bare, "2026-08-16_001.mp4", placed)
+
+    def test_the_questions_say_an_id_keyed_session_in_words(self):
+        """Moving a log, taking one out, renaming and merging: each says the day and the place, and takes them."""
+        a, b, c = "2026-07-11-s0000000001", "2026-07-11-s0000000002", "2026-07-12-s0000000003"
+        for s, place in ((a, "garden"), (b, "park"), (c, "")):
+            (self.data / "videos" / s).mkdir(parents=True)
+            self.api.refresh(s, probe_videos=False)
+            if place:
+                self.api.describe(s, place=place)
+        self.api.attach(a, self.LOG_A)
+        self.api.attach(a, self.LOG_B)
+        page = self.open_logs(a)
+        asked = []
+        page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+        page.click(f"[data-lmv='{self.LOG_A}']")
+        self.assertEqual(page.input_value("#askInput"), "2026-07-11 · garden")
+        page.fill("#askInput", "2026-07-11 · park")
+        page.click("#askOk")
+        page.wait_for_function("() => /moved to 2026-07-11 · park$/.test($('#status').textContent)")
+        self.assertEqual(self.api.load(b)["blackbox"], [self.LOG_A])
+        page.click(f"[data-lrm='{self.LOG_B}']")
+        page.wait_for_function("() => /taken out of 2026-07-11 · garden$/.test($('#status').textContent)")
+        self.assertIn("out of 2026-07-11 · garden?", asked[-1])
+
+        def rename(page, to):
+            page.evaluate("() => { renameSession(); }")
+            page.wait_for_function("() => $('#askbox').classList.contains('open')")
+            was = page.input_value("#askInput")
+            page.fill("#askInput", to)
+            page.click("#askOk")
+            return was
+        self.assertEqual(rename(page, "2026-07-11 · park"), "2026-07-11 · garden")
+        page.wait_for_function(f"() => S.session === '{b}'")
+        self.assertIn("2026-07-11 · park exists. Merge 2026-07-11 · garden into it?", asked[-1])
+        self.assertNotRegex(" ".join(asked), r"-s[0-9a-f]{10}")
+        page = self.open(c)
+        self.assertEqual(rename(page, "2026-07-12"), "2026-07-12 · no place")                 # to its plain day
+        page.wait_for_function("() => S.session === '2026-07-12'")
+        rename(page, "2026-07-12-mill")
+        page.wait_for_function("() => S.session === '2026-07-12-mill'")
+        rename(page, "2026-07-12-Mill")                                                       # only its case
+        page.wait_for_function("() => S.session === '2026-07-12-Mill'")
 
     def test_the_picker_asks_again_when_it_opens(self):
         """The list is the server's as of the press that opens the picker, not as of the page's load: what an ingest

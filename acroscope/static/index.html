@@ -411,7 +411,7 @@ function renderClips() {
 // as <date>-unsorted next to the session the rest went to): clips, logs, matches, moments and the note move over,
 // and this session goes.
 async function renameSession() {
-  const typed = await ask('session name (YYYY-MM-DD or YYYY-MM-DD-name; an existing session\'s name merges this one into it)', S.session);
+  const typed = await ask('session name (YYYY-MM-DD or YYYY-MM-DD-name; an existing session\'s name merges this one into it)', sessionSays(S.session));
   const name = typed && sessionFrom(typed);
   if (!name || name === S.session) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/rename`, {method: 'POST', body: JSON.stringify({name})});
@@ -463,13 +463,19 @@ const sWhen = s => { const d = dayOf(sDay(s)); return isNaN(d) ? sDay(s) : `${DO
 const idKeyed = k => /^\d{4}-\d{2}-\d{2}-s[0-9a-f]{10}$/.test(k);   // a key of a date and an id: what a batch that names its place makes
 const sName = s => idKeyed(s.session) ? '' : s.session.slice(11);   // what its key says after the date: all a session without a place has to go by, and an id is no name
 // a session where a list or a question names one: its key, unless that is a date and an id, which says nothing; then
-// its day and its place. `placed` for a caller that knows the place (a batch's row), `sessionSays` by the list's.
-const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + (place ? ' · ' + place : '') : k;
-const sessionSays = k => placed(k, SESSIONS.find(x => x.session === k)?.place);
-// what was typed for a session, as its key: the words exactly one session is said by, else the text itself (a key, a new one's too)
+// its day and its place. `placed` for a caller that knows the place (a batch's row), `sessionSays` by the list's, where
+// two of one day and place are told apart: the second by its key is "(2)".
+const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + ' · ' + (place || 'no place') : k;
+const sessionSays = k => {
+  const place = SESSIONS.find(x => x.session === k)?.place, says = placed(k, place);
+  if (!idKeyed(k)) return says;
+  const n = SESSIONS.filter(x => idKeyed(x.session) && x.session < k && placed(x.session, x.place) === says).length;
+  return n ? `${says} (${n + 1})` : says;
+};
+// what was typed for a session, as its key: the words a session keyed by an id is said by, else the text itself (a key, a new one's too)
 const sessionFrom = text => {
-  const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase(), hit = SESSIONS.filter(x => norm(sessionSays(x.session)) === norm(text));
-  return hit.length === 1 ? hit[0].session : text.trim();
+  const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
+  return SESSIONS.find(x => idKeyed(x.session) && norm(sessionSays(x.session)) === norm(text))?.session || text.trim();
 };
 const sOrder = (a, b) => (sDay(a) + a.session).localeCompare(sDay(b) + b.session);
 const placeColor = p => PLACES.find(x => x.name === p)?.color || '';
@@ -794,11 +800,11 @@ async function moveLog(b) {
 }
 async function removeLog(b) {
   if (busy()) return;
-  if (!confirm(`Take ${logShort(b)} out of ${S.session}?${logMatchNote(b)}\n\nThe file stays in blackbox/ on the server.`)) return;
+  if (!confirm(`Take ${logShort(b)} out of ${sessionSays(S.session)}?${logMatchNote(b)}\n\nThe file stays in blackbox/ on the server.`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/blackbox`, {method: 'POST', body: JSON.stringify({remove: [b]})});
   if (r.error) { alert(r.error); return; }
   await refreshSession();
-  flash(`${logShort(b)} taken out of ${S.session}`);
+  flash(`${logShort(b)} taken out of ${sessionSays(S.session)}`);
 }
 document.querySelectorAll('aside .tab').forEach(tb => tb.onclick = () => {
   document.querySelectorAll('aside .tab').forEach(x => x.classList.toggle('on', x === tb));
