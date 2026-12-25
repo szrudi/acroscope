@@ -179,6 +179,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":           # a HEAD with a body corrupts the next request on a keep-alive connection
             self.wfile.write(body)
 
+    def _failed(self, e: BaseException, said: str, code: int):
+        """An edit that failed: `said`, and what it noted (a folder it could not put back), which the log keeps too."""
+        notes = getattr(e, "__notes__", [])
+        for line in [said, *notes] if notes else []:                     # a line each: a long one is cut short
+            self.log_error("%s", line)
+        return self._json({"error": "; ".join([said, *notes])}, code)
+
     def _text(self, text: str, filename: str | None = None, code=200):
         """A text body made here (a tricks file exported), as a download when `filename` is given."""
         body = text.encode()
@@ -594,11 +601,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sessions.refresh(name, probe_videos=b.get("probe", True)))
             return self._json({"error": "not found"}, 404)
         except FileNotFoundError as e:
-            return self._json({"error": str(e)}, 404)
+            return self._failed(e, str(e), 404)
         except (ValueError, KeyError) as e:
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
+            return self._failed(e, f"{type(e).__name__}: {e}", 400)
         except Exception as e:  # noqa: BLE001
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+            return self._failed(e, f"{type(e).__name__}: {e}", 500)
 
     def do_DELETE(self):
         if self._drop():

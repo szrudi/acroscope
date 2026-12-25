@@ -5,12 +5,16 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from acroscope import cli, config
+from acroscope import cli, config, server
 from acroscope.sources import blackbox
 from acroscope.store import db as dbmod, edits, sessions
 from acroscope.store.db import Db
@@ -725,15 +729,40 @@ class DescribeTest(_Scratch):
         self.assertEqual(((own / new).is_dir(), (own / self.A).is_dir()), (True, False))
         (own / new).rename(own / self.A)
         def stuck_there(old, to):
-            if old == own / new:
-                raise OSError("stuck")
+            if old == sessions.VIDEOS_DIR / new:                               # the first one to go back
+                raise OSError(5, "stuck")
             move(old, to)
         db = sessions.store()
         db.c.execute("CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
         with mock.patch.object(edits, "_move_dir", stuck_there), self.assertRaisesRegex(sqlite3.Error, "disk full") as e:
             edits.describe(self.A, date="2026-10-20")
-        self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir())
+        self.assertEqual(((sessions.VIDEOS_DIR / new).is_dir(), (own / self.A).is_dir(), (own / new).exists()), (True, True, False))
         self.assertIn("stuck", " ".join(e.exception.__notes__))
+
+    def test_a_folder_that_stays_behind_is_told(self):
+        """A failed move that could not be taken back whole: the answer and the server's log name the folder left, by
+        the sessions' names and not by its path."""
+        def fails(*a, **k):
+            (sessions.VIDEOS_DIR / self.A).mkdir()                         # somebody made it again meanwhile
+            raise kind("disk full")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        left = "videos/2026-10-20-a is still there, while the database has it as 2026-10-14-a: 2026-10-14-a is there too"
+        for kind, code in ((RuntimeError, 500), (ValueError, 400), (FileNotFoundError, 404)):
+            log = io.StringIO()
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/api/session/{self.A}/describe", json.dumps({"date": "2026-10-20"}).encode(), method="POST")
+            with mock.patch.object(dbmod.Db, "rename_session", fails), redirect_stderr(log), self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req)
+            error = json.loads(e.exception.read())["error"]
+            e.exception.close()
+            self.assertEqual((e.exception.code, error.split("disk full")[1]), (code, "; " + left))
+            self.assertIn(left, log.getvalue())
+            self.assertIn("disk full", log.getvalue())                     # and what it came from
+            self.assertNotIn(str(edits.DATA_DIR), error + log.getvalue())
+            (sessions.VIDEOS_DIR / self.A).rmdir()
+            (sessions.VIDEOS_DIR / "2026-10-20-a").rename(sessions.VIDEOS_DIR / self.A)
 
     def test_one_refused_and_nothing_is_stored(self):
         good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}

@@ -72,7 +72,7 @@ def rename_session(session: str, new: str, **what) -> dict:
     else is stored of the session (`Db.describe`'s fields) is stored with it. When the rows cannot be written the
     folders go back to where the rows say they are."""
     if sessions.remote():
-        return sessions.store().rename_session(session, new, **what)
+        return sessions.store().rename_session(session, new, **what)      # it takes no `what`: `describe` goes there whole, before this
     sessions._check_name(session)
     _mounted()
     check_session(new)
@@ -90,7 +90,8 @@ def rename_session(session: str, new: str, **what) -> dict:
             try:
                 _move_dir(root / new, root / session)
             except (OSError, ValueError) as stuck:
-                e.add_note(f"{root / new} is still there, its rows are {session}'s: {stuck}")
+                why = getattr(stuck, "strerror", None) or (f"{session} is there too" if (root / session).exists() else type(stuck).__name__)
+                e.add_note(f"{root.name}/{new} is still there, while the database has it as {session}: {why}")    # no path: the API answers with it
         raise
     _carry_cache(session, new)
     return sessions.load(new)

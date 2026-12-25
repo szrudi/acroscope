@@ -286,8 +286,9 @@ def process_batch(batch: str, log=print) -> dict:
 
         def into() -> None:
             """The session's folders come with the first clip kept, just before its files go into place; the session
-            itself came with the clip's record, or a log's. A batch of short clips makes none, nor does one whose clip
-            failed, nor a retry with nothing left."""
+            came with that clip's record, or a log's, unless it was deleted since. A batch of short clips makes none,
+            nor does one whose clip failed, nor a retry with nothing left."""
+            db.ensure_session(session)
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 

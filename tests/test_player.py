@@ -2302,8 +2302,27 @@ class PlayerTest(unittest.TestCase):
             self.assertEqual(page.evaluate("() => PK.edit"), s, text)
             self.assertIn("may not be saved", page.inner_text("#pkErr"))
             page.click("#pkCancel")
+        self.api.describe(s, place="attic")
+        self.api.delete_place("attic")                                    # the word stays, and is spelled as typed: another case is another word
+        page.evaluate("async () => { await loadList(); pkRender(); }")
+        self.edit(page, s)
+        page.fill("#pkPlace", "ATTIC")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => PK.edit"), s)
+        page.click("#pkCancel")
         page.unroute("**/describe")
         page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        self.edit(page, s)
+        page.fill("#pkPlace", "PARK")                                     # on the list: stored as the list spells it
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(s)[0], "park")
+        self.edit(page, s)
+        page.fill("#pkPlace", "")                                         # taken off: no list has that
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertIsNone(self.said(s)[0])
         self.edit(page, s)
         page.fill("#pkTags", "Windy, Windy")
         page.click("#pkSave")
@@ -2340,19 +2359,38 @@ class PlayerTest(unittest.TestCase):
 
     def test_the_form_is_free_again_when_the_moved_session_does_not_load(self):
         old, moved = "2026-09-28-redate", "2026-09-29-redate"
-        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and (self.api.describe(moved, note=""), self.api.rename_session(moved, old)))
-        page = self.pick(old)
-        self.edit(page, old)
-        page.fill("#pkDate", "2026-09-29")
-        page.fill("#pkNote", "typed")
+        def back():
+            if moved in [s["session"] for s in self.api.sessions()]:
+                self.api.describe(moved, note="", date="2026-09-28")
+        self.addCleanup(back)
         def moves_only(route):
             self.api.describe(old, date="2026-09-29")
             route.abort()
-        page.route("**/describe", moves_only)
+        for lost in (f"**/api/session/{moved}", f"**/api/session/{moved}/series*"):           # the session, or only its clip's sticks
+            back()
+            page = self.pick(old)
+            self.edit(page, old)
+            page.fill("#pkDate", "2026-09-29")
+            page.fill("#pkNote", "typed")
+            page.route("**/describe", moves_only)
+            page.route(lost, lambda r: r.abort())
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
+            self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"], lost)
+            self.assertIn(f"{moved}: ", page.evaluate("() => $('#status').textContent"), lost)          # not "loading…" for good
+
+    def test_a_moved_session_that_does_not_load(self):
+        """The save went well and the session on screen does not load under its new key: the header says so."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and self.api.rename_session(moved, old))
+        page = self.pick(old)
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
         page.route(f"**/api/session/{moved}", lambda r: r.abort())
         page.click("#pkSave")
-        page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
-        self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"])
+        page.wait_for_function("() => !PK.saving")
+        self.assertIn(f"{moved}: no answer from acroscope", page.inner_text("#status"))
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
