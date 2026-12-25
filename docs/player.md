@@ -25,7 +25,8 @@ the place. It opens the picker.
   without a place.
 - **‹ and ›** turn the month, and so do ← and → while the picker is open.
 - **The strip above the calendar** is the year, a square a day in its place's colour. A square turns the calendar to
-  its month and marks its session. A month's letter under the strip turns to that month.
+  its month and marks its session. A month's letter under the strip turns to that month. A press in the gap between
+  two squares is a press on the square beside it.
 - **The list** is the month's sessions, newest first. On a phone it is under the calendar.
 - **A day** on the calendar marks its session in the list and brings the row into view. Pressed again it goes to the
   day's next session. Nothing is opened by that.
