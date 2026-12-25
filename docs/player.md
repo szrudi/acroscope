@@ -33,7 +33,8 @@ and its tags. On a phone it says the day and the place. It opens the picker.
 - **A row** opens its session and closes the picker.
 - **Escape**, the button again or a press beside the picker closes it without opening anything.
 - The player's keys wait while the picker is open.
-- The list is asked from the server again each time the picker opens.
+- The list is asked from the server again each time the picker opens. When none comes, the picker says so and keeps
+  the one it had.
 
 On a phone:
 

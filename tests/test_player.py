@@ -1884,6 +1884,25 @@ class PlayerTest(unittest.TestCase):
                 self.assertEqual(self.said(s)[0], None if refused else "park")
                 self.assertEqual(self.said(other), (None, [], ""))
 
+    def test_a_list_that_fails_keeps_the_last_one(self):
+        """The sessions the page has are not gone because the server could not list them just now: they stay, and
+        the picker says the list is not fresh. The next answer takes that away."""
+        page = self.pick("2026-09-12-hall")
+        month = [r["s"] for r in self.rows(page)]
+        self.assertTrue(month)
+        page.keyboard.press("Escape")
+        for bad in (lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "disk trouble"}'), lambda r: r.abort()):
+            page.route("**/api/sessions", bad)
+            page.click("#session")
+            page.wait_for_selector("#pkList .pk-stale")
+            self.assertEqual([r["s"] for r in self.rows(page)], month)
+            self.assertNotEqual(page.inner_text("#pkFacts"), "no sessions")
+            page.keyboard.press("Escape")
+            page.unroute("**/api/sessions")
+        page.click("#session")
+        page.wait_for_function("() => !document.querySelector('#pkList .pk-stale')")
+        self.assertEqual([r["s"] for r in self.rows(page)], month)
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
