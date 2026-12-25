@@ -254,6 +254,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   without `--write` (arms 14/15/17 at about +4.75/+20.25/+64.25); `metrics 2026-10-07 007 1:20 1:25 --loop` (-385 deg
   pitch); `automatch 2026-10-10 001` (15 arms, arm 1 at 7.9, arm 9 at 150.3, boot fit a = 0.9965; 8.0 and 0.9971 with the hand
   layouts).
+- A change to matching (`match/`, `osd.video_arms`, `blackbox.boots`) is replayed on the recorded clips before its
+  PR: `.venv/bin/python tests/match_replay.py run --against origin/main` (`docs/matching.md` has the tool). It runs the
+  checkout's automatch on recorded input, so it needs no deploy. The tape is joan's `~/.cache/acroscope-replay`: it
+  names real sessions, so a PR gets the counts and neutral names, never its lines. `record` after new flying days
+  (it only reads: the sessions, `arms --json`, `osd --json`; a reading the server no longer has cached is made
+  again there, in about half the clip's length; `--since <day>` for the recent days alone). The tape starts after the pixel reader and the decoder: for a change to those it
+  is stale until the server runs the change (`record --fresh`).
 - `transcode --replace` rewrites clips in the data dir (a second lossy generation); Rudi's call, never run it unasked.
   Clips before 2026-10-09 are still HEVC; proxies in the cache are fine.
 - Pure-Python work that takes seconds (decoding, the OSD reader, detection over many arms) must run in a child

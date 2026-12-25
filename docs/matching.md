@@ -78,3 +78,49 @@ When automatch cannot do it:
    (its TOTAL ARM equals the arm length).
 
 `acroscope unmatch` removes matches.
+
+## Trying a change on recorded clips
+
+A change to matching can be tried on every real clip before it is deployed. `tests/match_replay.py` replays the real
+automatch on recorded input and shows which clips come out differently. It is a tool for the checkout, not a command
+of acroscope.
+
+| Command | What it does |
+|---|---|
+| `python tests/match_replay.py record` | Brings the tape in line with the server the CLI talks to. It only reads there. |
+| `python tests/match_replay.py run` | Replays the checkout's automatch over the tape and compares with the stored matches. |
+| `python tests/match_replay.py run --against origin/main` | Replays that commit's package too and lists the clips the two match differently. |
+| `python tests/match_replay.py diff A.json B.json` | Compares two results written with `run --out`. |
+
+### The tape
+
+- It holds what automatch reads and nothing automatch made: each session's clips, logs and stored matches, each
+  attached log's arm index, each clip's timer readings frame by frame.
+- It is the folder `ACROSCOPE_REPLAY` names, else `~/.cache/acroscope-replay`. It names real sessions, so it is never
+  in the repo.
+- `record` takes every session again, and the logs and readings the tape lacks. `--fresh` takes all of them again.
+- A clip that was compressed again is read again: its duration changed.
+- A session or a clip gone from the server leaves the tape.
+- `record --session <name>` takes that session alone, `record --since <day>` the sessions from that day on.
+- A reading the server no longer has in its cache is made again there, which takes about half the clip's length.
+- The newest sessions are taken first. A recording that was stopped goes on from there the next time.
+
+### The replay
+
+- The sessions are loaded into a scratch database without their matches and matched day by day, as a new day
+  arrives on the server. `--keep-hand` begins with the matches set by hand.
+- Everything from the readings on is the checkout's: the arm runs, the boots, the session plan, the pairing.
+- The stored matches are what the result is compared with. The ones set by hand are counted apart: how many of them
+  the replay finds again.
+- `run --session <name>` replays that session alone, among the others as stored.
+- `--tol` is how far apart two offsets may be and still be the same match (0.3 s).
+
+### What it cannot say
+
+- Nothing about reading digits off a frame or decoding a log: the tape starts after both.
+- A tape taken by another reader or decoder version than the checkout's is named as stale. `record --fresh` brings
+  it up to date once the server runs the change.
+- The STATS screens are not on the tape, so [the flash-full rule](#a-log-that-ended-with-the-flash-full) does not
+  run. The sessions it would have run in are named.
+- Ingest matched batch by batch. The replay takes a session whole.
+- The stored matches are not the truth: automatch wrote most of them, as it was on that day.
