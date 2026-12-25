@@ -98,11 +98,34 @@ SEED_TAGS = [("flip", "tricks", "#f5a524"), ("roll", "tricks", "#ffd166"), ("pow
 PLACE_COLORS = ("#f5a524", "#4cc2ff", "#5fd68b", "#b79bff", "#ff6bd6", "#ffd166", "#ff9f6b", "#8ab4ff")
 LABEL_MAX = 40          # a place's or a session tag's name: it is a chip in the player and in the app
 KEEP = object()         # describe(): the field not named
+TAGS_MAX = 20           # the tags a session's batches may give it in all
+NOTE_MAX = 2000         # the note a session's batches may give it in all
+_ID_KEY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-s[0-9a-f]{10}")
 
 
 def slug(name: str) -> str:
     """A name as it goes into a session's key: ASCII letters, digits, `_` and `-`, anything else a `-`."""
     return re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-")
+
+
+def session_key(date: str, place: str) -> str:
+    """The key of the session a batch that names its place makes: the date and an id, `<date>-s<ten hex digits>`. It
+    says nothing of the place, so a place renamed or corrected renames no folder; it comes from the day and the
+    place as first said, so every batch of that day and place makes the same one."""
+    return f"{date}-s{hashlib.sha256(f'{date}\n{place.casefold()}'.encode()).hexdigest()[:10]}"
+
+
+def id_keyed(session: str) -> bool:
+    """A key of a date and an id, with no name in it for a list to show."""
+    return bool(_ID_KEY.fullmatch(session))
+
+
+def as_label(text) -> str | None:
+    """`text` as a place's or a tag's name, or None when it could not be one."""
+    try:
+        return Db._label(text, "label")
+    except ValueError:
+        return None
 
 
 def now() -> str:
@@ -277,9 +300,10 @@ class Db:
 
     @staticmethod
     def _label(text, what: str) -> str:
-        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them)."""
+        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them),
+        and text a file can hold (JSON may carry half a character, which none can)."""
         if not isinstance(text, str) or not text.strip() or len(text.strip()) > LABEL_MAX or "," in text \
-                or any(ord(c) < 32 or ord(c) == 127 for c in text.strip()):
+                or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in text.strip()):
             raise ValueError(f"{what} {text!r}: one line of 1 to {LABEL_MAX} characters, without a comma")
         return text.strip()
 
@@ -353,18 +377,56 @@ class Db:
         r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
         return {"place": r["place"], "tags": json.loads(r["tags"])}
 
-    def place_from_name(self, session: str, name: str | None) -> str | None:
-        """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
-        of the places, as ingest cleaned it and in any case, the session is there. One that has a place keeps it.
-        The session's place after."""
-        r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
-        if r is None or r["place"] or not isinstance(name, str):
-            return r["place"] if r else None
-        key = slug(name).casefold()
-        for p in self.places():
-            if key and slug(p["name"]).casefold() == key:
-                return self.describe(session, place=p["name"])["place"]
-        return None
+    def arrival(self, date: str, place=None, name=None) -> dict:
+        """The session a batch of `date` joins, by what its sidecar says: {session, place}. `place` is the sidecar's
+        word for where it was flown, `name` what a sidecar from before places says (its `session`).
+        - A place: the day's session at that place (of several, the one the batches made, else the first). Else the
+          day's session keyed by the place's name with no place on it, as a batch that said only a name made it.
+          Else a key of the date and an id: the same for a day and a place whichever batch asks first, so a batch
+          of logs and one of clips meet before either has made the session.
+        - A name alone: the key it always made, `<date>-<name>`. When the name is one of the places (as ingest cleans
+          a name, in any case) the place is that one, and the day's session there is joined when there is one.
+        - Neither: `<date>-unsorted`.
+        Asking makes nothing, and nothing a device can say raises."""
+        said, text = as_label(place), name if isinstance(name, str) else ""
+        old = f"{date}-{slug(text) or 'unsorted'}"
+        if said:
+            where = self._place_named(said) or said
+        else:
+            key = slug(text).casefold()
+            where = next((p["name"] for p in self.places() if key and slug(p["name"]).casefold() == key), None)
+        if not where:
+            return {"session": old, "place": None}
+        own = session_key(date, where)
+        day = self.c.execute("SELECT name, place FROM sessions WHERE date = ? ORDER BY name", (date,)).fetchall()
+        there = [r["name"] for r in day if r["place"] and r["place"].casefold() == where.casefold()]
+        if there:
+            return {"session": own if own in there else there[0], "place": where}
+        named = {f"{date}-{slug(where)}".casefold(), old.casefold()}
+        before = [r["name"] for r in day if not r["place"] and r["name"].casefold() in named]
+        return {"session": before[0] if before else own if said else old, "place": where}
+
+    def arrive(self, session: str, place=None, tags=None, note=None) -> None:
+        """What a batch says of the session it joined, taken more carefully than the pilot's own word: its place only
+        when the session has none, its tags added to the ones there (TAGS_MAX in all), its note on a line of its own
+        unless it is there already (NOTE_MAX characters in all). What could not be a label is left out, and a
+        session that is not there is not made. Said twice (a retry) it changes nothing more."""
+        r = self.c.execute("SELECT place, tags, note FROM sessions WHERE name = ?", (session,)).fetchone()
+        if r is None:
+            return
+        have = json.loads(r["tags"] or "[]")
+        more = [t for t in dict.fromkeys(filter(None, map(as_label, tags if isinstance(tags, list) else []))) if t not in have]
+        more = more[:max(0, TAGS_MAX - len(have))]
+        what = {"place": as_label(place)} if not r["place"] and as_label(place) else {}
+        if more:
+            what["tags"] = have + more
+        if what:
+            self.describe(session, **what)
+        note, was = note.strip() if isinstance(note, str) else "", r["note"] or ""
+        if any(0xD800 <= ord(c) <= 0xDFFF for c in note):          # half a character: no database holds it
+            note = ""
+        if note and f"\n{note}\n" not in f"\n{was}\n":
+            self.set_note(session, (f"{was}\n{note}" if was else note)[:NOTE_MAX])
 
     # ---- clips and logs ---------------------------------------------------------------------------------------
 
@@ -724,11 +786,20 @@ class Db:
         return b
 
     def batches(self) -> list[dict]:
-        return self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")])
+        return self._placed(self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")]))
 
     def batch(self, batch: str) -> dict | None:
         r = self.c.execute("SELECT * FROM batches WHERE id = ?", (batch,)).fetchone()
-        return self._records([self._batch(r)], batch)[0] if r else None
+        return self._placed(self._records([self._batch(r)], batch))[0] if r else None
+
+    def _placed(self, batches: list[dict]) -> list[dict]:
+        """Each batch's `place`: the place of the session it is in now, when that has one. A key of a date and an id
+        says nothing, so whoever lists a batch says the place beside its day."""
+        places = {r["name"]: r["place"] for r in self.c.execute("SELECT name, place FROM sessions WHERE place IS NOT NULL")}
+        for b in batches:
+            if places.get(b.get("session")):
+                b["place"] = places[b["session"]]
+        return batches
 
     def _records(self, batches: list[dict], only: str | None = None) -> list[dict]:
         """A batch's result as it stands now, from what its runs noted (every run's: a retry with nothing left

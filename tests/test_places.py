@@ -145,16 +145,124 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual((rows["2026-10-05-x"]["duration"], rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["moment_tags"]), (0, 0, {}))
         self.assertEqual(self.db.flown(), {S: [("x.bbl", 1), ("x.bbl", 2), ("y.bbl", 2)]})
 
-    def test_a_batchs_name_sets_the_place_when_it_is_one(self):
-        self.db.set_place("city park")
-        self.assertEqual(self.db.place_from_name(S, "City-Park"), "city park")       # as ingest cleaned the name, in any case
-        self.assertEqual(self.db.load(S)["place"], "city park")
-        self.db.set_place("home")
-        self.assertEqual(self.db.place_from_name(S, "home"), "city park")            # the one it has stays
-        self.db.ensure_session("2026-10-05-x")
-        for name in ("gear-test", "", None):
-            self.assertIsNone(self.db.place_from_name("2026-10-05-x", name))        # no place by that name: none made
-        self.assertEqual([p["name"] for p in self.db.places()], ["city park", "home"])
+
+class ArrivalTest(unittest.TestCase):
+    """#127, step 4: the session a batch joins, from its date and what its sidecar says, and what the session takes
+    from it."""
+    D = "2026-10-04"
+    ID = r"^2026-10-04-s[0-9a-f]{10}$"
+    UNSORTED = {"session": "2026-10-04-unsorted", "place": None}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Db(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def made(self, key, place=None):
+        self.db.ensure_session(key)
+        if place:
+            self.db.describe(key, place=place)
+        return key
+
+    def test_a_place_makes_a_key_of_the_date_and_an_id(self):
+        a = self.db.arrival(self.D, place="park")
+        self.assertRegex(a["session"], self.ID)
+        self.assertEqual(a["place"], "park")
+        self.assertTrue(dbmod.id_keyed(a["session"]))
+        self.assertFalse(dbmod.id_keyed("2026-10-04-park") or dbmod.id_keyed("2026-10-04") or dbmod.id_keyed("2026-10-04-s12345"))
+        # the same day and place is the same key before any session is there: a batch of logs, then one of clips
+        self.assertEqual(self.db.arrival(self.D, place=" Park ")["session"], a["session"])
+        self.assertNotEqual(self.db.arrival("2026-10-05", place="park")["session"][11:], a["session"][11:])   # the id says nothing of the place: another day's is another
+        self.assertNotEqual(self.db.arrival(self.D, place="field")["session"], a["session"])
+        self.assertEqual((self.db.sessions(), self.db.places()), ([], []))                # asking makes nothing
+
+    def test_a_batch_joins_the_days_session_at_its_place(self):
+        self.made("2026-10-04-morning", "park")
+        self.made("2026-10-05-other", "park")
+        self.assertEqual(self.db.arrival(self.D, place="park"), {"session": "2026-10-04-morning", "place": "park"})
+        self.assertEqual(self.db.arrival(self.D, place="PARK"), {"session": "2026-10-04-morning", "place": "park"})   # the place as the pilot spells it
+        self.assertRegex(self.db.arrival("2026-10-06", place="park")["session"], r"^2026-10-06-s[0-9a-f]{10}$")       # another day's is not it
+        self.assertRegex(self.db.arrival(self.D, place="field")["session"], self.ID)                                # nor another place's
+        self.db.delete_place("park")                                    # off the list, its sessions keep the word: still the day's session there
+        self.assertEqual(self.db.arrival(self.D, place="PARK"), {"session": "2026-10-04-morning", "place": "PARK"})
+
+    def test_of_two_at_one_place_the_one_the_batches_made(self):
+        """The pilot split the day's session at the park in two: the next batch goes where the batches went."""
+        own = self.db.arrival(self.D, place="park")["session"]
+        self.made("2026-10-04-a-split", "park")
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], "2026-10-04-a-split")    # the only one there
+        self.made(own, "park")
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], own)
+        self.made("2026-10-04-b-split", "park")
+        self.db.describe(own, place="field")                                                         # re-placed: the first of the rest
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], "2026-10-04-a-split")
+
+    def test_a_session_keyed_by_the_places_name_is_joined(self):
+        """One made by a batch that said only a name (the laptop's script, an older app), with no place set on it."""
+        self.made("2026-10-04-Sports-Hall")
+        self.assertEqual(self.db.arrival(self.D, place="sports hall"), {"session": "2026-10-04-Sports-Hall", "place": "sports hall"})
+        self.assertRegex(self.db.arrival("2026-10-05", place="sports hall")["session"], r"^2026-10-05-s[0-9a-f]{10}$")
+        self.made("2026-10-06-sports-hall", "field")                    # one by that name the pilot placed elsewhere is not it
+        self.assertRegex(self.db.arrival("2026-10-06", place="sports hall")["session"], r"^2026-10-06-s[0-9a-f]{10}$")
+
+    def test_a_name_alone_keeps_the_key_it_made_before(self):
+        self.assertEqual(self.db.arrival(self.D, name="Test Flight"), {"session": "2026-10-04-Test-Flight", "place": None})
+        for nothing in (None, "", "  ", "---", 7):
+            self.assertEqual(self.db.arrival(self.D, name=nothing), self.UNSORTED, nothing)
+        self.assertEqual(self.db.places(), [])                                             # a name makes no place
+        # the name of one of the places, as ingest cleans it and in any case: that place
+        self.db.set_place("sports hall")
+        self.assertEqual(self.db.arrival(self.D, name="Sports-Hall"), {"session": "2026-10-04-Sports-Hall", "place": "sports hall"})
+        # and the session of that day at that place, when a batch that said its place made one
+        key = self.made(self.db.arrival(self.D, place="sports hall")["session"], "sports hall")
+        self.assertEqual(self.db.arrival(self.D, name="sports-hall"), {"session": key, "place": "sports hall"})
+        self.assertEqual(self.db.arrival(self.D, name="Test Flight")["session"], "2026-10-04-Test-Flight")
+
+    def test_what_is_no_name_for_a_place_is_not_one(self):
+        """The sidecar is the device's: a place that could not be a chip is not taken, and nothing is raised."""
+        for bad in (None, "", "  ", "a,b", "x" * 41, "two\nlines", "tab\there", 7, ["park"], {"name": "park"}, "half \ud83d"):   # the last: text no file or database can hold
+            self.assertEqual(self.db.arrival(self.D, place=bad), self.UNSORTED, bad)
+            self.assertEqual(self.db.arrival(self.D, place=bad, name="park"), {"session": "2026-10-04-park", "place": None}, bad)
+        self.assertRegex(self.db.arrival(self.D, place="x" * 40)["session"], self.ID)
+
+    def test_a_session_takes_what_its_batch_says(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.arrive(key, place="park", tags=["race-practice", "with-friends"], note="windy")
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("park", ["race-practice", "with-friends"], "windy"))
+        self.assertEqual([p["name"] for p in self.db.places()], ["park"])                 # a place from now on
+        # the next batch: the pilot's place stays, the tags join, the note is added once
+        self.db.describe(key, place="field")
+        for _ in range(2):                                                                 # a retry says it again
+            self.db.arrive(key, place="park", tags=["with-friends", "gear-test"], note="second pack")
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("field", ["race-practice", "with-friends", "gear-test"], "windy\nsecond pack"))
+        self.db.arrive(key, note="windy")                                                  # said already
+        self.db.arrive(key)                                                                # nothing said
+        self.assertEqual(self.db.load(key)["note"], "windy\nsecond pack")
+
+    def test_what_a_batch_says_badly_is_left_out(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.arrive(key, place="a,b", tags=["ok", "a,b", 7, "", "x" * 41, None, "ok"], note=7)
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), (None, ["ok"], ""))
+        self.db.arrive(key, tags="race-practice", note="n" * 5000)                         # not a list; a note without end
+        s = self.db.load(key)
+        self.assertEqual((s["tags"], len(s["note"])), (["ok"], dbmod.NOTE_MAX))
+        self.db.arrive(key, tags=[f"t{i}" for i in range(60)])
+        self.assertEqual(len(self.db.load(key)["tags"]), dbmod.TAGS_MAX)                  # a session's tags are a row of chips, not a log
+        other = self.made("2026-10-04-s9876543210")
+        self.db.arrive(other, place="half \ud83d", tags=["fine", "half \ud83d"], note="half \ud83d")   # half a character, as JSON may carry one
+        s = self.db.load(other)
+        self.assertEqual((s["place"], s["tags"], s["note"]), (None, ["fine"], ""))
+        with self.assertRaises(ValueError):
+            self.db.describe(other, place="half \ud83d")                                 # the pilot's own word is refused, not half kept
+
+    def test_arriving_makes_no_session(self):
+        self.db.arrive("2026-10-04-s0123456789", place="park", tags=["x"], note="n")
+        self.assertEqual((self.db.sessions(), self.db.places()), ([], []))
 
 
 class OldDatabaseTest(unittest.TestCase):

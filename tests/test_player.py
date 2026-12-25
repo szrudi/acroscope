@@ -82,9 +82,12 @@ class PlayerTest(unittest.TestCase):
                 "2026-09-05-laps": ["2026-09-05_001.mp4", "2026-09-05_002.mp4"], "2026-09-05-evening": ["2026-09-05_003.mp4"],
                 "2026-09-12-hall": ["2026-09-12_001.mp4"], "2026-09-20": ["2026-09-20_001.mp4"], "2026-09-21": ["2026-09-21_001.mp4"],
                 "2026-09-27-edit": ["2026-09-27_001.mp4"], "2026-09-28-redate": ["2026-09-28_001.mp4"],
-                "2026-08-30-older": ["2026-08-30_001.mp4"], "2025-11-02-past": ["2025-11-02_001.mp4"]}
+                "2026-08-30-older": ["2026-08-30_001.mp4"], "2025-11-02-past": ["2025-11-02_001.mp4"],
+                # keyed by a date and an id, as a batch that names its place makes them
+                "2026-08-16-s0123456789": ["2026-08-16_001.mp4", "2026-08-16_002.mp4"], "2026-08-17-sabcdef0123": ["2026-08-17_001.mp4"]}
     PLACED = {"2026-09-05-laps": ("park", ["race-practice"]), "2026-09-12-hall": ("sports hall", ["race-practice", "with-friends"]),
-              "2026-09-20": ("park", []), "2026-08-30-older": ("park", ["gear-test"])}      # the rest say nothing of themselves yet
+              "2026-09-20": ("park", []), "2026-08-30-older": ("park", ["gear-test"]),
+              "2026-08-16-s0123456789": ("garden", [])}                                    # the rest say nothing of themselves yet
     SHARE = "2026-10-04-share"
     SUGG = "2026-10-04-sugg"
 
@@ -1366,7 +1369,9 @@ class PlayerTest(unittest.TestCase):
                                              ("2026-09-12-hall", "Sat 12 Sep%s · sports hall · race-practice, with-friends", "12 Sep%s · sports hall", "sports hall"),
                                              ("2026-09-05-evening", "Sat 5 Sep%s · evening", "5 Sep%s · evening", None),
                                              ("2026-09-21", "Mon 21 Sep%s", "21 Sep%s", None),
-                                             ("2025-11-02-past", "Sun 2 Nov 2025%.0s · past", "2 Nov 2025%.0s · past", None)):   # another year than today's: said
+                                             ("2025-11-02-past", "Sun 2 Nov 2025%.0s · past", "2 Nov 2025%.0s · past", None),    # another year than today's: said
+                                             ("2026-08-16-s0123456789", "Sun 16 Aug%s · garden", "16 Aug%s · garden", "garden"),
+                                             ("2026-08-17-sabcdef0123", "Mon 17 Aug%s", "17 Aug%s", None)):                       # an id is no name
             with self.subTest(session=session):
                 page = self.open(session)
                 self.assertRegex(page.evaluate(shown), "^" + wide % self.YEAR + "$")
@@ -1466,6 +1471,45 @@ class PlayerTest(unittest.TestCase):
         self.assertTrue(box[0] >= box[2] - 1 and box[1] <= box[3] + 1 and box[4] > 0, box)
         dots = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#pkGrid button.pk-day')].map(d => [d.dataset.d, d.querySelectorAll('.dots i').length]))")
         self.assertEqual((dots["2026-10-04"], dots["2026-10-16"]), (2, 3))               # six sessions on the 16th: three dots say "several"
+
+    def test_a_key_of_a_date_and_an_id_is_not_shown_for_a_name(self):
+        """#127: the session a batch that named its place made has a key of its date and an id. The id is nowhere
+        shown as if it were a name: the picker says the place, or that there is none; the inbox says the day and
+        the place; the questions that take a session offer those words and take them for the key."""
+        placed, bare = "2026-08-16-s0123456789", "2026-08-17-sabcdef0123"
+        page = self.pick(placed)
+        rows = {r["s"]: r for r in self.rows(page)}
+        self.assertEqual((rows[placed]["place"], rows[bare]["place"]), ("garden", "no place"))
+        page.keyboard.press("Escape")
+        from acroscope.store.db import Db
+        db = Db(self.root / "t.db")
+        made = {"20260816-120000-idky": placed, "20260817-120000-idkb": bare, "20260905-120000-oldk": "2026-09-05-laps",
+                "20260818-120000-late": "2026-08-18-s5555555555"}                        # the last one's session came after the page's list
+        for b, s in made.items():
+            db.set_batch(b, status="done", session=s, result={"clips": [], "logs": []})
+        db.ensure_session("2026-08-18-s5555555555")
+        db.describe("2026-08-18-s5555555555", place="garden")
+        self.addCleanup(lambda: db.c.execute("DELETE FROM sessions WHERE name = '2026-08-18-s5555555555'"))
+        said = page.evaluate("""async () => { await renderInbox();
+          return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.querySelector('b')?.textContent])); }""")
+        self.assertEqual({b: said[b] for b in made}, {"20260816-120000-idky": "2026-08-16 · garden", "20260817-120000-idkb": "2026-08-17",
+                                                      "20260905-120000-oldk": "2026-09-05-laps", "20260818-120000-late": "2026-08-18 · garden"})
+        # the questions: the others by what they say, and those words taken for the key
+        page.click(".clip .mv")
+        page.wait_for_function("() => $('#askbox').classList.contains('open')")
+        self.assertEqual(page.input_value("#askInput"), "2026-08-16 · garden")            # this session, as it is said
+        label = page.inner_text("#askLabel")
+        self.assertNotRegex(label, r"-s[0-9a-f]{10}")                                     # the others too: no id
+        self.assertEqual(page.evaluate("() => { const all = SESSIONS; SESSIONS = all.concat([{session: '2026-08-17-s1111111111', date: '2026-08-17'}]);"
+                                       " const r = sessionFrom('2026-08-17'); SESSIONS = all; return r; }"), "2026-08-17")   # two said alike: neither by guessing
+        self.assertEqual(page.evaluate("() => [sessionFrom('2026-08-17'), sessionFrom(' 2026-08-16 ·  GARDEN '), sessionFrom('2026-09-05-laps'), sessionFrom('2026-09-30-new'), sessionFrom('2026-09-05')]"),
+                         [bare, placed, "2026-09-05-laps", "2026-09-30-new", "2026-09-05"])     # two sessions that day: not one of them by guessing
+        page.fill("#askInput", "2026-08-17")
+        page.click("#askOk")
+        page.wait_for_function("() => S.videos.length === 1 && !$('#askbox').classList.contains('open')")     # the clip left this session
+        self.assertEqual(len(self.api.load(bare)["videos"]), 2)
+        self.assertNotIn("2026-08-17", [s["session"] for s in self.api.sessions()])        # no session by the words typed
+        self.api.move_clip(bare, "2026-08-16_001.mp4", placed)
 
     def test_the_picker_asks_again_when_it_opens(self):
         """The list is the server's as of the press that opens the picker, not as of the page's load: what an ingest

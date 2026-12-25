@@ -579,7 +579,9 @@ class DropApiTest(unittest.TestCase):
     def test_recent_events(self):
         for name in ("2026-10-11-park", "2026-10-12-home", "2026-10-13-park", "2026-10-14-unsorted"):
             self.db.ensure_session(name, name[:10])
-        self.assertEqual(self.c.json("GET", "/drop/events"), (200, {"events": ["park", "home"]}))
+        self.assertEqual(self.c.json("GET", "/drop/events"), (200, {"events": ["park", "home"], "tags": []}))
+        self.db.describe("2026-10-13-park", place="city park", tags=["race-practice"])               # #127: the places and the tags beside them
+        self.assertEqual(self.c.json("GET", "/drop/events"), (200, {"events": ["city park", "home", "park"], "tags": ["race-practice"]}))   # 10-11's has no place yet: its name
 
     # ---- devices -------------------------------------------------------------------------------------------------------
 

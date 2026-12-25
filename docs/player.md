@@ -106,6 +106,9 @@ Deep log reading stays in the Betaflight App's blackbox viewer.
 
 **Inbox** shows the batches and what became of them (see [Ingest](ingest.md#the-batchs-record)).
 
+A session keyed by a date and an id is said by its day and its place (`2026-10-04 · park`): in the inbox, and in the
+questions that move a clip or a log or merge a session, which take those words for it.
+
 A batch a device is still uploading is in the inbox too, before its commit (see
 [The drop](drop.md#an-upload-in-the-inbox)):
 

@@ -41,7 +41,7 @@ an empty database does it at start) and not read afterwards.
 
 ## What a session says of itself
 
-A session is described by fields, beside the key its folder is named by (`<date>-<name>`):
+A session is described by fields, beside the key its folder is named by:
 
 | Field | How many | What it is |
 |---|---|---|
@@ -53,8 +53,11 @@ A session is described by fields, beside the key its folder is named by (`<date>
   defined by being used: a name not in the list joins it with the next colour. A name in another case is the same place.
 - **A place dropped from the list** leaves its sessions their word for it, as a moment keeps a tag nobody defines.
 - **A place's and a tag's name** is one line of at most 40 characters, without a comma.
-- **A batch that says only a name** (the companion app's event, the laptop's script) makes `<date>-<name>` as before.
-  When the name is one of the places, as ingest cleans it and in any case, the new session is there.
+- **The key** is `<date>-<name>` for a session a name made, and `<date>-<id>` for one a batch that says its place
+  made (`s` and ten hex digits). Either way its first ten characters are its date.
+- **A key of a date and an id** is never shown as a name: the player and the lists say the day and the place.
+- **Which session a batch joins**, and what the session takes from it, is in
+  [The session a batch joins](ingest.md#the-session-a-batch-joins).
 - **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
   other's tags to its own.
 
