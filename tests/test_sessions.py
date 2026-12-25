@@ -1,13 +1,16 @@
 """Clip resolution against the database (no files on disk): by id, readable name or number, and ambiguity."""
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
 
-from acroscope import cli
+from acroscope import cli, ingest
+from acroscope.ingest import trash
 from acroscope.match import automatch, manual
 from acroscope.review import moments
 from acroscope.sources import blackbox, video
@@ -296,6 +299,38 @@ class EditGuardsTest(_Scratch):
             edits.move_clip(A, "001", B)
         self.assertEqual((edits.DATA_DIR / "originals" / B / "VID1.mov").read_bytes(), b"b's")
         self.assertTrue((sessions.VIDEOS_DIR / A / "2026-10-09_001.mp4").exists())
+
+
+class DateChecksTest(_Scratch):
+    """#124: a date is a real day written YYYY-MM-DD, wherever one comes in."""
+
+    def test_only_a_real_day_written_in_full_is_one(self):
+        self.assertEqual(sessions.day("2028-02-29"), date(2028, 2, 29))
+        for bad in ("2026-13-45", "2026-02-29", "2026-W41-1", "20261011", "2026-10-11x", "", None, 20261011):
+            self.assertIsNone(sessions.day(bad), bad)
+
+    def test_a_batch_takes_the_first_real_day_it_is_given(self):
+        batch = Path(self.tmp.name) / "batch"
+        batch.mkdir()
+        noon = datetime(2026, 7, 4, 12).timestamp()
+        os.utime(batch, (noon, noon))
+        imported = "2026-10-11T18:00:00"
+        for sidecar, want in (({"date": "2026-10-09", "imported_at": imported}, "2026-10-09"),
+                              ({"date": "2026-13-45", "imported_at": imported}, "2026-10-11"),
+                              ({"date": "yesterday", "imported_at": imported}, "2026-10-11"),
+                              ({"date": "2026-13-45", "imported_at": "2026-02-30T00:00:00"}, "2026-07-04"),
+                              ({"imported_at": 5}, "2026-07-04")):
+            self.assertEqual(ingest.batch_date_session(batch, sidecar), (want, f"{want}-unsorted"), sidecar)
+
+    def test_a_session_cannot_be_dated_to_no_day(self):
+        self.session_with_clip("2026-10-09-park")
+        with self.assertRaisesRegex(ValueError, "not a date"):
+            edits.set_date("2026-10-09-park", "2026-13-45")
+        self.assertTrue((sessions.VIDEOS_DIR / "2026-10-09-park").is_dir())
+
+    def test_an_iso_week_date_is_not_a_clip_number(self):
+        self.assertTrue(trash._numbered("2026-10-09_007"))
+        self.assertFalse(trash._numbered("2026-W41-1_007"))
 
 
 class CacheCarryTest(_Scratch):

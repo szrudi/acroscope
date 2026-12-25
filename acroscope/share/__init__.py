@@ -80,10 +80,15 @@ def parse_expiry(spec: str, start: datetime | None = None) -> str | None:
     if s == "never":
         return None
     m = re.fullmatch(r"(\d+)([smhdw])", s)
+    bad = f"--expires {spec!r}: a number and a unit (30d, 12h, 2w, 90m), or never"
     if not m:
-        raise ValueError(f"--expires {spec!r}: a number and a unit (30d, 12h, 2w, 90m), or never")
+        raise ValueError(bad)
     start = start or datetime.now(timezone.utc)
-    return (start + timedelta(seconds=int(m.group(1)) * UNITS[m.group(2)])).replace(microsecond=0).isoformat()
+    try:
+        until = start + timedelta(seconds=int(m.group(1)) * UNITS[m.group(2)])
+    except OverflowError:                                    # past what a timedelta or a date can hold
+        raise ValueError(bad) from None
+    return until.replace(microsecond=0).isoformat()
 
 
 def window(start: float, end: float, pad: float, duration: float) -> tuple[float, float]:

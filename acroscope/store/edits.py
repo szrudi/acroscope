@@ -79,7 +79,7 @@ def rename_session(session: str, new: str) -> dict:
 
 
 def set_date(session: str, date: str) -> dict:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+    if not sessions.day(date):
         raise ValueError(f"{date}: not a date")
     rest = session[10:] if SESSION_RE.match(session) else "-" + session
     return rename_session(session, date + rest)
