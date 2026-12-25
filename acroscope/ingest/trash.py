@@ -173,8 +173,7 @@ def _said(e: Exception) -> str:
 
 def _check(session: str) -> None:
     sessions._check_name(session)
-    if not edits.SESSION_RE.match(session) or not sessions.day(session[:10]):
-        raise ValueError(f"{session!r}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+    edits.check_session(session)
 
 
 def _there(session: str, it: dict) -> None:

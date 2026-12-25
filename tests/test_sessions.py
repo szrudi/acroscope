@@ -328,6 +328,19 @@ class DateChecksTest(_Scratch):
             edits.set_date("2026-10-09-park", "2026-13-45")
         self.assertTrue((sessions.VIDEOS_DIR / "2026-10-09-park").is_dir())
 
+    def test_no_session_is_renamed_moved_to_or_merged_into_no_day(self):
+        S = "2026-10-09-park"
+        file = self.session_with_clip(S)
+        for what, call in (("rename", lambda: edits.rename_session(S, "2026-13-45-park")),
+                           ("move", lambda: edits.move_clip(S, file, "2026-02-29-park")),
+                           ("merge", lambda: edits.merge_sessions(S, "2026-02-30-park")),
+                           ("a real day, then no name", lambda: edits.rename_session(S, "2026-10-10-pa rk"))):
+            with self.subTest(what):
+                with self.assertRaisesRegex(ValueError, "a real day"):
+                    call()
+                self.assertEqual(sorted(p.name for p in sessions.VIDEOS_DIR.iterdir()), [S])
+                self.assertEqual([v["file"] for v in sessions.load(S)["videos"]], [file])
+
     def test_an_iso_week_date_is_not_a_clip_number(self):
         self.assertTrue(trash._numbered("2026-10-09_007"))
         self.assertFalse(trash._numbered("2026-W41-1_007"))

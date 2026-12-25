@@ -18,6 +18,12 @@ def purge(session: str, vid: str | None = None, days: float = 0) -> list[dict]:
 SESSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(-[A-Za-z0-9_-]+)?\Z")      # ASCII digits, and no newline after it
 
 
+def check_session(name: str) -> None:
+    """A session's name as an edit gives one: a real day written YYYY-MM-DD, alone or with -<name> after it."""
+    if not SESSION_RE.match(name) or not sessions.day(name[:10]):
+        raise ValueError(f"{name}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>, on a real day")
+
+
 def _mounted() -> None:
     """Folders and rows move together: with the data dir unmounted, an edit would move rows only."""
     if not sessions.session_dirs():
@@ -67,8 +73,7 @@ def rename_session(session: str, new: str) -> dict:
         return sessions.store().rename_session(session, new)
     sessions._check_name(session)
     _mounted()
-    if not SESSION_RE.match(new):
-        raise ValueError(f"{new}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+    check_session(new)
     if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
     _move_dir(VIDEOS_DIR / session, VIDEOS_DIR / new)
@@ -91,8 +96,7 @@ def move_clip(session: str, vid: str, to: str) -> dict:
         return sessions.store().move_clip(session, vid, to)
     sessions._check_name(session)
     _mounted()
-    if not SESSION_RE.match(to):
-        raise ValueError(f"{to}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+    check_session(to)
     file = sessions.resolve_clip(session, vid)
     v = next((x for x in sessions.load(session)["videos"] if x["file"] == file), None) or {"file": file}
     _check_moves(session, [v], to)
@@ -174,8 +178,7 @@ def merge_sessions(session: str, into: str) -> dict:
     _mounted()
     if into == session:
         raise ValueError(f"{session}: cannot merge a session into itself")
-    if not SESSION_RE.match(into):
-        raise ValueError(f"{into}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
+    check_session(into)
     s = sessions.load(session)
     _check_moves(session, s["videos"], into)            # all or nothing: a clash at clip 5 must not leave 1-4 moved
     for v in s["videos"]:

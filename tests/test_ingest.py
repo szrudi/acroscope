@@ -183,6 +183,17 @@ class IngestTest(_Scratch):
         self.assertEqual(gone, ["2026-10-01"])
         self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-05", "2026-10-11", "not-a-date"])
 
+    def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
+        """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
+        two (2026-09-28 and 2026-10-01, both past their week) were emptied as if housekeeping had put them there."""
+        t = self.data / "trash"
+        for name in ("2026-W40-1", "20261001", "2026-10-01"):
+            (t / name / "2026-10-01-x").mkdir(parents=True)
+            (t / name / "2026-10-01-x" / "c1.mp4").write_bytes(b"x")
+        gone = upkeep.cleanup_trash(root=t, today="2026-10-11", days=7, log=lambda m: None)
+        self.assertEqual(gone, ["2026-10-01"])
+        self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-W40-1", "20261001"])
+
     def test_an_unreadable_clip_waits_as_long_as_an_original(self):
         """A clip set aside as unreadable may be the only copy left (the phone frees the card once its batch is done):
         it waits BROKEN_DAYS, as long as an original; the deleted and short clips of its day go after their week."""
