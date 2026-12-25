@@ -1,7 +1,9 @@
 """Editing sessions: rename one, change its date, move a clip to another, merge two, delete a clip, purge the clips
 marked missing. The folders under videos/ and the database rows move together.
 """
+import os
 import re
+import secrets
 from pathlib import Path
 
 from . import sessions
@@ -30,8 +32,32 @@ def _mounted() -> None:
         raise ValueError("data dir not mounted (no session folders): nothing is moved")
 
 
+def _itself(old: Path, new: Path) -> bool:
+    """`new` is the folder `old` under another spelling. Where the file system does not tell upper case from lower a
+    folder answers for its name in any case and is listed by the one it was given: no entry is spelled `new`, and
+    what answers for it is `old`."""
+    try:
+        return new.name not in os.listdir(new.parent) and old.samefile(new)
+    except OSError:
+        return False
+
+
+def _respell(old: Path, new: Path) -> None:
+    """The folder `old` gets the spelling `new`, by a name of its own in between: asked for in one step, the system
+    says it is done and leaves the name as it was (the two are one file to it)."""
+    via = old.with_name(f".{new.name}.{secrets.token_hex(4)}")
+    old.rename(via)
+    try:
+        via.rename(new)
+    except BaseException:
+        via.rename(old)
+        raise
+
+
 def _move_dir(old: Path, new: Path) -> None:
     if old.is_dir():
+        if _itself(old, new):
+            return _respell(old, new)
         if new.exists():
             raise ValueError(f"{new} exists")
         new.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +77,9 @@ def _carry_cache(session: str, to: str, file: str | None = None) -> None:
         old, new = CACHE_DIR / kind / session, CACHE_DIR / kind / to
         try:
             if not old.is_dir():
+                continue
+            if file is None and _itself(old, new):
+                _respell(old, new)
                 continue
             if file is None and not new.exists():
                 old.rename(new)
@@ -76,11 +105,12 @@ def rename_session(session: str, new: str, **what) -> dict:
     sessions._check_name(session)
     _mounted()
     check_session(new)
-    if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
+    roots = (VIDEOS_DIR, VIDEOS_DIR.parent / "originals")
+    if any((r / new).exists() and not _itself(r / session, r / new) for r in roots) or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
     moved = []
     try:
-        for root in (VIDEOS_DIR, VIDEOS_DIR.parent / "originals"):
+        for root in roots:
             if (root / session).is_dir():
                 _move_dir(root / session, root / new)
                 moved.append(root)

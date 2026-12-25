@@ -1,10 +1,14 @@
 """Clip resolution against the database (no files on disk): by id, readable name or number, and ambiguity."""
+import errno
 import io
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
@@ -91,6 +95,18 @@ class EditGuardsTest(_Scratch):
         with self.assertRaises(ValueError):
             edits.rename_session(S, "2026-10-10-taken")
         self.assertTrue((sessions.VIDEOS_DIR / S).is_dir())         # videos/ was not moved on its own
+        self.assertTrue(sessions.store().exists(S))
+
+    def test_a_link_by_the_new_name_is_taken(self):
+        """The folder itself answering for the new name is no clash only where no entry is spelled that way: a link
+        to it by that name is an entry."""
+        S, new = "2026-10-09-j", "2026-10-09-J"
+        self.session_with_clip(S)
+        (sessions.VIDEOS_DIR / new).symlink_to(S)
+        with self.assertRaisesRegex(ValueError, " exists$"):
+            edits.rename_session(S, new)
+        self.assertEqual(sorted(os.listdir(sessions.VIDEOS_DIR)), sorted([S, new]))
+        self.assertTrue((sessions.VIDEOS_DIR / new).is_symlink())
         self.assertTrue(sessions.store().exists(S))
 
     def test_edits_refuse_an_unmounted_data_dir(self):
@@ -410,6 +426,140 @@ class CacheCarryTest(_Scratch):
         self.assertEqual(self.held(B), sorted(self.names(f1) + self.names(f2)))
         self.assertEqual(self.held(A), [])
         self.assertFalse((edits.CACHE_DIR / "osd" / A).exists())        # emptied: gone, as the session's folder is
+
+
+@contextmanager
+def folding(root):
+    """A file system that does not tell upper case from lower, stood in for under `root` (the ones the suite runs on
+    do tell): a name is looked up in any case and listed as it was given, and a rename to another case of the name a
+    folder has is answered as done and changes nothing, the two being one file to the system. That is Linux on a
+    folder that folds; `RealFoldingTest` runs the same tests on one. Only what an edit of folders asks goes through
+    it: stat, the listing, mkdir, rmdir and rename."""
+    root = os.path.abspath(root)
+    real = {n: getattr(os, n) for n in ("stat", "lstat", "listdir", "scandir", "mkdir", "rmdir", "rename")}
+
+    def held(path):
+        """`path` as the disk holds it: each part under `root` by the entry that answers for it."""
+        if not isinstance(path, (str, os.PathLike)) or not os.path.abspath(path).startswith(root + os.sep):
+            return path
+        at = root
+        for part in os.path.relpath(os.path.abspath(path), root).split(os.sep):
+            try:
+                names = real["listdir"](at)
+            except OSError:
+                names = []
+            at = os.path.join(at, part if part in names else next((n for n in names if n.casefold() == part.casefold()), part))
+        return at
+
+    def rename(src, dst, **k):
+        src, dst = held(src), held(dst)
+        try:
+            if os.path.samestat(real["stat"](src), real["stat"](dst)):
+                return
+        except OSError:
+            pass
+        real["rename"](src, dst, **k)
+
+    with ExitStack() as patched:
+        for n, f in real.items():
+            patched.enter_context(mock.patch.object(os, n, rename if n == "rename" else lambda path=".", *a, _f=f, **k: _f(held(path), *a, **k)))
+        yield
+
+
+class FoldedNamesTest(_Scratch):
+    """#84: a session renamed to its own name in another case was refused as "exists". Where the file system does
+    not tell upper case from lower, the session's own folder answers for the new name."""
+    OLD, NEW = "2026-10-04-Motor-Test", "2026-10-04-motor-test"
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        (root / "Probe").mkdir()
+        folds = (root / "probe").exists()                               # by itself: RealFoldingTest's run
+        (root / "Probe").rmdir()
+        self.assertTrue(folds or not os.environ.get("ACROSCOPE_TEST_FOLDS"), "the scratch folder was to fold by itself")
+        self.fs = ExitStack()
+        if not folds:
+            self.fs.enter_context(folding(root))
+
+    def tearDown(self):
+        self.fs.close()
+        super().tearDown()
+
+    def session(self):
+        f = self.session_with_clip(self.OLD, "c0ffee0001.mp4")
+        for d, name in ((edits.DATA_DIR / "originals", "c0ffee0001.mov"), (edits.CACHE_DIR / "osd", f + ".json")):
+            (d / self.OLD).mkdir(parents=True)
+            (d / self.OLD / name).write_bytes(b"")
+        sessions.store().set_video_fields(self.OLD, f, original=f"originals/{self.OLD}/c0ffee0001.mov")
+        self.assertTrue((sessions.VIDEOS_DIR / self.NEW).is_dir(), "the folder answers for its name in another case")
+        return f
+
+    def spelled(self, *folders):
+        return [sorted(os.listdir(Path(self.tmp.name).joinpath(*d.split("/")))) for d in folders]
+
+    def test_a_rename_to_another_case_of_the_name(self):
+        f = self.session()
+        s = edits.rename_session(self.OLD, self.NEW)
+        self.assertEqual(s["session"], self.NEW)
+        self.assertEqual(self.spelled("videos", "originals", "cache/osd"), [[self.NEW]] * 3)    # and no folder by a name in between
+        self.assertEqual(self.spelled(f"videos/{self.NEW}", f"originals/{self.NEW}", f"cache/osd/{self.NEW}"), [[f], ["c0ffee0001.mov"], [f + ".json"]])
+        self.assertEqual([(v["file"], v["original"]) for v in s["videos"]], [(f, f"originals/{self.NEW}/c0ffee0001.mov")])
+        self.assertEqual([m["title"] for m in s["moments"]], ["keep me"])
+        self.assertFalse(sessions.store().exists(self.OLD))
+
+    def test_another_folder_answering_for_the_name_is_taken(self):
+        """Only the session's own folder is no clash: another session's, spelled another way, still is."""
+        self.session()
+        other = "2026-10-04-PARK"
+        self.session_with_clip(other, "c0ffee0002.mp4")
+        with self.assertRaisesRegex(ValueError, " exists$"):
+            edits.rename_session(self.OLD, other.lower())
+        self.assertEqual(self.spelled("videos", "originals", f"videos/{other}"), [[self.OLD, other], [self.OLD], ["c0ffee0002.mp4"]])
+        self.assertTrue(sessions.store().exists(self.OLD))
+
+    def test_the_old_spelling_is_back_when_the_rows_cannot_follow(self):
+        self.session()
+        with mock.patch.object(Db, "rename_session", side_effect=RuntimeError("the rows stay")), self.assertRaises(RuntimeError) as e:
+            edits.rename_session(self.OLD, self.NEW)
+        self.assertEqual(getattr(e.exception, "__notes__", []), [])                             # nothing was left under the new name
+        self.assertEqual(self.spelled("videos", "originals"), [[self.OLD]] * 2)
+        self.assertEqual([m["title"] for m in sessions.load(self.OLD)["moments"]], ["keep me"])
+
+    def test_a_folder_that_cannot_take_the_name_keeps_its_own(self):
+        """The folder goes by a name of its own on its way to the new one, which is no session's: when the second
+        step fails, it is not left under that."""
+        self.session()
+        rename, between = os.rename, []
+
+        def refused(src, dst, **k):
+            if os.path.basename(dst) == self.NEW:
+                between.append(([d.name for d in sessions.session_dirs()], len(os.listdir(sessions.VIDEOS_DIR))))
+                raise OSError(errno.EIO, "no")
+            return rename(src, dst, **k)
+        with mock.patch.object(os, "rename", refused), self.assertRaises(OSError):
+            edits.rename_session(self.OLD, self.NEW)
+        self.assertEqual(between, [([], 1)])                            # a scan just then finds no session by a third name
+        self.assertEqual(self.spelled("videos", "originals"), [[self.OLD]] * 2)
+        self.assertTrue(sessions.store().exists(self.OLD))
+
+
+class RealFoldingTest(unittest.TestCase):
+    """`FoldedNamesTest` once more on a folder that folds for real: a tmpfs mounted with `casefold`, in a user
+    namespace of the child's own (no root). Skipped where one cannot be had."""
+    MOUNT = 'mount -t tmpfs -o casefold none "$0" && mkdir "$0/t" && chattr +F "$0/t" && mkdir "$0/t/A" && test -d "$0/t/a"'
+
+    def test_the_same_on_a_tmpfs_that_folds(self):
+        if not all(shutil.which(x) for x in ("unshare", "mount", "chattr")):
+            self.skipTest("no unshare, mount or chattr")
+        with tempfile.TemporaryDirectory() as tmp:
+            sh = ["unshare", "-Urm", "sh", "-c"]
+            if subprocess.run(sh + [self.MOUNT, tmp], capture_output=True).returncode:
+                self.skipTest("no tmpfs that folds in a user namespace here")
+            r = subprocess.run(sh + [self.MOUNT + ' && TMPDIR="$0/t" exec "$@"', tmp, sys.executable, "-m", "unittest", "tests.test_sessions.FoldedNamesTest"],
+                               capture_output=True, text=True, cwd=Path(__file__).parent.parent, env={**os.environ, "ACROSCOPE_TEST_FOLDS": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        self.assertRegex(r.stderr, r"Ran [1-9][0-9]* tests")
 
 
 class SessionsListingTest(_Scratch):
