@@ -84,17 +84,8 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
                 else:
                     vs = [dict(v, no_log=True) if v["start"] > f["at"] else dict(v, only_arm=last) if k == f["run"] else v
                           for k, v in enumerate(varms)]
-        boot_of = {i: k for k, bt in enumerate(idx.get("boots", [])) for i in bt["arms"]}
-        cum, logs = {}, []
-        for a in idx["arms"]:
-            if a.get("frames") and a.get("motors_spun", True):
-                k = boot_of.get(a["index"])
-                if (idx["file"], a["index"]) not in taken and (lo is None or a["index"] > lo) and (hi is None or a["index"] < hi):
-                    logs.append({"bbl": idx["file"], "index": a["index"], "length": a["length"], "vbat_start": a["vbat_start"],
-                                 "cum_before": round(cum.get(k, 0.0), 1) if k is not None else None,
-                                 "boot": k, "uptime_start": a.get("uptime_start")})
-                if k is not None:
-                    cum[k] = cum.get(k, 0.0) + a["length"]
+        logs = [l for l in pairing.flown_arms(idx)
+                if (l["bbl"], l["index"]) not in taken and (lo is None or l["index"] > lo) and (hi is None or l["index"] < hi)]
         pairs = pairing.consistent_pairs(vs, logs, pairing.align(vs, logs))
         pairs = pairing.in_order(vs, logs, pairing.place_by_boot(vs, logs, pairs))
         # ties (a run the clip starts inside fits an arm of several logs) go to the log the session already uses

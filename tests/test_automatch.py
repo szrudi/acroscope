@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from acroscope.match import automatch, planner
+from acroscope.match import automatch, pairing, planner
 from acroscope.sources import blackbox, osd
 from acroscope.store import sessions
 from acroscope.store.db import Db
@@ -116,6 +116,20 @@ class AutomatchTest(unittest.TestCase):
         r = automatch.automatch("2026-10-03", "2026-10-03_001.mp4")
         self.assertEqual(self.arms(r), [5])
         self.assertEqual(tuple(r["arm_window"]), (2, 6))
+
+    def test_an_arm_held_by_a_clip_with_no_place_in_time_is_taken(self):
+        """A clip without a readable name bounds nothing (it has no place among the others), but its arm is taken."""
+        self.db.upsert_video("2026-10-02", "c0ffee.mp4", 300.0)
+        self.db.set_match("2026-10-02", "c0ffee.mp4", BBL, 2, 50.0)
+        r = automatch.automatch("2026-10-03", "2026-10-03_001.mp4")
+        self.assertEqual(self.arms(r), [5, 6])                                    # the 10 s run: arm 5, not the nearer arm 2
+        self.assertEqual(tuple(r["arm_window"]), (None, None))
+
+    def test_an_arm_after_a_later_clips_is_out_of_reach(self):
+        self.db.set_match("2026-10-03", "2026-10-03_002.mp4", BBL, 5, 5.0)      # the next clip holds arm 5
+        r = automatch.automatch("2026-10-03", "2026-10-03_001.mp4")
+        self.assertEqual(self.arms(r), [2])                                       # arm 6 is the 40 s run's length exactly, and free
+        self.assertEqual(tuple(r["arm_window"]), (None, 5))
 
     def test_proposals_earlier_in_the_run_count(self):
         pending = [{"session": "2026-10-02", "video": "2026-10-02_002.mp4", "name": "2026-10-02_002", "bbl": BBL, "arm": 5}]
@@ -583,6 +597,98 @@ class SessionPlanOrderTest(unittest.TestCase):
         self.clips([74.1], [50.0], [74.1])
         self.db.set_match(self.S, f"{self.S}_002.mp4", BBL, 2, 5.0, "by hand")
         self.assertEqual(self.planned(), {"001": [(BBL, 1)], "002": [(BBL, 2)], "003": [(BBL, 3)]})
+
+
+class MotorsOffTotalTest(unittest.TestCase):
+    """The OSD's total counts every armed second of a power cycle, so an arm whose motors never spun counts in the
+    boot's total though no run is matched to it (#111). A pack that began with three such arms (25 s), then three
+    flights in clip 001; a new pack and two flights in clip 002, the first about as long as 001's first. With those
+    25 s left out of the boot's total each of 001's runs is 25 s off its arm and fits none, 002's first run takes
+    001's first arm, and 001 is left with nothing between its neighbours."""
+    S = "2026-10-12"
+    # index: (length, motors spun, uptime at the arm's start); arms 1-6 are one boot, 7-8 the next
+    ARMS = {1: (6.8, False, 31.7), 2: (3.4, False, 39.4), 3: (14.6, False, 44.1), 4: (31.9, True, 68.0), 5: (22.7, True, 116.1),
+            6: (17.6, True, 164.8), 7: (33.3, True, 20.5), 8: (15.6, True, 71.4)}
+    # clip: (start, length, the OSD's total before the run)
+    RUNS = {"001": [(4.4, 31.45, 25.6), (52.5, 21.95, 57.6), (101.1, 16.75, 80.3)],
+            "002": [(18.75, 32.5, 0.5), (69.55, 14.8, 33.8)]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Db(Path(self.tmp.name) / "t.db")
+        self.arms_of, self.runs_of = dict(self.ARMS), {k: list(v) for k, v in self.RUNS.items()}   # a test may change its own
+        index = lambda: {"file": BBL, "boots": [{"arms": [1, 2, 3, 4, 5, 6]}, {"arms": [7, 8]}],
+                         "arms": [{"index": i, "length": l, "frames": 100, "motors_spun": spun, "vbat_start": 4.2, "uptime_start": up,
+                                   "truncated": False} for i, (l, spun, up) in self.arms_of.items()]}
+        runs = lambda p: [{"start": s, "end": s + l, "length": l, "timer_max": l, "total_before": tb, "readings": int(2 * l)}
+                          for s, l, tb in self.runs_of[p.name[-7:-4]]]
+        for p in [mock.patch.object(sessions, "_store", self.db), mock.patch.object(sessions, "SERVER_URL", ""),
+                  mock.patch.object(osd, "read_stats", lambda p, r, layout: [{} for _ in r]),
+                  mock.patch.object(sessions, "clip_path", lambda s, c: Path(self.tmp.name) / s / c),
+                  mock.patch.object(blackbox, "index_bbl", lambda b, **k: index()),
+                  mock.patch.object(osd, "read_timers", lambda p, fps=2.0: {"layout": "otto-bold-v3", "rows": [], "runs": runs(p)}),
+                  mock.patch.object(osd, "video_arms", lambda rt, fps=2.0: rt["runs"])]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.db.ensure_session(self.S)
+        self.db.attach(self.S, BBL)
+        for n in self.RUNS:
+            self.db.upsert_video(self.S, f"{self.S}_{n}.mp4", 300.0, name=f"{self.S}_{n}")
+
+    def matches(self):
+        out = {}
+        for m in sorted(self.db.load(self.S)["matches"], key=lambda m: m["arm"]):
+            out.setdefault(m["video"][-7:-4], []).append((m["arm"], m["offset"]))
+        return out
+
+    def test_the_plan_gives_each_clip_its_pack(self):
+        planned = {f[-7:-4]: p["planned"] for f, p in planner.session_plan(self.S).items()}
+        self.assertEqual(planned, {"001": [(BBL, 4), (BBL, 5), (BBL, 6)], "002": [(BBL, 7), (BBL, 8)]})
+
+    def test_the_session_is_matched_in_order(self):
+        automatch.run(self.S, write=True, log=lambda m: None)
+        self.assertEqual(self.matches(), {"001": [(4, 4.4), (5, 52.5), (6, 101.1)], "002": [(7, 18.75), (8, 69.55)]})
+
+    def test_a_clip_alone_between_its_neighbours(self):
+        """One clip's own pass, the clip after it matched already: the three runs are the three arms the window holds."""
+        for arm, off in ((7, 18.3), (8, 69.1)):
+            self.db.set_match(self.S, f"{self.S}_002.mp4", BBL, arm, off, "by hand")
+        r = automatch.automatch(self.S, f"{self.S}_001.mp4")
+        self.assertEqual([(m["arm"], m["offset"]) for m in r["matches"]], [(4, 4.4), (5, 52.5), (6, 101.1)])
+        self.assertEqual(r["unmatched_video_arms"], [])
+
+    def test_the_arm_before_a_run_still_has_no_run_of_its_own(self):
+        """Counted in the total, never matched: a run as long as an arm whose motors never spun, at that arm's place
+        in the boot, is left without an arm (in the plan and in the clip's own pass)."""
+        # the clip began 24 s earlier and shows arm 3 too: 14.6 s long, 10.2 s armed before it (the OSD reads 14.15, 10.7)
+        self.runs_of["001"] = [(4.1, 14.15, 10.7), (28.0, 31.45, 25.6), (76.1, 21.95, 57.6), (124.8, 16.75, 80.3)]
+        planned = {f[-7:-4]: p["planned"] for f, p in planner.session_plan(self.S).items()}
+        self.assertEqual(planned["001"], [(BBL, 4), (BBL, 5), (BBL, 6)])
+        r = automatch.automatch(self.S, f"{self.S}_001.mp4")
+        self.assertEqual([m["arm"] for m in r["matches"]], [4, 5, 6])
+        self.assertEqual([v["length"] for v in r["unmatched_video_arms"]], [14.15])
+
+
+class FlownArmsTest(unittest.TestCase):
+    """pairing.flown_arms: the arms a run may be, each with the boot's armed time before it."""
+
+    def test_every_decoded_arm_counts_in_its_boots_total(self):
+        idx = {"file": BBL, "boots": [{"arms": [1, 2, 3]}, {"arms": [5, 6]}],
+               "arms": [{"index": 1, "length": 10.04, "frames": 100, "motors_spun": True, "uptime_start": 5.0},
+                        {"index": 2, "length": 4.0, "frames": 40, "motors_spun": False, "uptime_start": 20.0},     # armed on the ground
+                        {"index": 3, "length": 30.0, "frames": 300, "motors_spun": True, "uptime_start": 30.0},
+                        {"index": 4, "length": 0.0, "frames": 0},                                                  # not decoded: in no boot
+                        {"index": 5, "length": 7.0, "frames": 70, "motors_spun": None, "uptime_start": 3.0},       # no eRPM, no motor column: unknown, taken as flown
+                        {"index": 6, "length": 8.0, "frames": 80, "motors_spun": True, "uptime_start": 15.0}]}
+        got = pairing.flown_arms(idx)
+        self.assertEqual([(l["index"], l["boot"], l["cum_before"]) for l in got], [(1, 0, 0.0), (3, 0, 14.0), (5, 1, 0.0), (6, 1, 7.0)])
+        self.assertEqual({l["bbl"] for l in got}, {BBL})
+        self.assertEqual([(l["length"], l["uptime_start"]) for l in got], [(10.04, 5.0), (30.0, 30.0), (7.0, 3.0), (8.0, 15.0)])
+
+    def test_an_arm_in_no_boot_has_no_total(self):
+        idx = {"file": BBL, "boots": [], "arms": [{"index": 1, "length": 10.0, "frames": 100, "motors_spun": True}]}
+        self.assertEqual([(l["index"], l["boot"], l["cum_before"]) for l in pairing.flown_arms(idx)], [(1, None, None)])
 
 
 if __name__ == "__main__":
