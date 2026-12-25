@@ -352,6 +352,8 @@ class CollectorTest {
         store.updateBatch(park) { it.copy(closed = false, createdAt = "2026-12-11T20:00:00+01:00") }
         store.update { it.say(today, note = "late") }
         assertEquals("calm", store.now.batch(park)!!.note)                                     // yesterday's: today's words are not its own
+        store.update { it.say("2026-12-11", note = "from the evening") }                       // yesterday's word, kept late: its batch has it, and today's stays
+        assertEquals(Triple("from the evening", "late", today), store.now.let { Triple(it.batch(park)!!.note, it.settings.note, it.settings.saidOn) })
     }
 
     @Test
