@@ -78,7 +78,8 @@ def manifest(d: Path) -> dict:
 
 
 def check_sizes(d: Path, man: dict, taken: set[str] = frozenset()) -> None:
-    """The manifest against the batch dir; `taken` are clips an earlier attempt already took out of it."""
+    """The manifest against the batch dir; `taken` are the files (clips and logs) an earlier attempt already took
+    out of it."""
     for name, size in (man.get("files") or {}).items():
         if plain_name(name) in taken and not os.path.lexists(d / name):
             continue

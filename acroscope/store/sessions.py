@@ -10,6 +10,7 @@ out, so a clip's timeline is not continuous across arms). Arm details come from 
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 from ..sources import blackbox, video
@@ -42,10 +43,20 @@ def remote() -> bool:
 
 # ---- folders ----------------------------------------------------------------------------------------------------
 
+def day(text) -> date | None:
+    """`text` as a calendar day, or None unless it is a real one written YYYY-MM-DD."""
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def session_dirs() -> list[Path]:
     if not VIDEOS_DIR.is_dir():   # data dir not mounted (yet): no sessions rather than a crash
         return []
-    return sorted(d for d in VIDEOS_DIR.iterdir() if d.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}", d.name))
+    return sorted(d for d in VIDEOS_DIR.iterdir() if d.is_dir() and re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", d.name))
 
 
 def session_path(session: str) -> Path:
@@ -60,11 +71,22 @@ def _check_name(session: str) -> None:
 
 
 def resolve_session(name: str) -> str:
-    """Accept the full name or a unique fragment ('10-07', 'schammer'); folders and database sessions both count."""
-    names = {d.name for d in session_dirs()} | {s["session"] for s in store().sessions()}
+    """A session from its key, from a fragment only one key has ('10-07'), or from words that fit one session only,
+    each of them in its key, its place or one of its tags, in any case ('10-14 park'). Folders and database sessions
+    both count."""
+    rows = {s["session"]: s for s in store().sessions()}
+    names = {d.name for d in session_dirs()} | set(rows)
     if name in names:
         return name
     hits = sorted(n for n in names if name in n)
+    if len(hits) != 1:
+        words = name.casefold().split()
+
+        def fits(n: str) -> bool:
+            r = rows.get(n, {})
+            said = [n.casefold(), (r.get("place") or "").casefold(), *(t.casefold() for t in r.get("tags") or [])]
+            return all(any(w in x for x in said) for w in words)
+        hits = sorted(n for n in names if words and fits(n))
     if len(hits) != 1:
         raise FileNotFoundError(f"{name}: {len(hits)} sessions match (need exactly 1)")
     return hits[0]
@@ -81,7 +103,7 @@ def resolve_clip(session: str, file: str) -> str:
     if Path(file).name in by_file:
         return Path(file).name
     hits = [v["file"] for v in vids if v.get("name") == file or Path(v["file"]).stem == file]
-    if file.isdigit():
+    if file.isascii() and file.isdigit():            # ASCII digits: isdigit takes every script's, and some that int cannot read
         hits += [v["file"] for v in vids if (v.get("name") or "").endswith(f"_{int(file):03d}")]
     hits = sorted(set(hits), key=lambda f: Path(f).suffix.lower() != ".mp4")   # the compressed .mp4 before an original .mov beside it
     if hits and len({Path(f).stem for f in hits}) == 1:
@@ -108,6 +130,22 @@ def load(session: str) -> dict:
 
 def all_sessions() -> list[dict]:
     return store().sessions()
+
+
+def listing() -> list[dict]:
+    """The session list as the server gives it: the database's rows, each with the air time (`air`, seconds) and the
+    crafts of the arms its clips cover, from the decoded cache. Nothing is decoded for a list: `air` is None while
+    none of those arms is in the cache."""
+    rows = store().sessions()
+    if remote():
+        return rows                                     # the server's list says them already
+    flown = store().flown()
+    for r in rows:
+        arms = [a for bbl, arm in flown.get(r["session"], []) if (a := (blackbox.arm_facts(bbl) or {}).get(arm))]
+        lengths = [a["length"] for a in arms if a["length"] is not None]
+        r["air"] = round(sum(lengths), 1) if lengths else None
+        r["crafts"] = sorted({a["craft"] for a in arms if a["craft"]})
+    return rows
 
 
 def match_for(s: dict, vid: str, t: float | None = None) -> dict | None:

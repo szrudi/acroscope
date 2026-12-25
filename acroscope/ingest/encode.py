@@ -32,9 +32,9 @@ def signal_stats(path: Path) -> tuple[list[float], list[float]]:
                f"[y]scale=64:48:flags=area,tblend=all_mode=difference,signalstats,metadata=print:file={b}[rb]",
                "-map", "[ra]", "-f", "null", "-", "-map", "[rb]", "-f", "null", "-"]
         try:
-            subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=900)
+            video.run(cmd, timeout=900)
         except subprocess.TimeoutExpired:   # ffmpeg hung here once (2026-10-09, main thread spinning); a rerun passed
-            subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=900)
+            video.run(cmd, timeout=900)
         ra, rb = a.read_text(), b.read_text()
     lo = [float(x) for x in re.findall(r"YLOW=([\d.]+)", ra)]
     hi = [float(x) for x in re.findall(r"YHIGH=([\d.]+)", ra)]
@@ -77,13 +77,15 @@ def encode(src: Path, dst: Path, segs: list[tuple[float, float]], progress=None)
     cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-progress", "pipe:1", "-y",
            "-i", str(src), "-vf", f"select='{sel}',setpts=N/FRAME_RATE/TB", "-af", f"aselect='{sel}',asetpts=N/SR/TB",
            *H264_ARGS, str(part)]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
-    for line in p.stdout:
-        if progress and line.startswith("out_time_us=") and line[12:].strip().isdigit():
-            progress(min(1.0, int(line[12:]) / 1e6 / kept))
-    if p.wait():
-        part.unlink(missing_ok=True)
-        raise subprocess.CalledProcessError(p.returncode, "ffmpeg")
+    with tempfile.TemporaryFile("w+") as err:                # its words for the error, never a pipe that could fill
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True)
+        for line in p.stdout:
+            if progress and line.startswith("out_time_us=") and line[12:].strip().isdigit():
+                progress(min(1.0, int(line[12:]) / 1e6 / kept))
+        if p.wait():
+            part.unlink(missing_ok=True)
+            err.seek(0)
+            raise video.Failed(p.returncode, "ffmpeg", stderr=err.read())
     part.replace(dst)
 
 

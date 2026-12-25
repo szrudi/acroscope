@@ -113,7 +113,7 @@ body = f'<g transform="scale({mark_s:.4f})">{mark(**ICON)}</g>\n  <path transfor
 write("logo.svg", svg(round(mh+gapx+wmw+2), mh, body))
 
 # banner 1200x400
-tag, tagw = text_paths("find, measure and tag the tricks in your FPV sessions", BOOK, 26, tracking=0.2)
+tag, tagw = text_paths("where your FPV video meets its blackbox", BOOK, 26, tracking=0.2)
 wm2, wm2w = text_paths("acroscope", BOLD, 92, tracking=-1.5)
 # layout: mark 176px at x=120,y=92 ; text block to its right
 mx, my, ms = 120, 100, 176/64

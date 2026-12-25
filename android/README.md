@@ -1,0 +1,162 @@
+# acroscope companion (Android)
+
+The phone's side of acroscope (#75): collect the DVR clips and the blackbox log in the field, keep them on the
+phone, hand them to the server at home. It does what the laptop's import script does, without the laptop.
+
+The minor version counts the app's steps in #75: 0.1 collects from the card and uploads by hand, 0.2 adds the log
+over USB, 0.3 the upload by itself; the patch number counts fixes after that.
+
+What it does now (0.3):
+
+- **Pick the event** (home, park, whoop race…). It becomes the session's name after the date. The one chosen stands
+  on its own, with the three newest names used before under it (this phone's first, then the server's). The search
+  icon beside it opens a field that only looks: every name, narrowed as it is typed, and a new one goes in with
+  **Use** or the keyboard's Done. A name is offered once, as ingest cleans it and in any case. A name held down
+  goes off the list, on this phone (the server's too), until it is typed again.
+- **Opens on the plug.** Plugged in, the card's reader and the quad both bring up Android's "Choose an app for
+  the USB device" with this app on it; chosen with **Always**, it opens by itself from then on.
+- **Collect from the card.** The goggles' card in a USB-C reader is allowed once, then **Start** copies what is new
+  on it (`DCIM/VID*.mov`, in the DVR's recording order). Copying only reads the card: it stays the second copy
+  until the server has the clips (then they can go, below). What was collected is remembered by name, size and time and skipped next time. A clip without its index
+  (the DVR lost power while recording) is collected and flagged. A collect that does not fit on the phone is
+  refused before it starts. With nothing left to collect the card's line says the app has nothing open on it;
+  **Eject the card…** opens the phone's own storage screen, where it is ejected (an app may not eject a card).
+- **Free the card.** The clips on the card that went up in a batch the server reported done, and that no batch
+  still on its way holds, can be deleted from it: **Free the card…**, then **Delete** after a question that says
+  how many and how much (or by itself, below). Nothing still on its way is deleted, and nothing but the clips the
+  question named (by itself: the clips it would have named). A clip is told by its name, size and time on the card, and by a fingerprint of its first and last
+  MiB taken at the collect and checked against the card again right before it goes, so another recording that
+  happens to share the name, size and time stays, and is collected as new. It needs the card's folder allowed once more, this time with
+  changes (**Allow changes to the card**). While it deletes, the card is not to be ejected and nothing else starts
+  on it. A clip deleted on the server since counts as done too: the card's copy only has to last until the server
+  has the clip. What it does not reach: clips collected before 0.3.6 (no fingerprint was kept), and clips of batches
+  older than the last 20 the phone remembers. The server keeping the fingerprints would lift both (#94).
+- **The log off the quad.** With the quad on USB, **Start** saves its blackbox flash first (MSP, as the
+  Configurator's "save flash to file" does: the used part only), named
+  `BTFL_BLACKBOX_LOG_<CRAFT>_<date>_<time>_<board>.bbl` with the phone's time. The file is kept only when it is as
+  long as the flash said and starts like a log. After that, and only then, **Erase the quad's flash** is offered (or
+  the erase goes by itself, below),
+  for as long as that quad stays plugged in and its saved log stays on the phone (removed or discarded, the offer
+  goes). Leaving the app lets go of the quad, so the Betaflight app can have it; the offer stays, and the erase
+  then goes out on a new line only to the same quad (its USB serial number) whose flash still holds that very log:
+  the same size, the same first and last 4 KB. A flash flown or erased since, or another quad, is not erased.
+  While the chip erases the controller may take nothing over USB, which the app waits through. A quad that
+  drops off USB under the erase (some restart, or lose USB power) is waited for: 30 s to come back by the same name
+  (and the same USB serial number, which Betaflight makes of the MCU's id, when the saving line had one), then its
+  flash is asked on a new line for up to five minutes. It is called erased only when it says ready and empty and
+  all of where the log lay reads back as erased; with its log still there it is not erased; anything else says to
+  erase it in the Betaflight app before flying (the quad's line reads only what the flash says it holds, which a
+  cut-off erase can get wrong). Start is off during an erase.
+  Only one app can hold the flight controller: close the Betaflight app first. While the app is on the screen the
+  quad's line says how much log is on its flash, or that the flash is empty: then there is nothing for **Start** to
+  save, also right after an erase.
+- **How warm the quad is.** On USB the board has power and no air over it. While a quad is plugged in and the app
+  is on the screen, its MCU's core temperature is read every few seconds and shown (not during an erase: the
+  controller does not answer while the chip erases); from 65 °C the line turns into
+  a warning to unplug it, with a buzz and a tone every two seconds until it has cooled or is unplugged. With the
+  app not on the screen nothing is read and nothing sounds, and the quad's line is free for another app.
+- **Add a saved log**: a `.bbl` saved by the Betaflight app's "save flash to file", for when the quad is not at
+  hand. It keeps a name in the Configurator's pattern; under another name it is named from its own header.
+- **Change it before it goes up**: the event, the date (it defaults to the day of the first collect), a file out,
+  the whole batch away.
+- **Upload**: every pending batch, oldest first, resumable from the last byte the server has. Collecting goes on
+  meanwhile: a file that joins a batch before its last file is up goes with it; once a batch is closed for handing
+  in, what comes after starts another batch, which the same run sends next. A batch whose commit the server took
+  but whose answer was lost is found handed in by the next run. The phone's copy of a
+  batch is deleted when the server reports it done, not when the upload ends: the server is looked in on
+  afterwards, also with the app closed. A failed batch can be tried again on the server from here. The section
+  with the server shows the five newest batches, and older ones only while the server has not finished them (failed,
+  or still on them); the rest are behind **Show N more…**. A finished batch says what became of it since, each time
+  the server is asked: the session its clips are in now (merged or moved on the server), and how many were deleted
+  there since or were too short to keep (under 8.5 s: the server binned them).
+- **The server knows a batch before its first byte**: a run first says what the batch is called (its sidecar) and
+  declares every file it holds with its length, then sends them. A server that lists what is arriving shows the
+  batch with its whole size and its event; a drop with no room for the batch says so then, not an hour into the
+  upload. A file that joins the batch later is declared when its turn comes. The sidecar goes again last: an event
+  or a date changed meanwhile is what the server files the batch under. A run that is told to stop declares no
+  further file.
+- **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
+  when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
+  screen; what went wrong stays until the next try.
+- **Settings** (the gear at the top, shown and hidden in the screen itself): the pairing, and the switches for what
+  the app does by itself (below). With the erase or the free by itself on, the Collect section says what **Start**
+  also does; with the upload by itself on, what waits to go up says so.
+- **Upload by itself** (in Settings, once the app is paired): when the phone is on a network that costs nothing and
+  the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
+  the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
+  only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
+- **Erase the quad by itself** (in Settings): **Start** erases the quad's flash right after it saved and checked the
+  log, before it copies the clips, so the quad can come off USB (where it only warms) while they copy. It is the
+  button's erase: on the line that saved the log, or, with the app left meanwhile, on a new one to the same quad
+  whose flash still holds that log. The screen, and the collect's notification with the app left, say to keep the
+  quad plugged in meanwhile; the collect's line (its notification too) says what came of it, and a failure, or an
+  erase that could not start (the quad or its saved log gone first), as one. The log is then only on the phone
+  until it goes up. A collect stopped before the erase leaves it on offer.
+- **Free the card by itself** (in Settings, once the app is paired): at the end of a **Start** that copied new
+  clips from the card, all that was new on it, the clips **Free the card…** would offer are deleted without the
+  question, from that card only (looked at again first, for what the server finished meanwhile). While it deletes,
+  the card's line, and the collect's notification with the app left, say to keep it in; the collect's line (its
+  notification too) says how many went. A failure is said as one: a clip the card would not let go, a card the app
+  may not change yet (**Allow changes to the card**, then **Free the card…**), or one that could not be read again
+  (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
+  look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
+  from the card.
+- **The version** is the last line of the screen (`version 0.3.17-debug` on a debug build), taken from the build.
+
+Not yet: a QR code for pairing.
+
+## Pairing
+
+On the server's configuration page, devices tab: pair a device. Open the code's link on the phone, or paste the code
+into the app (Settings, **Pair**). The code holds the server's address and this device's token; the app keeps both
+in its own storage and talks to no other host.
+
+## Layout
+
+```
+core/   the app's logic in plain Kotlin, no Android in it: names and rules shared with the server (Names), the
+        index check (Mp4), the stored state (Store, Model), collecting (Collector), edits (Batches), the upload
+        client (DropClient) and its orchestration (Uploader), the upload by itself (Auto), MSP and the blackbox
+        download (Msp, Blackbox), the temperature limit (Heat); in testFixtures a stand-in flight controller
+        (FakeFc) for both modules' tests
+app/    the Android application: card access through the storage access framework (Cards), the flight
+        controller's USB serial port (Quads), the collect, the upload, the upload by itself and the look-in on the
+        server as WorkManager jobs (Workers), what the screen shows and asks for (Session, Screen)
+```
+
+The split is deliberate: everything in `core` is tested on any machine with a JDK, and `DropContractTest` runs the
+upload client against a real `acroscope serve` child started from this checkout.
+
+## Building
+
+`scripts/setup.sh` puts a JDK 21 and the Android SDK under your home directory (no root, about 1.2 GB). Then:
+
+```
+export JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk
+./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The build is kept small in memory (`gradle.properties`); on a machine with little RAM use `--no-daemon` so nothing
+stays behind, and do not run it next to the Python suite. The debug build installs as `org.acroscope.companion.debug`,
+beside a release build, and is signed with the keystore in this folder (`debug.keystore`, the standard debug
+password: it is not a secret and signs nothing else), so a build from any machine or from CI updates the one on the
+phone without losing what it holds.
+
+## Tests
+
+- `:core:test`: the logic, and the client against the server (set `ACROSCOPE_PYTHON` to a Python that has
+  acroscope's dependencies, else `.venv/bin/python` at the repo's root is used; without one those tests skip).
+- `:app:testDebugUnitTest`: the screen driven as a pilot drives it, under Robolectric, with stand-ins for the card,
+  the quad and the server (`ScreenTest`); the upload by itself (`AutoUploadTest`); the activity started with a link
+  and told of a plug (`MainActivityTest`); and the manifest's USB device filter, matched the way Android matches
+  one (`PluggedInTest`).
+- Only a phone can say: that Android offers the app on the plug, that the card in the reader is found and read
+  (`SafCards`), that a flight controller's serial port opens and answers (`UsbSerial`; the protocol above it is
+  tested against a stand-in controller), that the jobs survive leaving the app, how it feels in the hand. Also:
+  whether the card's file times shift with daylight saving or the time zone (every clip would then look new),
+  and whether claiming the port (`claimInterface(face, true)`) takes it from the Betaflight app instead of failing.
+  Those are checked on a real phone and said so in the PR.
+- A USB-C hub's network adapter is the communications class too (an AX88179A, in its NCM mode, was taken for the
+  quad on the phone): a flight controller is told by the class's ACM subclass, or by ST's or Artery's virtual COM
+  port ids (`SerialPortsTest`), and the device filter asks for that subclass (`PluggedInTest`).

@@ -1,0 +1,404 @@
+package org.acroscope.companion
+
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
+import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.ForegroundInfo
+import androidx.work.ForegroundUpdater
+import androidx.work.ListenableWorker.Result
+import androidx.work.NetworkType
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.acroscope.companion.core.DropException
+import org.acroscope.companion.core.ServerStatus
+import org.acroscope.companion.core.Stage
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The unattended jobs as WorkManager runs them, with the app's parts replaced by stand-ins. */
+@RunWith(RobolectricTestRunner::class)
+class AutoUploadTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val w = World()
+
+    @Before
+    fun install() {
+        (context as App).graph = w.graph
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+    }
+
+    private fun pending(): String {
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        w.store.update { it.copy(settings = it.settings.copy(event = "park", autoUpload = true, url = "https://drop.example.org", token = "t".repeat(43), device = "field phone")) }
+        w.session.collectNow(TREE) { false }
+        w.runner.ran.clear()
+        return w.store.now.batches.single().id
+    }
+
+    /**
+     * The phone as a job that asks for the foreground meets it: it lets the job in, or refuses as it refuses an app
+     * that is not in front. `asked`: what was asked for, and the server's calls made before it.
+     */
+    private inner class Phone(private val refuses: Boolean = false) : ForegroundUpdater {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<ForegroundInfo>()
+        var before: List<String>? = null
+        override fun setForegroundAsync(context: Context, id: UUID, foregroundInfo: ForegroundInfo): ListenableFuture<Void> {
+            asked += foregroundInfo
+            before = w.drop.calls.toList()
+            val no = if (refuses) ForegroundServiceStartNotAllowedException("the app is not in front") else null
+            return object : ListenableFuture<Void> {
+                override fun addListener(listener: Runnable, executor: Executor) = executor.execute(listener)
+                override fun cancel(mayInterruptIfRunning: Boolean) = false
+                override fun isCancelled() = false
+                override fun isDone() = true
+                override fun get(): Void? = if (no != null) throw ExecutionException(no) else null
+                override fun get(timeout: Long, unit: TimeUnit): Void? = get()
+            }
+        }
+    }
+
+    /** A job to its end, in this thread. One left waiting for what never comes is a failure here after 20 s, not a run
+     *  that hangs (one blocked inside a call is not ended by this). */
+    private fun <T> ended(job: suspend () -> T): T = runBlocking { withTimeout(20_000) { job() } }
+    private fun auto(phone: Phone = Phone()): Result = ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build().doWork() }
+    private fun follow(attempt: Int = 0): Result = runBlocking { TestListenableWorkerBuilder<FollowWorker>(context).setRunAttemptCount(attempt).build().doWork() }
+    private fun notes() = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.map { shadowOf(it).contentText.toString() }
+    /** The notification under a number: 2 is an upload's progress while it runs, 102 what came of it, left to be read. */
+    private fun note(id: Int): Notification? = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).getNotification(id)
+
+    @Test
+    fun `the collect job's notification says what the erase by itself came to`() {
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = true)) }
+        w.quads.fc = org.acroscope.companion.core.FakeFc("H Product:Blackbox flight data recorder\n".toByteArray() + ByteArray(5000) { 3 })
+        w.quads.now = QuadState.Ready("OTTO")
+        WorkRunner(context).collect(null)
+        val end = System.currentTimeMillis() + 10_000
+        while (androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().none { it.state.isFinished }) {
+            check(System.currentTimeMillis() < end) { "the collect job did not finish" }
+            Thread.sleep(20)
+        }
+        assertTrue(notes().any { "log saved" in it && "the quad's flash is erased" in it }, notes().toString())
+    }
+
+    /** Wait, in this thread, for what the jobs do in theirs. */
+    private fun until(what: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!what()) {
+            check(System.currentTimeMillis() < end) { "not so after 10 s: ${notes()}" }
+            Thread.sleep(20)
+        }
+    }
+
+    private fun collectEnded() = WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().any { it.state.isFinished }
+
+    @Test
+    fun `while the collect job erases the quad by itself, its notification says to keep it plugged in`() {
+        w.store.update { it.copy(settings = it.settings.copy(autoErase = true)) }
+        val fc = org.acroscope.companion.core.FakeFc("H Product:Blackbox flight data recorder\n".toByteArray() + ByteArray(5000) { 3 })
+        fc.eraseNeverEnds = true
+        w.quads.fc = fc
+        w.quads.now = QuadState.Ready("OTTO")
+        WorkRunner(context).collect(null)
+        try {
+            until { notes().any { "keep it plugged in" in it } }               // what the screen says, with the screen gone
+        val shown = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications
+        assertTrue(shown.all { shadowOf(it.contentIntent).savedIntent.component?.className == MainActivity::class.java.name })   // a tap opens the app
+        } finally {
+            fc.eraseNeverEnds = false
+        }
+        until { collectEnded() }
+    }
+
+    @Test
+    fun `while the collect job frees the card by itself, its notification says to keep it in`() {
+        val up = FakeFile("VID00001.mov", movie(100))
+        w.card(up, writable = true)
+        w.graph.collector.collect(w.cards.open(TREE), Long.MAX_VALUE)
+        w.store.updateBatch(w.store.now.batches.single().id) { it.copy(stage = Stage.DONE) }
+        w.card(up, FakeFile("VID00002.mov", movie(80)), writable = true)
+        w.store.update { it.copy(settings = it.settings.copy(autoFree = true)) }
+        up.hold = java.util.concurrent.CountDownLatch(1)
+        WorkRunner(context).collect(TREE)
+        try {
+            until { notes().any { "keep it in" in it } }
+        } finally {
+            up.hold?.countDown()
+        }
+        until { collectEnded() }
+        assertTrue(up.deleted)
+    }
+
+    @Test
+    fun `the collect job, as the app enqueues it, is told which card to read`() {
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        WorkRunner(context).collect(TREE)
+        val end = System.currentTimeMillis() + 10_000
+        while (androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork("collect").get().none { it.state.isFinished }) {
+            check(System.currentTimeMillis() < end) { "the collect job did not finish" }
+            Thread.sleep(20)
+        }
+        assertEquals(listOf("VID00001.mov"), w.store.now.batches.single().items.map { it.name })
+    }
+
+    @Test
+    fun `at home the batch goes up, and a look at the server is asked for`() {
+        val id = pending()
+        assertEquals(Result.success(), auto())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(listOf("follow"), w.runner.ran)
+        assertEquals(emptyList(), notes())                                       // nothing to tell: it went
+    }
+
+    @Test
+    fun `with the screen there, the upload by itself runs in the foreground from its first byte, under the notification the button's upload has`() {
+        val id = pending()
+        w.session.watched.value = true
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone))
+        val asked = phone.asked.single()
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, asked.foregroundServiceType)
+        assertTrue(asked.notification.flags and Notification.FLAG_ONGOING_EVENT != 0)     // there while it runs
+        assertEquals(emptyList(), phone.before)                                  // asked before anything was sent
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())                                       // it went: nothing is left to read
+        w.session.upload.value = Work.Running("connecting", 0, 100)              // as a press of Upload leaves it
+        val button = Phone()
+        ended { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(button).build().doWork() }
+        val theirs = button.asked.single()
+        assertEquals(theirs.notificationId, asked.notificationId)                // one upload, one notification
+        assertEquals("Uploading to acroscope", shadowOf(asked.notification).contentTitle.toString())
+        assertEquals(shadowOf(theirs.notification).contentTitle.toString(), shadowOf(asked.notification).contentTitle.toString())
+        assertTrue(theirs.notification.flags and Notification.FLAG_ONGOING_EVENT != 0)    // the button's begins as progress too,
+        assertEquals("connecting", shadowOf(theirs.notification).contentText.toString())  // with the line the press left
+        assertNull(note(asked.notificationId))                                   // the progress went with the run,
+        assertEquals("nothing to upload", shadowOf(note(asked.notificationId + 100)!!).contentText.toString())   // what came of it stays, under a number of its own
+    }
+
+    // WorkManager lists a job as in the foreground before it asks the phone, and no longer stops one listed: a job
+    // that asks where the phone refuses (the app not in front) would be one neither Doze nor a lost Wi-Fi ends.
+    @Test
+    fun `started with the screen away, the upload by itself asks for no foreground`() {
+        val id = pending()
+        val phone = Phone()                                                      // would let it in: it is not asked
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())
+    }
+
+    @Test
+    fun `a run that began with the screen away goes to the foreground when the screen comes`() {
+        val id = pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { notes().any { "VID00001.mov" in it } }                       // under way, its progress posted by hand
+            assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+            w.session.watch(true)                                                // the pilot opens the app
+            until { phone.asked.size == 1 }
+            ended { w.session.watch(false).join() }                              // leaves it,
+            Thread.sleep(100)
+            w.session.watch(true)                                                // and comes back: it is in the foreground already
+            Thread.sleep(300)
+        } finally {
+            go.countDown()
+            ended { w.session.watch(false).join() }
+        }
+        assertEquals(Result.success(), ended { run.await() })
+        val asked = phone.asked.single()                                         // once, not at every look
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, asked.foregroundServiceType)
+        assertEquals(2, asked.notificationId)                                    // the one its progress is already under
+        assertTrue("VID00001.mov" in shadowOf(asked.notification).contentText.toString())   // where it is, not "connecting" again
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())
+    }
+
+    @Test
+    fun `with the screen there from its start, a run asks once`() {
+        val id = pending()
+        w.session.watched.value = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way
+            Thread.sleep(300)                                                    // time for a second ask from beside the run
+            assertEquals(1, phone.asked.size)
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { run.await() })
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
+    @Test
+    fun `refused the foreground all the same, the upload by itself still goes up`() {
+        val id = pending()
+        w.session.watched.value = true
+        val phone = Phone(refuses = true)                                        // the screen left that instant, or the phone's settings forbid it
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), notes())
+    }
+
+    @Test
+    fun `a job the phone stops takes with it the progress it showed by hand`() {
+        pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { notes().any { "VID00001.mov" in it } }                       // the screen is away: an ordinary job, its progress posted by hand
+            worker.stop(WorkInfo.STOP_REASON_DEVICE_STATE)                       // the phone dozes: the job is stopped, its coroutine cancelled
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(emptyList(), notes())                                       // not left saying it uploads
+        assertTrue("paused by the phone" in (w.session.upload.value as Work.Finished).message, w.session.upload.value.toString())
+    }
+
+    @Test
+    fun `while a run has nothing to show yet, the last run's line is not put up as its progress`() {
+        pending()
+        w.session.upload.value = Work.Finished("paused by the phone; it goes on by itself", true)   // how the last run ended
+        val go = CountDownLatch(1)
+        w.drop.slow = go                                                         // the server takes its time over the first word
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.isNotEmpty() }
+            Thread.sleep(1300)                                                   // past the second its notification is brought up to date in
+            assertEquals(emptyList(), notes())
+            w.session.watched.value = true                                       // the screen comes before the run has a line of its own
+            until { phone.asked.size == 1 }
+            val asked = phone.asked.single().notification
+            assertEquals("connecting", shadowOf(asked).contentText.toString())   // not the last run's line here either
+            assertTrue(asked.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { run.await() })
+    }
+
+    @Test
+    fun `away from home it is tried again later, without a word`() {
+        val id = pending()
+        w.drop.fail = IOException("no route to host")
+        assertEquals(Result.retry(), auto())
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        w.refused(507, "the drop is full")
+        assertEquals(Result.retry(), auto())
+        assertEquals(emptyList(), notes())
+        assertEquals(emptyList(), w.runner.ran)
+    }
+
+    @Test
+    fun `what only the pilot can put right is said once and not tried again`() {
+        pending()
+        w.refused(401, "this door takes a paired device's token")
+        assertEquals(Result.success(), auto())
+        assertEquals(1, notes().size)
+        assertTrue("pair it again" in notes().single(), notes().toString())
+        assertNotNull(note(102))                                                 // beside the progress's number: the next run's progress does not take it away
+    }
+
+    @Test
+    fun `switched off, or with nothing waiting, a run does nothing`() {
+        val id = pending()
+        w.session.watched.value = true                                           // where a run with something to send asks for the foreground
+        w.store.update { it.copy(settings = it.settings.copy(autoUpload = false)) }
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        assertEquals(emptyList(), w.drop.calls)
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())          // nothing to send: no notification comes and goes
+        w.store.update { it.copy(settings = it.settings.copy(autoUpload = true)) }
+        assertEquals(Result.success(), auto())                                   // switched on: it goes up
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        val calls = w.drop.calls.toList()
+        assertEquals(Result.success(), auto(phone))                              // and with nothing waiting, the same nothing
+        assertEquals(calls, w.drop.calls)
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+    }
+
+    @Test
+    fun `the server is looked in on until it is done, and then the phone's copy goes`() {
+        val id = pending()
+        auto()
+        w.drop.statuses[id] = ServerStatus("running")
+        assertEquals(Result.retry(), follow())                                   // still busy: look again later
+        assertTrue(File(w.store.dir(id), "VID00001.mov").exists())
+        w.drop.fail = IOException("no route to host")
+        assertEquals(Result.retry(), follow())                                   // not reachable now: later
+        assertEquals(Result.success(), follow(attempt = FollowWorker.TRIES))     // but not for ever
+        w.drop.fail = null
+        assertEquals(Result.success(), follow(attempt = FollowWorker.TRIES))
+        w.drop.statuses[id] = ServerStatus("done", "2026-12-12-park", null, listOf("2026-12-12_001"), emptyList())
+        assertEquals(Result.success(), follow())
+        assertEquals(Stage.DONE, w.store.now.batch(id)!!.stage)
+        assertFalse(w.store.dir(id).exists())
+    }
+
+    @Test
+    fun `a failed batch is not looked in on again by itself`() {
+        val id = pending()
+        auto()
+        w.drop.statuses[id] = ServerStatus("failed", error = "boom")
+        assertEquals(Result.success(), follow())
+        assertEquals("failed", w.store.now.batch(id)!!.server!!.status)
+    }
+
+    @Test
+    fun `the unattended upload waits for a network that costs nothing`() {
+        val runner = WorkRunner(context)
+        runner.auto()
+        runner.follow()
+        runner.upload()
+        val work = WorkManager.getInstance(context)
+        fun info(name: String): WorkInfo = work.getWorkInfosForUniqueWork(name).get().single()
+        assertEquals(NetworkType.UNMETERED, info(WorkRunner.AUTO).constraints.requiredNetworkType)
+        assertEquals(NetworkType.CONNECTED, info(WorkRunner.FOLLOW).constraints.requiredNetworkType)
+        assertEquals(NetworkType.CONNECTED, info("upload").constraints.requiredNetworkType)   // the button's upload goes on any network: the pilot asked
+        assertTrue(info(WorkRunner.FOLLOW).initialDelayMillis >= 60_000)
+        runner.auto()                                                            // asked again while it waits: still one
+        assertEquals(1, work.getWorkInfosForUniqueWork(WorkRunner.AUTO).get().size)
+    }
+}

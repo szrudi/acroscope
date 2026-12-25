@@ -57,6 +57,22 @@ class Remote:
     def set_note(self, session, note, video=None):
         self._call("POST", self._s(session) + "/note", {"note": note, **({"video": video} if video else {})})
 
+    def describe(self, session, **what) -> dict:
+        """`place`, `tags`, `note` and `date`, those named: {session, date, place, tags, note} as it is after."""
+        return self._call("POST", self._s(session) + "/describe", what)
+
+    def places(self) -> list[dict]:
+        return self._call("GET", "/api/places")
+
+    def set_place(self, name, color=None) -> dict:
+        return self._call("POST", "/api/places", {"name": name, "color": color})
+
+    def rename_place(self, old, new) -> dict:
+        return self._call("POST", "/api/places", {"name": old, "rename": new})
+
+    def delete_place(self, name) -> bool:
+        return self._call("DELETE", "/api/places/" + urllib.parse.quote(name, safe=""))["removed"]
+
     def attach(self, session, bbl):
         return self._call("POST", self._s(session) + "/blackbox", {"add": [bbl]})
 
@@ -138,7 +154,18 @@ class Remote:
         return dest
 
     def batches(self) -> list[dict]:
-        return self._call("GET", "/api/inbox")
+        """The batches the server's database has. Its inbox also lists what a device is still uploading: staged
+        there, no batch of the store's yet."""
+        return [b for b in self._call("GET", "/api/inbox") if b.get("status") != "uploading"]
+
+    def devices(self) -> list[dict]:
+        return self._call("GET", "/api/devices")["devices"]
+
+    def add_device(self, name: str) -> dict:
+        return self._call("POST", "/api/devices", {"name": name})
+
+    def revoke_device(self, device: str) -> bool:
+        return self._call("DELETE", "/api/devices/" + urllib.parse.quote(device, safe=""))["revoked"]
 
     def names_on(self, date: str) -> list[str]:
         return [v["name"] for s in self.sessions() for v in self.load(s["session"])["videos"] if (v.get("name") or "").startswith(date + "_")]

@@ -33,7 +33,7 @@ def cmd_serve(a):
 # with ACROSCOPE_URL set these run on the server (they need the clips, the logs or the cache); frames and sheets
 # come back as files into the local cache under the same relative path
 PROXIED = {"arms", "decode", "metrics", "events", "tricks", "frame", "sheet", "osd", "automatch", "inbox", "sessions", "match", "attach", "detach", "tag", "recut",
-           "share", "unshare", "shares", "osd-profile"}
+           "share", "unshare", "shares", "osd-profile", "bin"}
 
 
 def _proxy(argv: list[str]) -> None:

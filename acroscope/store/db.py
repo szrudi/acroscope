@@ -10,14 +10,21 @@ back); purge() is the only thing that removes rows, and it is explicit.
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import threading
+import unicodedata
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
-  name TEXT PRIMARY KEY, date TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT);
+  name TEXT PRIMARY KEY, date TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT,
+  place TEXT,                          -- where it was flown: a name, with its colour in `places` while that defines it
+  tags TEXT NOT NULL DEFAULT '[]');    -- what the outing was, as the pilot says it (a moment's tags say what happened in it)
+-- the places the pilot flies at, in the order they were first named
+CREATE TABLE IF NOT EXISTS places (name TEXT PRIMARY KEY, color TEXT NOT NULL, pos INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS videos (
   session TEXT NOT NULL REFERENCES sessions(name) ON DELETE CASCADE, file TEXT NOT NULL,
   name TEXT, duration REAL, codec TEXT, note TEXT NOT NULL DEFAULT '', missing_since TEXT,
@@ -41,9 +48,17 @@ CREATE TABLE IF NOT EXISTS moments (
   PRIMARY KEY (session, id));
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, status TEXT NOT NULL, session TEXT, date TEXT, started_at TEXT, finished_at TEXT,
-  error TEXT, progress TEXT, result TEXT);
+  error TEXT, progress TEXT, result TEXT,
+  device TEXT,    -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
+  committed_at TEXT,   -- when its device committed it into the inbox; NULL = pushed (a push has no such moment)
+  retried TEXT);  -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
+-- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
+-- with the id it got and the session it is in (a move takes the row along), a log by its name in blackbox/, and a
+-- clip too short to keep or one that cannot be read with no id (file ''), where it went in trash/, its length or what
+-- ffprobe said of it (`error`: set aside as unreadable), and how a clip whose recording never finished was rebuilt
 CREATE TABLE IF NOT EXISTS batch_clips (
   batch TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, source TEXT NOT NULL, file TEXT NOT NULL, session TEXT NOT NULL,
+  trash TEXT, length REAL, error TEXT, repair TEXT,
   PRIMARY KEY (batch, source));
 CREATE TABLE IF NOT EXISTS tag_categories (name TEXT PRIMARY KEY, color TEXT NOT NULL, pos INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tags (
@@ -57,6 +72,16 @@ CREATE TABLE IF NOT EXISTS shares (
   text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT,
   sticks INTEGER, audio INTEGER, poster REAL,   -- what the bundle was made with, so an edit starts from it
   down_at TEXT);   -- when the bundle was taken out of the world (here and where it was pushed); NULL = may still be up
+-- a device that may upload batches through the drop (a phone with the companion app): its token is kept only as a
+-- hash; the row stays after a revoke as the record of what was paired
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
+  last_seen_at TEXT, revoked_at TEXT);
+-- the Bin: a clip in trash/ (`path`, under the data dir) and how it comes back. A deleted clip's row, matches,
+-- moments and shares as they were (`clip`, JSON) and the session it goes back to; any clip, once asked back
+-- (`asked_at`, to the microsecond; the server's turn brings it in, `error` when that failed)
+CREATE TABLE IF NOT EXISTS bin (
+  path TEXT PRIMARY KEY, session TEXT, clip TEXT, binned_at TEXT, asked_at TEXT, error TEXT);
 """
 
 # The tag vocabulary a new database starts with: categories with a colour, tags with the colour the player used
@@ -70,6 +95,18 @@ SEED_TAGS = [("flip", "tricks", "#f5a524"), ("roll", "tricks", "#ffd166"), ("pow
              ("crash", "technical", "#ff6b6b"), ("gyro-kick", "technical", "#ff9f6b"), ("motor-loss", "technical", "#ff6bd6")]
 
 
+# The colours places take in turn, the first eight each their own: told apart by lightness as well as hue on the
+# player's dark ground.
+PLACE_COLORS = ("#f5a524", "#4cc2ff", "#5fd68b", "#b79bff", "#ff6bd6", "#ffd166", "#ff9f6b", "#8ab4ff")
+LABEL_MAX = 40          # a place's or a session tag's name: it is a chip in the player and in the app
+KEEP = object()         # describe(): the field not named
+
+
+def slug(name: str) -> str:
+    """A name as it goes into a session's key: ASCII letters, digits, `_` and `-`, anything else a `-`."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -78,6 +115,16 @@ def etag_of(doc) -> str:
     """A short hash of a settings document: what a writer says it started from, so two writers do not lose each
     other's changes (`updated_at` is whole seconds). The tricks layer's and the OSD profiles' writes both carry one."""
     return hashlib.sha1(json.dumps(doc or {}, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def last_moment(ids) -> int:
+    """The highest N among the moment ids m<N> (0 with none): the next id comes after it. N in ASCII digits."""
+    return max((int(i[1:]) for i in ids if re.fullmatch(r"m[0-9]+", i)), default=0)
+
+
+def _words(tags: str) -> list[str]:
+    """A moment's stored tags for counting: each once, and only what is a word."""
+    return list(dict.fromkeys(t for t in json.loads(tags) if isinstance(t, str)))
 
 
 class Db:
@@ -109,14 +156,40 @@ class Db:
             c.execute("PRAGMA foreign_keys=ON")
         return c
 
+    @contextmanager
+    def _whole(self):
+        """The writes inside it all, or none of them. The write lock first: a read-then-write transaction cannot wait
+        out a concurrent commit. Inside another one it is part of that one."""
+        if self.c.in_transaction:
+            yield
+            return
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.c.execute("COMMIT")
+        except BaseException:
+            if self.c.in_transaction:                      # SQLite ends some itself (a full disk): the error is the one to tell
+                self.c.execute("ROLLBACK")
+            raise
+
     def _migrate(self) -> None:
         """Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS does not add them)."""
+        have = {r["name"] for r in self.c.execute("PRAGMA table_info(sessions)")}
+        for col, decl in (("place", "TEXT"), ("tags", "TEXT NOT NULL DEFAULT '[]'")):
+            if col not in have:
+                self.c.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(videos)")}
         for col, decl in (("name", "TEXT"), ("cuts", "TEXT"), ("original", "TEXT"), ("original_until", "TEXT"), ("timescale", "REAL")):
             if col not in have:
                 self.c.execute(f"ALTER TABLE videos ADD COLUMN {col} {decl}")
-        if "result" not in {r["name"] for r in self.c.execute("PRAGMA table_info(batches)")}:
-            self.c.execute("ALTER TABLE batches ADD COLUMN result TEXT")
+        have = {r["name"] for r in self.c.execute("PRAGMA table_info(batches)")}
+        for col in ("result", "device", "retried", "committed_at"):
+            if col not in have:
+                self.c.execute(f"ALTER TABLE batches ADD COLUMN {col} TEXT")
+        have = {r["name"] for r in self.c.execute("PRAGMA table_info(batch_clips)")}
+        for col, decl in (("trash", "TEXT"), ("length", "REAL"), ("error", "TEXT"), ("repair", "TEXT")):
+            if col not in have:
+                self.c.execute(f"ALTER TABLE batch_clips ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(shares)")}
         for col, decl in (("sticks", "INTEGER"), ("audio", "INTEGER"), ("poster", "REAL")):
             if col not in have:
@@ -145,15 +218,33 @@ class Db:
     # ---- sessions ---------------------------------------------------------------------------------------------
 
     def sessions(self) -> list[dict]:
+        """Every session with what the database alone says of it: its place and tags, how many clips (and their
+        seconds), matches and moments, the flights a clip covers (an arm matched in two clips is one) and how many
+        moments carry each tag."""
         rows = self.c.execute("""
-            SELECT s.name, s.date, s.note,
+            SELECT s.name, s.date, s.note, s.place, s.tags,
               (SELECT count(*) FROM videos v WHERE v.session = s.name) AS videos,
               (SELECT count(*) FROM videos v WHERE v.session = s.name AND v.missing_since IS NOT NULL) AS missing,
+              (SELECT COALESCE(sum(v.duration), 0) FROM videos v WHERE v.session = s.name) AS duration,
               (SELECT count(*) FROM matches m WHERE m.session = s.name) AS matches,
+              (SELECT count(*) FROM (SELECT DISTINCT bbl, arm FROM matches m WHERE m.session = s.name)) AS flights,
               (SELECT count(*) FROM moments m WHERE m.session = s.name) AS moments
             FROM sessions s ORDER BY s.name""").fetchall()
-        return [{"session": r["name"], "date": r["date"], "note": r["note"], "videos": r["videos"], "missing": r["missing"],
-                 "matches": r["matches"], "moments": r["moments"], "blackbox": self._blackbox(r["name"])} for r in rows]
+        used: dict[str, dict[str, int]] = {}
+        for r in self.c.execute("SELECT session, tags FROM moments"):
+            for t in _words(r["tags"]):
+                used.setdefault(r["session"], {})[t] = used.get(r["session"], {}).get(t, 0) + 1
+        return [{"session": r["name"], "date": r["date"], "note": r["note"], "place": r["place"], "tags": json.loads(r["tags"]),
+                 "videos": r["videos"], "missing": r["missing"], "duration": r["duration"], "matches": r["matches"],
+                 "flights": r["flights"], "moments": r["moments"], "moment_tags": used.get(r["name"], {}),
+                 "blackbox": self._blackbox(r["name"])} for r in rows]
+
+    def flown(self) -> dict[str, list[tuple[str, int]]]:
+        """{session: the arms a clip of it covers, as (log, arm)}: what its flights and its air time are counted from."""
+        out: dict[str, list[tuple[str, int]]] = {}
+        for r in self.c.execute("SELECT DISTINCT session, bbl, arm FROM matches ORDER BY session, bbl, arm"):
+            out.setdefault(r["session"], []).append((r["bbl"], r["arm"]))
+        return out
 
     def exists(self, session: str) -> bool:
         return self.c.execute("SELECT 1 FROM sessions WHERE name = ?", (session,)).fetchone() is not None
@@ -166,6 +257,7 @@ class Db:
         """The session as one dict; an unknown session gives the empty shape (nothing is created)."""
         s = self.c.execute("SELECT * FROM sessions WHERE name = ?", (session,)).fetchone()
         out = {"session": session, "date": s["date"] if s else session[:10], "note": s["note"] if s else "",
+               "place": s["place"] if s else None, "tags": json.loads(s["tags"]) if s else [],
                "videos": [], "blackbox": [], "matches": [], "moments": []}
         if not s:
             return out
@@ -203,6 +295,139 @@ class Db:
         else:
             self.c.execute("UPDATE sessions SET note = ? WHERE name = ?", (note, session))
         self._touch(session)
+
+    # ---- what a session says of itself: a place and tags -----------------------------------------------------------
+
+    @staticmethod
+    def _label(text, what: str) -> str:
+        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them),
+        text a file can hold (JSON may carry half a character, which none can) and no . or .. between slashes: a
+        place is removed by its name in a path, where those are nowhere."""
+        if not isinstance(text, str) or not text.strip() or len(text.strip()) > LABEL_MAX or "," in text \
+                or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text.strip()) \
+                or any(s in (".", "..") for s in text.strip().split("/")):
+            raise ValueError(f"{what} {text!r}: one line of 1 to {LABEL_MAX} characters, without a comma")
+        return text.strip()
+
+    def _place_named(self, name: str) -> str | None:
+        """The place by that name as the list spells it: a name in another case is the same place."""
+        for r in self.c.execute("SELECT name FROM places ORDER BY pos"):
+            if r["name"].casefold() == name.casefold():
+                return r["name"]
+        return None
+
+    def places(self) -> list[dict]:
+        """[{name, color, pos, sessions}] in the order they were first named, each with how many sessions are there."""
+        return [dict(r) for r in self.c.execute(
+            "SELECT p.name, p.color, p.pos, (SELECT count(*) FROM sessions s WHERE s.place = p.name) AS sessions FROM places p ORDER BY p.pos")]
+
+    def set_place(self, name: str, color: str | None = None) -> dict:
+        """Define a place or change its colour: {name, color, pos}. A new one named without a colour takes the next of
+        PLACE_COLORS; one that is there keeps its own."""
+        name, color = self._label(name, "place"), self._color(color)
+        with self._whole():
+            have = self._place_named(name)
+            if have:
+                if color:
+                    self.c.execute("UPDATE places SET color = ? WHERE name = ?", (color, have))
+            else:
+                pos = self.c.execute("SELECT COALESCE(MAX(pos) + 1, 0) FROM places").fetchone()[0]
+                self.c.execute("INSERT INTO places (name, color, pos) VALUES (?, ?, ?)", (name, color or PLACE_COLORS[pos % len(PLACE_COLORS)], pos))
+                self._adopt(name)
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (have or name,)).fetchone())
+
+    def _adopt(self, name: str) -> None:
+        """The sessions that kept this place's word from before it was taken off the list, in whatever case, say it
+        as the list spells it now."""
+        for r in self.c.execute("SELECT DISTINCT place FROM sessions WHERE place IS NOT NULL AND place != ?", (name,)).fetchall():
+            if r["place"].casefold() == name.casefold():
+                self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (name, r["place"]))
+
+    def rename_place(self, old: str, new: str) -> dict:
+        """A place under another name, its sessions with it; its colour and its spot in the list stay."""
+        new = self._label(new, "place")
+        with self._whole():
+            have = self._place_named(old) if isinstance(old, str) else None
+            if not have:
+                raise ValueError(f"place {old}: no such place")
+            if self._place_named(new) not in (None, have):
+                raise ValueError(f"place {new} exists")
+            self.c.execute("UPDATE places SET name = ? WHERE name = ?", (new, have))
+            self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (new, have))
+            self._adopt(new)
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (new,)).fetchone())
+
+    def delete_place(self, name: str) -> bool:
+        """Drop the place from the list; the sessions flown there keep its name, as a moment keeps an undefined tag."""
+        return self.c.execute("DELETE FROM places WHERE name = ?", (self._place_named(name) or name,)).rowcount > 0
+
+    @classmethod
+    def described(cls, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """What describe() is asked, checked and as it is stored; a ValueError says what cannot be."""
+        out = {}
+        if place is not KEEP and place is not None and not isinstance(place, str):
+            raise ValueError(f"place {place!r}: a name, or nothing")
+        if place is not KEEP:
+            out["place"] = cls._label(place, "place") if place and place.strip() else None
+        if tags is not KEEP:
+            if not isinstance(tags, list):
+                raise ValueError("tags: a list of names")
+            out["tags"] = list(dict.fromkeys(cls._label(t, "tag") for t in tags))
+        if note is not KEEP:
+            if not isinstance(note, str) or any(unicodedata.category(c) == "Cs" for c in note):
+                raise ValueError("note: text")
+            out["note"] = note
+        return out
+
+    def describe(self, session: str, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """Set a session's place, its tags, its note, those named, and say the first two as it has them now: {place,
+        tags}. A place not in the list yet joins it; None or '' takes the place off. What is not named stays. All of
+        it is checked before any is written. A session that is not there is not made."""
+        what = self.described(place, tags, note)
+        with self._whole():
+            r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
+            if r is None:
+                raise FileNotFoundError(f"{session}: no such session")
+            if what.get("place", r["place"]) != r["place"]:                   # the word it has: a place off the list stays off
+                self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(what["place"])["name"] if what["place"] else None, session))
+            if "tags" in what:
+                self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(what["tags"], ensure_ascii=False), session))
+            if "note" in what:
+                self.c.execute("UPDATE sessions SET note = ? WHERE name = ?", (what["note"], session))
+            self._touch(session)
+        r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
+        return {"place": r["place"], "tags": json.loads(r["tags"])}
+
+    def merge_described(self, session: str, into: str) -> None:
+        """What `session` says of itself goes to the one it is merged into: its place when that has none (the word
+        alone, which defines no place), its tags after that one's."""
+        s, t = self.load(session), self.load(into)
+        self.c.execute("UPDATE sessions SET place = COALESCE(place, ?), tags = ? WHERE name = ?",
+                       (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
+
+    @contextmanager
+    def _arriving(self, session: str, batch_name: str | None):
+        """A batch's writes that may make `session`, one transaction. A session they make is at the batch's place,
+        when `batch_name` is one of the places; one that was there is as the pilot has it, a place taken off
+        included. In one with the record, since ingest starts again on a clip whose record failed."""
+        with self._whole():
+            new = not self.exists(session)
+            yield
+            if new:
+                self.place_from_name(session, batch_name)
+
+    def place_from_name(self, session: str, name: str | None) -> str | None:
+        """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
+        of the places, as ingest cleaned it and in any case, the session is there. One that has a place keeps it.
+        The session's place after."""
+        r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
+        if r is None or r["place"] or not isinstance(name, str):
+            return r["place"] if r else None
+        key = slug(name).casefold()
+        for p in self.places():
+            if key and slug(p["name"]).casefold() == key:
+                return self.describe(session, place=p["name"])["place"]
+        return None
 
     # ---- clips and logs ---------------------------------------------------------------------------------------
 
@@ -333,8 +558,7 @@ class Db:
 
     def next_id(self, session: str) -> str:
         ids = [r["id"] for r in self.c.execute("SELECT id FROM moments WHERE session = ?", (session,))]
-        n = max((int(i[1:]) for i in ids if re.fullmatch(r"m\d+", i)), default=0)
-        return f"m{n + 1:02d}"
+        return f"m{last_moment(ids) + 1:02d}"
 
     def tag(self, session: str, video: str, start: float, end: float, title: str, tags: list[str], note: str = "",
             metrics: dict | None = None, mid: str | None = None) -> dict:
@@ -382,40 +606,147 @@ class Db:
             self._touch(session)
         return out
 
-    def delete_clip(self, session: str, video: str) -> dict:
-        """A clip's row with its matches and moments (the file is the caller's): {video, matches, moments}."""
-        if not self.c.execute("SELECT 1 FROM videos WHERE session = ? AND file = ?", (session, video)).fetchone():
-            raise ValueError(f"{session}: no clip {video}")
-        n_m = self.c.execute("DELETE FROM matches WHERE session = ? AND video = ?", (session, video)).rowcount
-        n_t = self.c.execute("DELETE FROM moments WHERE session = ? AND video = ?", (session, video)).rowcount
-        self.c.execute("UPDATE shares SET moment = NULL WHERE session = ? AND video = ?", (session, video))   # the shares stay: the record
-        self.c.execute("DELETE FROM videos WHERE session = ? AND file = ?", (session, video))
-        self._touch(session)
+    def delete_clip(self, session: str, video: str, trash: str | None = None, original: str | None = None) -> dict:
+        """A clip's row with its matches and moments (the file is the caller's): {video, matches, moments}. With
+        `trash`, where its file went (and `original`, where its original did), the Bin keeps the three as they were,
+        so the clip can come back whole."""
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.c.execute("SELECT * FROM videos WHERE session = ? AND file = ?", (session, video)).fetchone()
+            if not row:
+                raise ValueError(f"{session}: no clip {video}")
+            if trash:
+                keep = {"row": dict(row),
+                        "matches": [dict(r) for r in self.c.execute("SELECT * FROM matches WHERE session = ? AND video = ?", (session, video))],
+                        "moments": [dict(r) for r in self.c.execute("SELECT * FROM moments WHERE session = ? AND video = ? ORDER BY start", (session, video))],
+                        "shares": [dict(r) for r in self.c.execute("SELECT token, moment FROM shares WHERE session = ? AND video = ?", (session, video))],
+                        "original": original}
+                self.c.execute("INSERT OR REPLACE INTO bin (path, session, clip, binned_at) VALUES (?, ?, ?, ?)",
+                               (trash, session, json.dumps(keep), now()))
+            n_m = self.c.execute("DELETE FROM matches WHERE session = ? AND video = ?", (session, video)).rowcount
+            n_t = self.c.execute("DELETE FROM moments WHERE session = ? AND video = ?", (session, video)).rowcount
+            self.c.execute("UPDATE shares SET moment = NULL WHERE session = ? AND video = ?", (session, video))   # the shares stay: the record
+            self.c.execute("DELETE FROM videos WHERE session = ? AND file = ?", (session, video))
+            self._touch(session)
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
         return {"video": video, "matches": n_m, "moments": n_t}
+
+    # ---- the Bin ----------------------------------------------------------------------------------------------
+
+    def bin_rows(self) -> dict[str, dict]:
+        """{path: {session, clip (parsed), binned_at, asked_at, error}} for every clip the Bin has a row of."""
+        out = {}
+        for r in self.c.execute("SELECT * FROM bin"):
+            out[r["path"]] = {**dict(r), "clip": json.loads(r["clip"]) if r["clip"] else None}
+        return out
+
+    def short_note(self, path: str) -> dict | None:
+        """The batch's note of a clip it put in trash/ (too short to keep, or unreadable), by where it went:
+        {batch, source, session, length, error, repair}."""
+        r = self.c.execute("SELECT batch, source, session, length, error, repair FROM batch_clips WHERE trash = ?", (path,)).fetchone()
+        return dict(r) if r else None
+
+    def unbin_clip(self, path: str, session: str, name: str, original: str | None, original_until: str | None) -> dict:
+        """A deleted clip back into `session` from the Bin's row of it: the row (named `name`, its original at
+        `original`), its matches and moments as they were (a moment id `session` uses by now gets the next free
+        one; one still free stays the moment's), its shares pointed at them, its batch's note pointed at it; the
+        Bin's row goes. Without a row (a clip deleted before the Bin kept them) the clip comes back bare. All in one
+        transaction: back, or not at all. {video, name, matches, moments}"""
+        file = Path(path).name
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            self.ensure_session(session)
+            self._make_way(session, file)
+            r = self.c.execute("SELECT clip FROM bin WHERE path = ?", (path,)).fetchone()
+            keep = json.loads(r["clip"]) if r and r["clip"] else {}
+            row = {**keep.get("row", {}), "session": session, "file": file, "name": name, "original": original,
+                   "original_until": original_until if original else None, "missing_since": None}
+            cols = [c["name"] for c in self.c.execute("PRAGMA table_info(videos)") if c["name"] in row]
+            self.c.execute(f"INSERT INTO videos ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[c] for c in cols])
+            matched = 0
+            for m in keep.get("matches", []):            # a log taken out of the session since takes its matches along
+                matched += self.c.execute("INSERT OR IGNORE INTO matches (session, video, bbl, arm, offset, note) SELECT ?, ?, ?, ?, ?, ? "
+                                          "WHERE EXISTS (SELECT 1 FROM blackbox WHERE session = ? AND file = ?)",
+                                          (session, file, m["bbl"], m["arm"], m["offset"], m["note"], session, m["bbl"])).rowcount
+            moments = keep.get("moments", [])
+            taken = {r["id"] for r in self.c.execute("SELECT id FROM moments WHERE session = ?", (session,))}
+            ids = {m["id"]: m["id"] for m in moments if m["id"] not in taken}
+            for m in moments:                             # given away meanwhile: the next id free, after the ones kept
+                if m["id"] not in ids:
+                    ids[m["id"]] = f"m{last_moment(taken | set(ids.values())) + 1:02d}"
+            for m in moments:
+                self.c.execute("INSERT INTO moments (session, id, video, start, end, title, tags, note, metrics, created_at, updated_at) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (session, ids[m["id"]], file, m["start"], m["end"], m["title"], m["tags"],
+                                                                         m["note"], m["metrics"], m["created_at"], now()))
+            for sh in keep.get("shares", []):
+                self.c.execute("UPDATE shares SET session = ?, moment = ? WHERE token = ? AND video = ?",
+                               (session, ids.get(sh["moment"]) if sh["moment"] else None, sh["token"], file))
+            self.c.execute("UPDATE batch_clips SET session = ? WHERE file = ?", (session, file))
+            self.c.execute("DELETE FROM bin WHERE path = ?", (path,))
+            self._touch(session)
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
+        return {"video": file, "name": name, "matches": matched, "moments": len(moments)}
+
+    def _make_way(self, session: str, file: str) -> None:
+        """A row by the clip's file name: refused, unless it is the bare one a scan makes of the file on its way back
+        (named by its file, no note or original, no match or moment): that one goes."""
+        r = self.c.execute("SELECT name, note, original FROM videos WHERE session = ? AND file = ?", (session, file)).fetchone()
+        if not r:
+            return
+        if r["name"] not in (None, Path(file).stem) or r["note"] or r["original"] or self.c.execute(
+                "SELECT 1 FROM matches WHERE session = ? AND video = ? UNION ALL SELECT 1 FROM moments WHERE session = ? AND video = ?",
+                (session, file, session, file)).fetchone():
+            raise ValueError(f"{session}: has a clip {file} already")
+        self.c.execute("DELETE FROM videos WHERE session = ? AND file = ?", (session, file))
+
+    def ask_back(self, path: str, session: str | None = None) -> None:
+        """A clip asked back out of the Bin (into `session`, else where it would go by then; a session asked for
+        before stands): the server's turn brings it in. Asking again clears the failure of the try before. The time
+        is exact to the microsecond: a turn tells a clip asked again while it ran from the one it took."""
+        self.c.execute("INSERT INTO bin (path, session, asked_at) VALUES (?, ?, ?) ON CONFLICT (path) DO UPDATE SET "
+                       "session = COALESCE(excluded.session, bin.session), asked_at = excluded.asked_at, error = NULL",
+                       (path, session, datetime.now(timezone.utc).isoformat()))
+
+    def bin_failed(self, path: str, error: str, first: bool = False, asked: str | None = None) -> None:
+        """A clip asked back did not come: why (with `first`, only when no reason is noted yet; with `asked`, only
+        when it was not asked again since)."""
+        self.c.execute(f"UPDATE bin SET error = {'COALESCE(error, ?)' if first else '?'} WHERE path = ?"
+                       + (" AND asked_at = ?" if asked else ""), (error, path) + ((asked,) if asked else ()))
+
+    def forget_bin(self, paths: list[str]) -> None:
+        self.c.executemany("DELETE FROM bin WHERE path = ?", [(p,) for p in paths])
+
+    def rehome_bin(self, session: str, into: str) -> None:
+        """The deleted clips of a session merged into another come back into the other."""
+        self.c.execute("UPDATE bin SET session = ? WHERE session = ?", (into, session))
 
     # ---- editing sessions -------------------------------------------------------------------------------------
 
-    def rename_session(self, old: str, new: str) -> None:
-        """Rename a session (and everything that names it); the date becomes the new name's first ten characters."""
+    def rename_session(self, old: str, new: str, **what) -> None:
+        """Rename a session (and everything that names it); the date becomes the new name's first ten characters.
+        `what` else it says of itself from now on (as `describe` takes it) is the same write."""
         if self.exists(new):
             raise ValueError(f"session {new} exists")
         row = self.c.execute("SELECT * FROM sessions WHERE name = ?", (old,)).fetchone()
         if not row:
             raise ValueError(f"session {old}: no such session")
-        self.c.execute("BEGIN IMMEDIATE")   # the write lock first: a read-then-write transaction cannot wait out a concurrent commit
-        try:
-            self.c.execute("INSERT INTO sessions (name, date, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                           (new, new[:10], row["note"], row["created_at"], now()))
-            for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares"):
+        with self._whole():
+            self.c.execute("INSERT INTO sessions (name, date, note, place, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (new, new[:10], row["note"], row["place"], row["tags"], row["created_at"], now()))
+            for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares", "bin"):
                 self.c.execute(f"UPDATE {t} SET session = ? WHERE session = ?", (new, old))
             self.c.execute("UPDATE videos SET original = replace(original, ?, ?) WHERE session = ? AND original LIKE ?",
                            (f"originals/{old}/", f"originals/{new}/", new, f"originals/{old}/%"))   # the folder moves too
             self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (new, old))
             self.c.execute("DELETE FROM sessions WHERE name = ?", (old,))
-            self.c.execute("COMMIT")
-        except Exception:
-            self.c.execute("ROLLBACK")
-            raise
+            if what:
+                self.describe(new, **what)
 
     def move_clip(self, session: str, file: str, to: str) -> None:
         """A clip and its matches and moments go to another session (the file keeps its name: it is the id)."""
@@ -446,17 +777,75 @@ class Db:
 
     # ---- ingest batches ---------------------------------------------------------------------------------------
 
+    @staticmethod
+    def _batch(r) -> dict:
+        b = dict(r)
+        b["progress"] = json.loads(b["progress"]) if b["progress"] else None
+        b["result"] = json.loads(b["result"]) if b["result"] else None
+        return b
+
     def batches(self) -> list[dict]:
-        out = []
-        for r in self.c.execute("SELECT * FROM batches ORDER BY started_at"):
-            b = dict(r)
-            b["progress"] = json.loads(b["progress"]) if b["progress"] else None
-            b["result"] = json.loads(b["result"]) if b["result"] else None
-            out.append(b)
-        return out
+        return self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")])
+
+    def batch(self, batch: str) -> dict | None:
+        r = self.c.execute("SELECT * FROM batches WHERE id = ?", (batch,)).fetchone()
+        return self._records([self._batch(r)], batch)[0] if r else None
+
+    def _records(self, batches: list[dict], only: str | None = None) -> list[dict]:
+        """A batch's result as it stands now, from what its runs noted (every run's: a retry with nothing left
+        to do does not hide what the run before it brought): its clips by their names where they are now (a move,
+        a merge or a rename takes them along), its logs still attached, the clips deleted since (`gone`), the ones
+        too short to keep (`short`) or that could not be read (`broken`) and the ones rebuilt from a recording that
+        never finished (`repaired`), all by the names they came in under; the exit of its last automatch when that
+        failed (`automatch`, as its run wrote it); and the session most of its clips
+        are in now (the first clip's of a tie). With no clip left, the batch stays in its own session (a merge or a
+        rename keeps it current) while a log of it is attached there, else it is where most of its logs are. A
+        batch with no notes keeps the result its run wrote."""
+        where, args = ("WHERE bc.batch = ?", (only,)) if only else ("", ())
+        notes: dict[str, list] = {}
+        for r in self.c.execute(
+                "SELECT bc.batch, bc.source, bc.file, bc.trash, bc.error, bc.repair, v.session AS at, v.name FROM batch_clips bc "
+                f"LEFT JOIN videos v ON v.session = bc.session AND v.file = bc.file {where} ORDER BY v.name, bc.source", args):
+            notes.setdefault(r["batch"], []).append(r)
+        if not notes:
+            return batches
+        # a log is found by its file name, one file in blackbox/; it can be attached to several sessions (the scan
+        # gives a day's logs to a session of that day with none of its own)
+        attached: dict[str, list[str]] = {}
+        for r in self.c.execute("SELECT session, file FROM blackbox ORDER BY session"):
+            attached.setdefault(r["file"], []).append(r["session"])
+        for b in batches:
+            rows = notes.get(b["id"])
+            if not rows:
+                continue
+            clips, logs, gone, short, broken, repaired, at = [], [], [], [], [], [], []
+            for r in rows:
+                if r["repair"]:
+                    repaired.append(r["source"])
+                if r["trash"]:
+                    (broken if r["error"] else short).append(r["source"])
+                elif r["source"].lower().endswith(".bbl"):
+                    if r["file"] in attached and r["file"] not in logs:      # two of a batch's names can be one file
+                        logs.append(r["file"])
+                elif r["at"]:
+                    clips.append(r["name"] or r["file"])
+                    at.append(r["at"])
+                else:
+                    gone.append(r["source"])
+            for f in (b["result"] or {}).get("logs", []):     # a log its run attached before logs were noted
+                if f in attached and f not in logs:
+                    logs.append(f)
+            b["result"] = {"clips": clips, "logs": logs, **{k: v for k, v in (("gone", gone), ("short", short), ("broken", broken),
+                                                                              ("repaired", sorted(repaired))) if v},
+                           **{k: v for k, v in (b["result"] or {}).items() if k == "automatch"}}   # how its last automatch ended
+            if not at and not any(b["session"] in attached[f] for f in logs):
+                at = [s for f in logs for s in attached[f]]
+            if at:
+                b["session"] = max(dict.fromkeys(at), key=at.count)      # the most, the first of a tie
+        return batches
 
     def set_batch(self, batch: str, **fields) -> None:
-        allowed = {"status", "session", "date", "started_at", "finished_at", "error", "progress", "result"}
+        allowed = {"status", "session", "date", "started_at", "finished_at", "error", "progress", "result", "device", "committed_at"}
         cols = {k: (json.dumps(v) if k in ("progress", "result") and v is not None else v) for k, v in fields.items() if k in allowed}
         self.c.execute("INSERT OR IGNORE INTO batches (id, status) VALUES (?, 'pending')", (batch,))
         if cols:
@@ -465,22 +854,63 @@ class Db:
     def batch_clips(self, batch: str) -> dict:
         return {r["source"]: r["file"] for r in self.c.execute("SELECT source, file FROM batch_clips WHERE batch = ?", (batch,))}
 
-    def add_batch_clip(self, batch: str, source: str, file: str, session: str) -> None:
-        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session) VALUES (?, ?, ?, ?)", (batch, source, file, session))
+    def add_batch_clip(self, batch: str, source: str, file: str, session: str, trash: str | None = None, length: float | None = None,
+                       error: str | None = None, repair: str | None = None) -> None:
+        self.c.execute("INSERT OR REPLACE INTO batch_clips (batch, source, file, session, trash, length, error, repair) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (batch, source, file, session, trash, length, error, repair))
 
-    def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, **fields) -> None:
+    def run_batch(self, batch: str, started_at: str) -> None:
+        """A run of the batch begins: the failure a run before it left is kept as the one this run answers."""
+        self.set_batch(batch)
+        self.c.execute("UPDATE batches SET status = 'running', started_at = ?, retried = COALESCE(error, retried), error = NULL "
+                       "WHERE id = ?", (started_at, batch))
+
+    def retry_batch(self, batch: str) -> bool:
+        """A failed batch back to pending, its failure kept as the one the retry answers (the inbox shows it). False
+        when there is no failed batch by that id: one done, or pending already, stays as it is."""
+        return self.c.execute("UPDATE batches SET status = 'pending', retried = COALESCE(error, retried), error = NULL "
+                              "WHERE id = ? AND status = 'failed'", (batch,)).rowcount == 1
+
+    def file_batch(self, batch: str, session: str) -> str:
+        """The session a run files the batch under: the one it has from a run before (a merge or a rename since
+        took it along), else `session`, the one its sidecar names. Its date is that session's."""
+        self.c.execute("UPDATE batches SET session = COALESCE(session, ?) WHERE id = ?", (session, batch))
+        self.c.execute("UPDATE batches SET date = substr(session, 1, 10) WHERE id = ?", (batch,))
+        return self.c.execute("SELECT session FROM batches WHERE id = ?", (batch,)).fetchone()["session"]
+
+    def fail_interrupted(self, error: str) -> list[str]:
+        """The batches a run left running when the server stopped (a redeploy mid-ingest: the run was its child),
+        failed with `error`, so the player's retry and the device's take them again."""
+        ids = [r["id"] for r in self.c.execute("SELECT id FROM batches WHERE status = 'running' ORDER BY id")]
+        self.c.execute("UPDATE batches SET status = 'failed', error = ?, progress = NULL WHERE status = 'running'", (error,))
+        return ids
+
+    def short_clips(self, batch: str) -> dict[str, dict]:
+        """The batch's clips it put in trash/ (too short to keep, or unreadable): {source name: {length, error, repair}}."""
+        return {r["source"]: {"length": r["length"], "error": r["error"], "repair": r["repair"]} for r in self.c.execute(
+            "SELECT source, length, error, repair FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
+
+    def rehome_batches(self, session: str, into: str) -> None:
+        """The batches filed under a session merged into another: theirs is the other now."""
+        self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (into, session))
+
+    def record_log(self, batch: str, source: str, session: str, bbl: str, batch_name: str | None = None) -> None:
+        """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
+        clips: the retry's size check passes a log no longer in the batch), in one transaction."""
+        with self._arriving(session, batch_name):
+            self.ensure_session(session)
+            self.attach(session, bbl)
+            self.add_batch_clip(batch, source, bbl, session)
+
+    def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
+                        batch_name: str | None = None, **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
-        recorded and done for the retry, or not there at all (half a row would show as missing and use up a number)."""
-        self.ensure_session(session)
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
-            self.upsert_video(session, file, duration, codec, name=name)
+        recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
+        nor its session when it made one."""
+        with self._arriving(session, batch_name):
+            self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
-            self.add_batch_clip(batch, source, file, session)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
+            self.add_batch_clip(batch, source, file, session, repair=repair)
 
     def expired_originals(self, before: str) -> list[tuple[str, str, str]]:
         return [(r["session"], r["file"], r["original"]) for r in self.c.execute(
@@ -504,7 +934,7 @@ class Db:
     @staticmethod
     def _color(color: str | None) -> str | None:
         """#rrggbb, or None/'' as given: the player puts it into an attribute and a style, so nothing else goes in."""
-        if color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        if color not in (None, "") and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             raise ValueError(f"{color!r}: not a colour (#rrggbb)")
         return color
 
@@ -546,6 +976,39 @@ class Db:
             raise ValueError(f"category {name} still has tags: {', '.join(used)}")
         return self.c.execute("DELETE FROM tag_categories WHERE name = ?", (name,)).rowcount > 0
 
+    # ---- devices -------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()       # the token is 32 random bytes: a plain hash is enough
+
+    def add_device(self, name: str) -> dict:
+        """A new device: {id, name, token, created_at}. The token is in this answer and nowhere else."""
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60 or any(ord(c) < 32 for c in name):
+            raise ValueError("a device's name is one line of 1 to 60 characters")
+        d = {"id": "d" + secrets.token_hex(5), "name": name.strip(), "token": secrets.token_urlsafe(32), "created_at": now()}
+        self.c.execute("INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
+                       (d["id"], d["name"], self._token_hash(d["token"]), d["created_at"]))
+        return d
+
+    def devices(self) -> list[dict]:
+        """Every device ever paired, in the order they were (the stamps are whole seconds: the rows' own order tells)."""
+        return [dict(r) for r in self.c.execute("SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY rowid")]
+
+    def device_for(self, token) -> dict | None:
+        """The device a token belongs to ({id, name}), noted as seen now; None for a wrong or a revoked one."""
+        if not isinstance(token, str) or not token:
+            return None
+        r = self.c.execute("SELECT id, name, last_seen_at FROM devices WHERE token_hash = ? AND revoked_at IS NULL", (self._token_hash(token),)).fetchone()
+        if r is None:
+            return None
+        if (r["last_seen_at"] or "")[:16] != now()[:16]:        # to the minute: an upload is many requests
+            self.c.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (now(), r["id"]))
+        return {"id": r["id"], "name": r["name"]}
+
+    def revoke_device(self, device: str) -> bool:
+        return self.c.execute("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now(), device)).rowcount > 0
+
     # ---- settings ------------------------------------------------------------------------------------------------
 
     def setting(self, key: str) -> dict | None:
@@ -579,7 +1042,7 @@ class Db:
             q, args = q + " WHERE session = ?", (session,)
         out: dict[str, int] = {}
         for r in self.c.execute(q, args):
-            for t in json.loads(r["tags"]):
+            for t in _words(r["tags"]):
                 out[t] = out.get(t, 0) + 1
         return out
 

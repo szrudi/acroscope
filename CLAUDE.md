@@ -1,7 +1,10 @@
 # Working on acroscope
 
-acroscope is Rudi's FPV trick-learning tool: agent CLI + player + API over one data layer (`README.md` has the
-architecture, the data layout, the CLI and the API). This file is for the session that changes the code.
+acroscope brings Rudi's FPV flights together: each flight's DVR clip and its blackbox log, matched and kept to find,
+tag, measure and ask about. A flying day comes in through the companion app, the drop and ingest; the player, the
+trick engine, an agent on the CLI and share links look back at it. It is agent CLI + player + API over one data
+layer. `README.md` has the overview and the code layout; `docs/` is the reference, a page per area: the data layout,
+the CLI, the API, ingest, the drop and the rest. This file is for the session that changes the code.
 
 ## Where things are
 - Code: this repo (`szrudi/acroscope`, main). Venv `.venv` (`.venv/bin/acroscope`), Python 3.13; the dependencies are
@@ -9,11 +12,11 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
-  handler; `jobs`: child processes, the CLI proxy, the background). A module imports from its own layer or an earlier
+  handler; `jobs`: child processes, the CLI proxy, the background; `drop`: the paired devices' door). A module imports from its own layer or an earlier
   one, never a later one (`tests/test_layers.py`; a new part of the package goes in its `LAYERS`); a layer that needs a
   later one's work runs it as a child (`python -m acroscope.cli`, as ingest runs automatch). New logic goes into the
   phases and the surfaces parse and print, so the CLI, the API and an MCP server can share it (#60 moved
@@ -42,6 +45,71 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `ingest/intake.py` (`batch_entries`/`plain_name`/`_take`). A clip's file name is its id; its readable
   `<date>_NNN` name is a column; `sessions.resolve_clip`/`clip_path` take either, or the number. Never
   `video.resolve_video` in a command.
+- The drop (#75, `acroscope/ingest/drop.py`, routes `acroscope/server/drop.py`): the door a paired device (the
+  companion app) uploads through, tus 1.0.0 plus a commit; `docs/drop.md` has the protocol and
+  `tests/drop_client.py` the device's side. Its rules, each pinned in `tests/test_drop.py` or `tests/test_drop_api.py`:
+  every path under `/drop/` asks for the device's token first (401 otherwise; the rest of the API is as open as it was);
+  a path with a `.` or `..` segment (in everything sent before the query, decoded: behind a `%2F`, a `;` or a `#` too) is a 404 on every route
+  (`Handler._drop`), which is what keeps a proxy's
+  login-free `/drop/*` rule from being a way to the API (the proxy matches the resolved path and forwards the written one);
+  files are staged in `drop/<device>/<batch>/files/`, root's own and never inside `inbox/`; the commit is one rename
+  with `.done` already written, onto nothing (a folder or a link by that name in the inbox refuses it); names go through
+  `drop.batch_ok`/`name_ok`/`device_ok` before any path is built; a batch id is used once, since the app deletes its
+  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
+  body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
+  drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
+  `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
+  What is staged shows in the inbox as `uploading` rows (#112: `drop.staged`, merged in by `ingest.list_inbox`) and
+  never through `/drop/`: the drop's own lookups (`_status`, `batches_of`) ask for `list_inbox(staged=False)`, which
+  is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
+  that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
+  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
+  in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
+  `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
+  request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,
+  read as loosely as a proxy reads one: any port, case, brackets; an IP address with its port) gets `/drop/` and
+  nothing else (`Handler._at_the_drops_host`, `server.drop_host`), so the proxy and the server need not read a path
+  alike; never the player's name. `serve` refuses a value with no host in it. Like `ACROSCOPE_SHARE_URL`, it and the
+  vhost behind it are homelab settings (never in this repo).
+- The companion app (#75, `android/`, its own README): Kotlin, two Gradle modules. `core` is plain JVM with no Android
+  import in it (names and rules mirrored from the server in `Names`, the collector, the batch edits, the upload client
+  `DropClient` and its orchestration, and `Msp`/`Blackbox`: the laptop's `bf-blackbox.py` ported with its vectors,
+  tested against the stand-in controller `FakeFc`); `app` is the Android shell (card access through the storage access framework,
+  WorkManager jobs, one Compose screen). Rules to keep: copying from the card only reads it, and the one change the app makes to it is deleting, on the
+  pilot's press and yes (the clips the question named) or by itself at the end of a collect that copied new clips
+  from that same card, all that was new on it, with that switched on (`Settings.autoFree`), the clips that went up in a batch the server reported done (name, size, time and
+  the `Fingerprint` kept at the collect, checked against the card before each delete) and that no batch still on its
+  way holds (`Collector.plan`'s `done`, `free`); a batch's copy on the phone goes
+  when the server reports the batch done, never when the upload ends; nothing about an upload is remembered on the
+  phone (the client asks the server where each file ends); before a batch's first byte the server hears what it is
+  called and what it holds (`Uploader.handIn`: the sidecar, then a `declare` per file; #112, the inbox's uploading
+  row has its total and its event from them), nothing of a batch that is not what was collected, and the sidecar
+  again last, which is the one that counts; a batch is closed (`Batch.closed`, stored before the
+  commit is asked for, never lifted) only once every file it holds is up, a collect never joins a closed batch, and
+  a file is put in its batch (renamed into the folder, added to the list) in one `store.update`; the quad's flash is erased only on the pilot's press, or by
+  itself right after a collect's own save when the pilot switched that on (`Settings.autoErase`), and only after its
+  log was saved and verified: by the connection that saved it, or, once the screen was left and
+  that line let go, by a new one to the same quad (its USB serial number) whose flash still holds that very log
+  (`Blackbox.holds`: the size, the first and last piece; `Blackbox.erase` refuses otherwise; a collect erases
+  only by that switch); the upload by itself (`Auto`, `AutoUploadWorker`, WorkManager's unmetered constraint) retries in silence
+  what a later try can mend and tells the pilot, once, what only they can, and it is the same upload the button
+  runs, in the foreground like it while the screen is or was there (`inForeground` asks at the run's start or when
+  the screen comes, `Session.watched`: an ordinary job is paused when the phone dozes, two minutes after the screen
+  goes off, and one that asks with the screen away is refused and then no longer stopped by WorkManager, which
+  lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
+  `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
+  `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
+  from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree. Building on joan:
+  `android/scripts/setup.sh` once (JDK 21 in `~/.jdks`, the SDK in `~/Android/Sdk`, no root), then
+  `JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk ./gradlew --no-daemon :core:test :app:testDebugUnitTest
+  :app:assembleDebug` in `android/`. **Memory:** joan has 8 GB shared with other sessions; a run with daemons
+  left up and no limits froze the machine on 2026-11-23, so always `--no-daemon`, never beside the Python suite, and
+  `./gradlew --stop` if a daemon was used. No emulator here (no KVM): the screen is tested under Robolectric with
+  stand-ins (`ScreenTest`; a dialog window holding a text field never comes to rest there, so text fields live in
+  the screen itself), and what only a phone can say (the card in a reader, a real flight controller on `UsbSerial`, the jobs surviving
+  the app being left)
+  is said in the PR and checked on Rudi's Pixel. The debug keystore in `android/` is committed on purpose (debug
+  builds from any machine update each other); a release key is never in the repo.
 - OSD reader (`acroscope/sources/osd.py`): every layout is a profile derived from Betaflight's own (#10,
   `sources/osdprofile.py` over `sources/betaflight.py`: the dump's `osd_*_pos`/`osd_tim1`/`osd_tim2`, the `.mcm`
   font rendered into digit templates, the DVR's grid at x 3, y -4, 24 x 36 px; STATS rows found by their labels). The
@@ -58,6 +126,10 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   `-ss` seek to t. The aligner (`match/`: pairing, planner, automatch): length and
   total alignment, then the boot's uptime (offset can only go down along a boot; a line video = a·uptime + b per
   boot, the two clocks differ by ~0.3 %), then arms with no run derived along the line. `OSD_LAG` = 0.25 s.
+  The arms a run may be come from `pairing.flown_arms`, each with the boot's armed time before it: every decoded
+  arm counts in that total, as it does in the OSD's, also one whose motors never spun (#111). Only
+  `motors_spun` False keeps an arm from a run: None (a log with no motor data) counts as flown, as in the player.
+  A boot there is an uptime run, so two power cycles can read as one (#125).
 - Trick detection (`acroscope/tricks/`, #22): an engine (`segments.py` cuts an arm into windows, `features.py` measures
   them in `metrics.summary`'s vocabulary, `expr.py` is the condition language, never `eval`) plus the shipped
   `tricks.toml`, one entry per trick with `[params]` for the numbers; `library.py` loads and refuses a bad file at
@@ -80,9 +152,27 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   explicitly): what `acroscope tricks set | unset | on | off | skill` and the player's configuration page (#45)
   write, checked by `tricks.check_layer` before it is stored. A tricks file is the exchange format, not storage
   (Rudi, 2026-10-17): `tricks export | import` and the page's share row, `toml_out.py` writes it. `GET /api/tricks` is `tricks.describe()`. The player's `/config` page
-  (`acroscope/static/config.html`, one file like the player, seven tabs) edits that layer whole through
+  (`acroscope/static/config.html`, one file like the player, six tabs; the tricks layer is the detection tab) edits that layer whole through
   `POST /api/tricks/layer`; its tests (`tests/test_config_page.py`, Playwright like the player's) check each knob
   against what the server then holds.
+- Sessions (#127): a session says a place, tags and the note; its name no longer has to. `sessions.place` and
+  `sessions.tags` are columns, the `places` table holds the pilot's places with a colour and an order
+  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`, `place_from_name`). The key is
+  still `<date>[-name]`: every table's key and the folder's name, its date the first ten characters. Rules to keep,
+  each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
+  (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
+  and never makes a session (`edits.describe` is the form's one save: the note and the date with them, all or none);
+  a place is defined by being used and removing one leaves its sessions the word, which saying it again does not
+  define; a batch's name gives a place only to the session the batch makes; a merge keeps the place of the session
+  merged into and both lists of tags. `sessions.listing()` is the list with
+  what the picker shows: `air` and `crafts` come from the logs already decoded (`blackbox.arm_facts`, the cache's
+  `arms.json` read again only when it changes), so the list never decodes. `sessions.resolve_session` takes a key
+  or a fragment of one first, then words that are in the key, the place or a tag of exactly one session. The picker
+  is in the player (`static/index.html`: the header's `#session` button, `PK`, `pkRender`, the form's `pkSave`): the
+  year strip, the month, the list, the chips; it asks for the list again each time it opens. The form sends only the fields that differ from what it was drawn
+  with (`PK.base`), so what another tab stored meanwhile stays. The places list is on
+  the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
+  by the test browser, never from Rudi's own.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
@@ -130,6 +220,14 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   commit messages, issues or PR text: that goes in the homelab repo (private), and this side links to it. Committed
   examples, tests and issue text use neutral session and place names (the synthetic `2026-10-04-motor-jitter-testing`
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
+- **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
+  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
+  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`. A change in behaviour
+  changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
+  of its own under the heading it belongs to (a new heading when there is none), never one more clause on a sentence
+  that is there (the README was one 600-line wall of those by 2026-12-05). A new command is a row in `docs/cli.md`,
+  a new route one in `docs/api.md`, a new setting one in `docs/data.md`; a new page goes into the README's map
+  (`tests/test_docs.py` holds the links, the anchors, the tables and the map together).
 - **Several sessions share this checkout** (on 2026-10-11 two dev sessions were editing it at once, one on #9 and
   one on #11). Never switch branches in `~/repos/acroscope` itself and never `git add -A`: do branch work in a
   worktree (`git worktree add <scratchpad>/wt-<name> <branch>`, remove it when pushed), stage explicit paths,
@@ -145,9 +243,14 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   A branch that moves, renames or deletes a module runs its suite in a venv without the editable install
   (`.venv`'s finder serves a module the worktree lacks from the main checkout: an old import path still works
   there, against main's code).
+  A change to Markdown alone (the README, `docs/`, this file) or to a comment does not need the suite (Rudi,
+  2026-12-05): grep `tests/` for the file and run what reads it. For the README and `docs/` that is
+  `.venv/bin/python -m unittest tests.test_docs` (every link names a file that is there, every `#fragment` a
+  heading, every table row has its header's cells, the README names every page; a second, no server). Say in the PR
+  that the suite was not run and why.
 - Smoke checks with known answers through the server, seconds each: `tricks check` (the tricks file's examples, the
   10-07 pins among them); `sessions 2026-10-07` (20 arms, 16 matches with arm 16 matched by hand in 008, 29
-  moments); `events 2026-10-07 011` (motor 1 power loss at 1:23.4, hard landing at 1:24.4); `automatch 2026-10-07 008`
+  moments); `events 2026-10-07 011 --shipped` (motor 1 power loss at 1:23.4, hard landing at 1:24.4; without `--shipped` the pilot's layer decides); `automatch 2026-10-07 008`
   without `--write` (arms 14/15/17 at about +4.75/+20.25/+64.25); `metrics 2026-10-07 007 1:20 1:25 --loop` (-385 deg
   pitch); `automatch 2026-10-10 001` (15 arms, arm 1 at 7.9, arm 9 at 150.3, boot fit a = 0.9965; 8.0 and 0.9971 with the hand
   layouts).
@@ -166,7 +269,18 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
   trixie lacks unpacked into `~/.cache/acroscope-browser`); without it the tests skip. A player change gets a test
   there, red first like the rest. For a look, `page.screenshot()` and Read the PNG. What it cannot stand in for:
   the installed app's own viewport on the phone (system bars, 100dvh) and how a gesture feels; say so in the
-  commit, Rudi's phone is the last check.
+  commit, Rudi's phone is the last check. A layout check measures the element itself (its `scrollWidth` against
+  its `clientWidth`, a chip's right edge against the screen): what spills out of a panel can be clipped above it,
+  so `document.documentElement.scrollWidth` stays at the screen's width and says nothing.
+- New tests are mutation-checked before they are called coverage, and the check stays small and fast (Rudi,
+  2026-11-26: a 50-minute run is not okay). Mutate only the guards the change adds or moves, each mutation naming
+  the test meant to catch it, and run only that test; only a survivor is re-run against the whole class. A later
+  round mutates only what it changed. For the Playwright tests, run every mutation in one process: the
+  class's `setUpClass` once (the server child, the browser, the synthetic data), then per mutation write the
+  file, run its tests as a `unittest.suite.BaseTestSuite` (no class fixtures redone), and restore it in a
+  `finally`. The server reads `static/*.html` from disk on every request, so a mutation of the page needs no
+  restart; one of a Python module does. Run it in a detached worktree at the commit under test, so fixes go on
+  beside it. On the Kotlin side the same, with Gradle's `--tests` filter and the memory rules above.
 
 ## Known gaps / ideas (also as issues)
 - #3: read the flight counter (top right since 2026-10-10, Betaflight stats on) so every arm names itself.
@@ -178,5 +292,6 @@ architecture, the data layout, the CLI and the API). This file is for the sessio
 - The container runs as root (the dataset is root-owned); a non-root user is a to-do with the homelab side.
 - No authentication on the server itself: the SSO guards only the player's URL; the container port (the door the
   CLI uses) answers every read and write to anything on the home network, by design. Path checks are the only
-  authorisation. Who reaches it is in the homelab README; the plan for a token, a localhost default bind and an
+  authorisation. The one exception is `/drop/`, which asks for a device token on every request; `POST /api/devices`,
+  which mints one, is as open as the rest. Who reaches it is in the homelab README; the plan for a token, a localhost default bind and an
   origin check on writes is in the 2026-10-17 comment on #10.

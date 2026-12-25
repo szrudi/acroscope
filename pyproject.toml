@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "acroscope"
 version = "0.1.0"
-description = "FPV trick-learning tool: find, measure and tag tricks and crashes in DVR footage with blackbox data"
+license = { text = "AGPL-3.0-or-later" }
+description = "Brings each FPV flight's DVR clip and blackbox log together, and keeps them to find, play, tag, measure and share"
 requires-python = ">=3.11"
 dependencies = ["orangebox>=0.5.0"]
 

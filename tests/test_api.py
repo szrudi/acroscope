@@ -2,6 +2,7 @@
 database and an empty data dir, driven exactly as the CLI on another machine drives it."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -48,6 +49,8 @@ class ApiTest(unittest.TestCase):
         (root / "data" / "videos" / "2026-10-07-s" / "2026-10-07_001.mp4").write_bytes(b"")   # a clip that is not probeable
         (root / "data" / "videos" / "2026-10-05-tags").mkdir()                    # test_tags_api's own session
         (root / "data" / "videos" / "2026-10-05-tags" / "2026-10-05_001.mp4").write_bytes(b"")
+        (root / "data" / "videos" / "2026-10-06-places").mkdir()                  # test_places_api's own
+        (root / "data" / "videos" / "2026-10-06-places" / "2026-10-06_001.mp4").write_bytes(b"")
         (root / "data" / "blackbox").mkdir()
         (root / "data" / "blackbox" / "x.bbl").write_bytes(b"")          # a log the server has (empty: no arms)
         (root / "data" / "blackbox" / "dump #2.bbl").write_bytes(LOG_BYTES)   # one to download (an odd name on purpose)
@@ -58,8 +61,8 @@ class ApiTest(unittest.TestCase):
         (root / "data" / "blackbox" / "sub").symlink_to(root / "elsewhere-logs")   # a linked folder in blackbox/
         (root / "data" / "blackbox" / "LOUD.BBL").write_bytes(b"upper case")    # a card that shouts
         cls.port = free_port()
-        env = dict(os.environ, ACROSCOPE_DB=str(root / "t.db"), ACROSCOPE_DATA=str(root / "data"),
-                   ACROSCOPE_CACHE=str(root / "cache"), ACROSCOPE_URL="")
+        cls.env = env = dict(os.environ, ACROSCOPE_DB=str(root / "t.db"), ACROSCOPE_DATA=str(root / "data"),
+                             ACROSCOPE_CACHE=str(root / "cache"), ACROSCOPE_URL="")
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],
                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.url = f"http://127.0.0.1:{cls.port}"
@@ -315,6 +318,120 @@ class ApiTest(unittest.TestCase):
         with self.assertRaises(RemoteError):
             r.delete_clip(S, "002")                                  # gone already
 
+    def test_the_bin(self):
+        """The clips in trash/ by id, each played (one too short to keep, MJPEG as the DVR wrote it, as an H.264 copy,
+        made again once another clip lands at its place; a deleted one as it is) and asked back, both kinds: nothing
+        moves until the server's turn brings it in, a deleted clip into a session named when its own is gone. A body
+        or a `to` that is no session name is a 400, an id the bin has not a 404, never a path; what goes wrong is said
+        in the bin's own words. The CLI asks the same way through the server, and cannot make the server do it now."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        root, r, today = Path(self.tmp.name), self.r, datetime.now(timezone.utc).date().isoformat()
+        S, G = "2026-10-21-bin", "2026-10-21-ground"
+        (root / "data" / "videos" / S).mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=2:s=160x120:r=30", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", str(root / "data" / "videos" / S / "2026-10-21_001.mp4")], check=True)
+        (root / "data" / "videos" / S / "2026-10-21_002.mp4").write_bytes(b"x")
+        r.refresh(S, probe_videos=False)
+        clip = (root / "data" / "videos" / S / "2026-10-21_001.mp4").read_bytes()
+        for c in ("001", "002"):
+            r.delete_clip(S, c)
+        short = root / "data" / "trash" / today / G / "short" / "VID0001.mov"
+        short.parent.mkdir(parents=True)
+        mjpeg = lambda d, f: subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=d={d}:s=160x120:r=30", "-c:v", "mjpeg",
+                                             "-q:v", "5", "-pix_fmt", "yuvj420p", str(f)], check=True)
+        mjpeg(2, short)
+        db = Db(root / "t.db")
+        db.set_batch("20261021-ground", status="done", session=G)
+        db.add_batch_clip("20261021-ground", "VID0001.mov", "", G, trash=str(short.relative_to(root / "data")), length=2.0)
+        listed = lambda: {it["name"]: it for it in json.loads(urllib.request.urlopen(self.url + "/api/bin").read())}
+        items = listed()
+        self.assertEqual({n: (it["kind"], it["session"]) for n, it in items.items() if n.startswith("2026-10-21") or n == "VID0001.mov"},
+                         {"2026-10-21_001": ("deleted", S), "2026-10-21_002": ("deleted", S), "VID0001.mov": ("short", G)})
+        self.assertEqual((items["2026-10-21_001"]["size"], items["VID0001.mov"]["size"]), (len(clip), short.stat().st_size))
+        play = lambda it: urllib.request.urlopen(self.url + f"/api/bin/{it['id']}/play")
+        with play(items["2026-10-21_001"]) as f:
+            self.assertEqual((f.headers["Content-Type"], f.read()), ("video/mp4", clip))
+        probe = lambda body: (root / "px.mp4").write_bytes(body) and subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "csv=p=0", str(root / "px.mp4")],
+            capture_output=True, text=True).stdout.split()
+        with play(items["VID0001.mov"]) as f:
+            body = f.read()
+        self.assertEqual(body[4:8], b"ftyp")
+        codec, length = probe(body)
+        self.assertEqual((codec, round(float(length))), ("h264", 2))
+        req = urllib.request.Request(self.url + f"/api/bin/{items['VID0001.mov']['id']}/play", headers={"Range": "bytes=0-9"})
+        with urllib.request.urlopen(req) as f:
+            self.assertEqual((f.status, f.read()), (206, body[:10]))
+        mjpeg(1, short)                                                        # another clip at the same place: its own copy
+        with play(items["VID0001.mov"]) as f:
+            self.assertEqual(round(float(probe(f.read())[1])), 1)
+        post = lambda it, body=None: urllib.request.urlopen(urllib.request.Request(
+            self.url + f"/api/bin/{it}/restore", data=json.dumps({} if body is None else body).encode(), method="POST"))
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True, check=True)
+        with post(items["2026-10-21_001"]["id"]) as f:
+            self.assertEqual((json.loads(f.read())["asked"], listed()["2026-10-21_001"]["asked"] is not None), (True, True))
+        self.assertFalse((root / "data" / "videos" / S / "2026-10-21_001.mp4").exists())    # asked: the turn moves it, not the request
+        turn()
+        self.assertEqual((root / "data" / "videos" / S / "2026-10-21_001.mp4").read_bytes(), clip)
+        self.assertIn("2026-10-21_001.mp4", [v["file"] for v in r.load(S)["videos"]])
+        self.assertNotIn("2026-10-21_001", listed())
+        db.delete_session(S)                                                   # gone the way no merge or rename follows
+        shutil.rmtree(root / "data" / "videos" / S)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            post(items["2026-10-21_002"]["id"])
+        self.assertEqual((e.exception.code, json.loads(e.exception.read())["session"]), (409, True))
+        (root / "data" / "videos" / "2026-10-21-other").mkdir()
+        with post(items["2026-10-21_002"]["id"], {"to": "2026-10-21-other"}) as f:
+            self.assertEqual(json.loads(f.read())["session"], "2026-10-21-other")
+        for bad in ([1], "x", {"to": 5}, {"to": ["2026-10-21-other"]}, {"to": "../videos"}, {"to": "2026-10-21-other\n"}):
+            with self.subTest(bad):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    post(items["VID0001.mov"]["id"], bad)
+                self.assertEqual(e.exception.code, 400)
+        self.assertNotIn("asked", listed()["VID0001.mov"])
+        cli = lambda *a: subprocess.run([sys.executable, "-m", "acroscope.cli", *a], env=dict(self.env, ACROSCOPE_URL=self.url),
+                                        capture_output=True, text=True)
+        got = cli("bin", "--json")                                             # a client's CLI: through the server
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("VID0001.mov", [it["name"] for it in json.loads(got.stdout)])
+        got = cli("bin", "restore", items["VID0001.mov"]["id"], "--now")
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("--now", got.stderr)
+        self.assertNotIn("asked", listed()["VID0001.mov"])
+        got = cli("bin", "restore", items["VID0001.mov"]["id"])
+        self.assertEqual((got.returncode, json.loads(got.stdout)["asked"]), (0, True), got.stderr)
+        self.assertTrue(short.is_file() and listed()["VID0001.mov"]["asked"])
+        turn()
+        self.assertNotIn("VID0001.mov", listed())
+        self.assertEqual(len(r.load(G)["videos"]), 1)
+        self.assertNotIn("2026-10-21_002", listed())
+        broken = root / "data" / "trash" / today / G / "short" / "VID0002.mov"
+        broken.write_bytes(b"not a clip")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            play(listed()["VID0002.mov"])
+        said = json.loads(e.exception.read())["error"]
+        self.assertEqual((e.exception.code, said), (500, "the preview could not be made (the server's log has more)"))
+        unreadable = root / "data" / "trash" / today / G / "broken" / "VID0003.mov"           # #76: set aside, nothing to play
+        unreadable.parent.mkdir(parents=True)
+        unreadable.write_bytes(b"not a clip")
+        db.add_batch_clip("20261021-ground", "VID0003.mov", "", G, trash=str(unreadable.relative_to(root / "data")),
+                          error="ffprobe exited 1: VID0003.mov: Invalid data found when processing input")
+        for ask in (lambda it: play(it), lambda it: post(it["id"])):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                ask(listed()["VID0003.mov"])
+            self.assertIn(e.exception.code, (400, 409))                         # refused, not the server failing
+            self.assertIn("cannot be read", json.loads(e.exception.read())["error"])
+        self.assertTrue(unreadable.is_file())
+        for path in ("/api/bin/0123456789/play", "/api/bin/..%2F..%2Ft.db/play"):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(self.url + path)
+            self.assertEqual(e.exception.code, 404, path)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            post("0123456789")
+        self.assertEqual(e.exception.code, 404)
+
     def test_no_session_from_nothing(self):
         # a session that is neither in the database nor on disk is not created by a refresh or a page asking for it:
         # a probe still running for a session merged or renamed away meanwhile brought it back empty (#16)
@@ -491,6 +608,84 @@ class ApiTest(unittest.TestCase):
             with self.assertRaises(RemoteError, msg=args):
                 self.r._call("POST", "/api/cli", {"args": args})
 
+    def test_places_api(self):
+        """#127: a session's place and tags, and the places, over the API (and through the CLI's client)."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        said = {"session": S, "date": "2026-10-06", "place": "park", "tags": ["race-practice"], "note": ""}
+        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), said)
+        self.assertEqual(r.describe(S, tags=["gear-test"]), {**said, "tags": ["gear-test"]})             # what is not named stays
+        moved = r.describe(S, note="moved", date="2026-10-08")                                       # the note and the date in the same go
+        self.assertEqual((moved["session"], moved["note"], moved["place"]), ("2026-10-08-places", "moved", "park"))
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-08-places", place="wood", note="x", date="2026-02-30")
+        self.assertIn("not a date", str(e.exception))
+        self.assertEqual((r.load("2026-10-08-places")["note"], len(r.places())), ("moved", 1))
+        self.assertEqual(r.describe("2026-10-08-places", date="2026-10-06", note="")["session"], S)
+        d = r.load(S)
+        self.assertEqual((d["place"], d["tags"]), ("park", ["gear-test"]))
+        self.assertEqual(r._call("GET", r._s(S))["place"], "park")                    # the session as the player loads it
+        row = next(s for s in r.sessions() if s["session"] == S)
+        self.assertEqual((row["place"], row["tags"], row["flights"], row["air"], row["crafts"], row["moment_tags"], row["duration"]),
+                         ("park", ["gear-test"], 0, None, [], {}, 0))
+        self.assertEqual([(p["name"], p["sessions"]) for p in r.places()], [("park", 1)])
+        self.assertEqual(r.set_place("park", "#010203")["color"], "#010203")
+        self.assertEqual(r.rename_place("park", "city park")["name"], "city park")
+        self.assertEqual(r.load(S)["place"], "city park")
+        self.assertIsNone(r.describe(S, place=None)["place"])
+        self.assertEqual(r.load(S)["tags"], ["gear-test"])
+        self.assertTrue(r.delete_place("city park"))
+        self.assertFalse(r.delete_place("city park"))
+        self.assertEqual(r.places(), [])
+        for bad in ({"place": "a\nb"}, {"place": 7}, {"tags": "gear-test"}, {"tags": [3]}):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r._call("POST", r._s(S) + "/describe", bad)
+            self.assertIn("ValueError", str(e.exception))                             # a 400, said as one
+        with self.assertRaises(RemoteError):
+            r.set_place("park", "red")
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-20-nowhere", place="park")
+        self.assertIn("no such session", str(e.exception))
+        self.assertNotIn("2026-10-20-nowhere", [s["session"] for s in r.sessions()])
+        self.assertEqual(r.places(), [])                                               # a refused write named no place
+        self.assertEqual(r.load(S)["place"], None)
+
+    def test_a_body_that_is_not_one_is_refused_as_such(self):
+        """A value the server does not take is a 400 that says so, never a 500, and changes nothing."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        self.addCleanup(lambda: r.delete_place("shape"))
+        r.set_place("shape", "#010203")
+        for path, body in [("/api/places", b) for b in ([], 5, {"name": None, "rename": "x"}, {"name": "shape", "color": 5}, {"name": "shape", "rename": None},
+                                                       {"name": "shape", "rename": "x", "color": "#040506"}, {"name": 5}, {})] + \
+                          [(r._s(S) + "/describe", b) for b in (5, ["place"], [], "place")]:
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST")
+            with self.assertRaises(urllib.error.HTTPError, msg=(path, body)) as e:
+                urllib.request.urlopen(req)
+            self.assertEqual(e.exception.code, 400, (path, body))
+            self.assertTrue(json.loads(e.exception.read())["error"])
+        self.assertEqual([(p["name"], p["color"]) for p in r.places()], [("shape", "#010203")])
+
+    def test_the_session_list_through_the_server(self):
+        """The list where there is no data is the server's as it comes, its counts from the cache included."""
+        from unittest import mock
+        from acroscope.store import sessions
+        self.r.refresh("2026-10-06-places", probe_videos=False)
+        with mock.patch.object(sessions, "SERVER_URL", self.url), mock.patch.object(sessions, "_store", None):
+            rows = sessions.listing()
+        self.assertEqual(rows, self.r.sessions())
+        self.assertIn("air", rows[0])
+
+    def test_a_moments_tags_are_words(self):
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        for bad in ([["x"]], [7], "roll"):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r.tag(S, "2026-10-06_001.mp4", 1, 2, "", bad)
+            self.assertIn("ValueError", str(e.exception))
+        self.assertEqual(r.load(S)["moments"], [])
+        self.assertIn(S, [s["session"] for s in r.sessions()])
+
     def test_tags_api(self):
         r = self.r
         t = r.tags()
@@ -632,3 +827,32 @@ class JobTest(unittest.TestCase):
                     break
                 time.sleep(0.01)
         self.assertEqual(len(calls), 2)
+
+    def test_what_the_ingest_child_says_goes_into_the_servers_log(self):
+        """Ingest's child writes each clip as it goes and a failure whole on stderr, into the server's log (a retry
+        once wiped the only other copy of a failure); the other children stay quiet there."""
+        from unittest import mock
+        from acroscope.server import jobs
+        heard = []
+        with mock.patch.object(jobs.subprocess, "run", lambda cmd, **k: heard.append((cmd[3:], k["stderr"])) or subprocess.CompletedProcess(cmd, 0)), \
+             mock.patch.object(jobs.ingest, "pending", lambda: ["20261011-120000-b"]), mock.patch.object(jobs.trash, "asked", lambda: []):
+            jobs.ingest_pending()
+            jobs._cli("automatch", "2026-10-11-x")
+        self.assertEqual(heard, [(["ingest", "20261011-120000-b"], None), (["automatch", "2026-10-11-x"], subprocess.DEVNULL)])
+
+    def test_a_run_the_last_server_left_running_is_failed_at_start(self):
+        """A redeploy during an ingest takes its child along: the batch said "running" for good, with no error and
+        so no retry. At the next start it is failed, saying why, and either retry takes it."""
+        from unittest import mock
+        from acroscope.server import jobs
+        from acroscope.store.db import Db
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.ensure_session("2026-10-11-x")                               # not a first start: nothing to import
+            db.run_batch("lost", "T1")
+            db.set_batch("kept", status="done")
+            with mock.patch.object(jobs.sessions, "store", lambda: db), mock.patch.object(jobs.sessions, "remote", lambda: False):
+                jobs.first_start()
+            self.assertEqual({b["id"]: (b["status"], b["error"]) for b in db.batches()},
+                             {"lost": ("failed", "Interrupted: the server stopped during the run"), "kept": ("done", None)})
+            self.assertTrue(db.retry_batch("lost"))
