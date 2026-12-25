@@ -263,6 +263,24 @@ class EditGuardsTest(_Scratch):
         self.assertEqual(sessions.store().c.execute("SELECT count(*) FROM videos WHERE session = ?", (A,)).fetchone()[0], 0)
         self.assertEqual(sorted(v["file"] for v in sessions.load(B)["videos"]), ["2026-10-09_001.mp4", "2026-10-09_002.mp4"])
 
+    def test_a_probe_running_through_a_rename_does_not_bring_the_old_name_back(self):
+        # the probe ends by attaching the day's logs to a session that has none. It has seen the session there, and
+        # the rename lands while the logs are listed: the old name must not get a row again, an empty session that
+        # no folder stands for. Here the rename happens inside the listing, every time
+        A, B = "2026-10-09-a", "2026-10-08-a"
+        self.session_with_clip(A, "2026-10-09_001.mp4")
+        real = blackbox.all_bbls
+
+        def list_while_renaming():
+            edits.rename_session(A, B)
+            return real()
+        with mock.patch.object(video, "probe", lambda path: {"duration": 12.5, "codec": "h264"}), \
+                mock.patch.object(blackbox, "all_bbls", list_while_renaming):
+            sessions.refresh(A)
+        db = sessions.store()
+        self.assertEqual((db.exists(A), db.exists(B)), (False, True))
+        self.assertEqual([v["file"] for v in sessions.load(B)["videos"]], ["2026-10-09_001.mp4"])
+
     def test_merge_checks_every_clip_before_moving_one(self):
         # a merge that would stop at clip 2 must not have moved clip 1 already: nothing moves, and the error names
         # every clash. Clashes: the clip's file in the target folder, its original in the target's originals/,
