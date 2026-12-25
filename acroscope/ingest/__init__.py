@@ -275,9 +275,10 @@ def process_batch(batch: str, log=print) -> dict:
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
         intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
         plan = batch_plan(db, d, sc)
-        session = db.file_batch(batch, plan["session"], plan["place"])
+        says = {k: plan[k] for k in ("place", "tags", "note", "made", "day")}
+        session = db.file_batch(batch, plan["session"], plan["place"], says)     # its words kept: the sidecar goes with the batch
         date = session[:10]                                              # a session's name begins with its date
-        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made", "day")}}     # what it says of its session, once
+        said = {"batch": batch, **says}                                  # what it says of its session, once
 
         def at() -> None:
             """The session as it is called by now: a rename or a merge while the batch is taken takes the batch along."""

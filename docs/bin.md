@@ -62,6 +62,9 @@ It comes back the way its batch would have brought it:
 - its batch's clip from then on;
 - into the session its batch is in, made if the batch made none.
 
+A session it makes says what its batch said of it: the place, the tags and the note. A session that is there keeps
+what it has.
+
 ## Housekeeping
 
 Housekeeping forgets the rows and the copies of what the trash let go. The encode of a clip on its way back sits in

@@ -2683,6 +2683,49 @@ class BinTest(_Scratch):
         self.assertFalse(Db(self.root / "t.db").exists("2026-10-11-big"))
         self.assertEqual(len(Db(self.root / "t.db").load("2026-10-11-bigger")["videos"]), 3)
 
+    def test_a_short_clip_brought_back_says_what_its_batch_said(self):
+        """A batch of only short clips makes no session, so what its sidecar said of it had nowhere to go (#18). The
+        first clip brought back makes the session, and says it: the place, the tags, the note. The next clip of the
+        batch says nothing more, so what the pilot changed since stays. A session that is there when a clip comes back
+        keeps what it has."""
+        from acroscope.store.db import session_key
+
+        def batch(name, clips, **said):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            for c in clips:
+                make_short_clip(b / c, 3)
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "imported_at": "2026-10-11T18:00:00+00:00", **said}))
+            (b / ".done").write_text("")
+            r = self.cli("ingest", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        batch("words", ("VID0001.mov", "VID0002.mov"), place="park", tags=["race-practice", "windy"], note="the gate fell over")
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        self.assertEqual(db.c.execute("SELECT name FROM sessions").fetchall(), [])
+        one, two = sorted(self.bin(), key=lambda it: it["name"])
+        S = session_key("2026-10-11", "park")
+        self.assertEqual(self.back(one["id"])["session"], S)
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("park", ["race-practice", "windy"], "the gate fell over"))
+        db.describe(S, tags=["windy"], note="")                              # the pilot's word since
+        self.back(two["id"])
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), ("park", ["windy"], "", 2))
+        batch("later", ("VID0003.mov", "VID0004.mov"), place="hall", tags=["indoor"], note="lights off")
+        H = session_key("2026-10-11", "hall")
+        (self.data / "videos" / H).mkdir()                                   # there before a clip of the batch is back
+        self.assertEqual(self.cli("refresh", H, "--no-probe").returncode, 0)
+        db.describe(H, tags=["mine"], note="my own")
+        it = next(it for it in self.bin() if it["name"] == "VID0003.mov")
+        self.assertEqual(self.back(it["id"])["session"], H)
+        s = db.load(H)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), (None, ["mine"], "my own", 1))
+        named = next(it for it in self.bin() if it["name"] == "VID0004.mov")   # into a session the pilot names: made, and said too
+        self.assertEqual(self.back(named["id"], "--to", "2026-10-11-elsewhere")["session"], "2026-10-11-elsewhere")
+        s = db.load("2026-10-11-elsewhere")
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("hall", ["indoor"], "lights off"))
+
     def test_a_short_clip_that_fails_to_come_back_stays_in_the_bin(self):
         """The encode fails, the move of the encode into videos/, or the record once its files are in place: the clip
         is where it was, byte for byte, nothing is made (no session, no folder, no file, no original), and the bin says
