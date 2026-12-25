@@ -49,6 +49,7 @@ none, nor does one whose clips all failed to encode.
   open across it can still change the log after: a log kept once may not stay the bytes it was compared as. Main
   had the same gap, by name and size. Copying a log at the take instead of renaming it would close it (a
   follow-up).
+- Two of a batch's logs that come to one file in `blackbox/` are both noted as the batch's.
 - Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
 - Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
 - The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.

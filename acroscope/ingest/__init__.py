@@ -276,13 +276,18 @@ def process_batch(batch: str, log=print) -> dict:
             """A log on root's side into blackbox/, then its record, and only then its name here let go: wherever
             a run stops, the retry finds the log by that name (one in blackbox/ alone, with no row, no retry finds).
             A log the record names already (a run that stopped after it) is not recorded again: a record attaches,
-            and the pilot may have taken the log out of the session since. Another read of a log the batch has
-            recorded under its name is recorded under a name of its own, `<name>/<kept>` (no inbox name has a /)."""
+            and the pilot may have taken the log out of the session since. A name of the batch's that comes to a file
+            recorded under another (X.bbl the same dump as X-2.bbl) is noted, not attached: the retry's size check
+            asks for every name. Another read of a log the batch has recorded under its name is recorded under a
+            name of its own, `<name>/<kept>` (no inbox name has a /)."""
             kept = _to_blackbox(f, name)
             if kept not in logged.values():
                 source = name if name not in logged else f"{name}/{kept}"
                 db.record_log(batch, source, session, kept)
                 logged[source] = kept
+            elif name not in logged:
+                db.add_batch_clip(batch, name, kept, session)
+                logged[name] = kept
             f.unlink()
             if kept not in attached:
                 attached.append(kept)

@@ -1590,6 +1590,45 @@ os.link = linking""",
             self.assertFalse(db.exists(f"2026-10-11-{batch}") and db.load(f"2026-10-11-{batch}")["blackbox"])
             self.assertEqual(self.calls(), [])
 
+    def test_two_names_for_one_dump_are_both_the_batchs(self):
+        """Two of a batch's logs, under two names, can be one file in blackbox/: X.bbl and X-2.bbl the same dump, while
+        another dump holds X.bbl there. X-2.bbl comes in first ('-' sorts before '.') and is linked as X-2.bbl; X.bbl
+        finds X.bbl taken, and X-2.bbl the same dump. X.bbl is noted as the batch's, and not attached again: the
+        retry's size check asks for every name the manifest has, and the pilot may have taken the log out since.
+        A read of X.bbl that is noted under its name already keeps that note."""
+        OTHER, P, R = b"H another batch's dump\n", b"H this batch's dump\n", b"H a read of its own\n"
+        cases = {"the run stops at the decode": (P, "ingest._decode = lambda logs: os._exit(9)"),
+                 "the run stops after a record, and the log is taken out": (P, self.STOPS_AT_THE_RECORD["the server dies after the record"]),
+                 "X.bbl another dump, then pushed again as X-2.bbl's": (R, "ingest._decode = lambda logs: os._exit(9)")}
+        for i, (case, (second, stop)) in enumerate(cases.items()):
+            with self.subTest(case):
+                batch, S, X = f"two{i}", f"2026-10-11-two{i}", f"BTFL_BLACKBOX_LOG_X_20261011_12000{i}_B.bbl"
+                X2, X3 = X[:-4] + "-2.bbl", X[:-4] + "-3.bbl"
+                (self.data / "blackbox").mkdir(parents=True, exist_ok=True)
+                (self.data / "blackbox" / X).write_bytes(OTHER)
+                b = self.lone_log(batch, batch, X, second)
+                (b / X2).write_bytes(P)
+                (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+                r = self.run_patched(batch, self.CALLS_NOTED + stop)
+                self.assertEqual(r.returncode, 9, r.stderr)
+                db = Db(self.root / "t.db")
+                want = {X2: X2, X: X2 if second == P else X3}
+                if "taken out" in case:
+                    self.assertEqual(db.batch_clips(batch), {X2: X2})              # stopped after X-2.bbl's record
+                    db.detach(S, X2)
+                else:
+                    self.assertEqual(db.batch_clips(batch), want)
+                if second == R:
+                    self.lone_log(batch, batch, X, P)                              # X.bbl again, X-2.bbl's dump this time
+                r = self.run_patched(batch, self.CALLS_NOTED)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                db = Db(self.root / "t.db")
+                self.assertEqual(db.batch(batch)["status"], "done")
+                self.assertEqual(db.batch_clips(batch), want)
+                self.assertEqual(db.load(S)["blackbox"], [] if "taken out" in case else sorted(set(want.values())))
+                held = {p: (self.data / p).read_bytes() for p in self.logs_held() if X[:-4] in p}
+                self.assertEqual(held, {f"blackbox/{X}": OTHER, f"blackbox/{X2}": P, **({f"blackbox/{X3}": R} if second == R else {})})
+
     def test_a_retry_leaves_a_detached_log_detached(self):
         """The run stops after a log's record, and the pilot takes the log out of the session before the retry. The
         retry finishes what is left (root's second name for it) and does not record the log again: a record
