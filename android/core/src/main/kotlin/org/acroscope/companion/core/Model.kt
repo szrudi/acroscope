@@ -90,8 +90,12 @@ data class Batch(
         put("date", date)
         Names.label(event)?.let { put("place", it) }
         if (event.isNotBlank()) put("session", event)
-        tags.mapNotNull(Names::label).distinctBy(Names::labelKey).takeIf { it.isNotEmpty() }?.let { said -> putJsonArray("tags") { said.forEach { add(it) } } }
+        fun clean(tags: List<String>) = tags.mapNotNull(Names::label).distinctBy(Names::labelKey)
+        clean(tags).takeIf { it.isNotEmpty() }?.let { said -> putJsonArray("tags") { said.forEach { add(it) } } }
         if (note.isNotBlank()) put("note", note.trim())
+        // the day's own, where this batch's were put right: what the server compares the next batch's with
+        if (clean(tags) != clean(dayTags)) putJsonArray("day_tags") { clean(dayTags).forEach { add(it) } }
+        if (note.trim() != dayNote) put("day_note", dayNote)
         put("imported_at", createdAt)
         if (!host.isNullOrBlank()) put("host", host)
     })
@@ -152,6 +156,6 @@ data class State(
     /** The day's tags or its note said, and every batch of `day` and the chosen place that still waits to go up with
      *  them: said after Start, they are for what Start collected too. A batch being handed in stays as it is. */
     fun say(day: String, tags: List<String> = settings.tagsOn(day), note: String = settings.noteOn(day)): State = copy(
-        settings = settings.say(day, tags, note.trim()),
+        settings = if (settings.saidOn > day) settings else settings.say(day, tags, note.trim()),      // a word of yesterday's, kept late
         batches = batches.map { if (it.stage == Stage.PENDING && !it.closed && it.event == settings.event && it.createdAt.take(10) == day) it.say(tags, note.trim()) else it })
     val pending: List<Batch> get() = batches.filter { it.stage == Stage.PENDING }.sortedBy { it.id }}

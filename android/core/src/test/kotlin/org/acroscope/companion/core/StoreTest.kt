@@ -83,10 +83,16 @@ class StoreTest {
         assertEquals(setOf("date", "imported_at"), bare.keys)                   // no place given: ingest files it as unsorted
         assertEquals("2026-12-12-unsorted", batch.copy(event = " ").session)
         // the outing's tags and note; a tag once, and none that could be no tag's name
-        val said = Json.parseToJsonElement(batch.copy(event = " whoop race ", tags = listOf("race-practice", " Race-Practice ", "a,b", "with friends"), note = " windy\nnew props ").sidecar(null)).jsonObject
+        val said = Json.parseToJsonElement(batch.copy(event = " whoop race ", tags = listOf("race-practice", " Race-Practice ", "a,b", "with friends"), note = " windy\nnew props ")
+            .let { it.copy(dayTags = it.tags, dayNote = "windy\nnew props") }.sidecar(null)).jsonObject
         assertEquals(setOf("date", "place", "session", "tags", "note", "imported_at"), said.keys)
         assertEquals(listOf("whoop race", " whoop race ", "windy\nnew props"), listOf("place", "session", "note").map { said[it]!!.jsonPrimitive.content })
         assertEquals(listOf("race-practice", "with friends"), said["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
+        // put right in the batch: the day's own go beside its, so the server knows the next batch did not change them
+        val right = Json.parseToJsonElement(batch.copy(tags = listOf("mine"), note = "calm", dayTags = listOf("race"), dayNote = "windy").sidecar(null)).jsonObject
+        assertEquals(listOf("race") to "windy", right["day_tags"]!!.jsonArray.map { it.jsonPrimitive.content } to right["day_note"]!!.jsonPrimitive.content)
+        val cleared = Json.parseToJsonElement(batch.copy(dayTags = listOf("race"), dayNote = "windy").sidecar(null)).jsonObject
+        assertEquals(setOf("date", "place", "session", "imported_at", "day_tags", "day_note"), cleared.keys)
         val odd = Json.parseToJsonElement(batch.copy(event = "hall, the big one", tags = listOf(","), note = " ").sidecar(null)).jsonObject
         assertEquals(setOf("date", "session", "imported_at"), odd.keys)         // no name for a place: only the name, as before
         assertEquals("2026-12-12-hall-the-big-one", batch.copy(event = "hall, the big one").session)

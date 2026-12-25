@@ -328,6 +328,30 @@ class ScreenTest {
     }
 
     @Test
+    fun `a note typed as the day turns over is the day's it was typed on`() {
+        val now = w.clock
+        w.clock = now.minusDays(1)
+        val yesterday = w.clock.toLocalDate().toString()
+        w.store.update { it.copy(settings = it.settings.copy(event = "park")) }
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        wait { seen("start") && "1 new clip" in text("card") }
+        click("start")
+        bring("day-note")
+        tag("day-note").performTextInput("windy")
+        w.clock = now
+        tag("day-note").performImeAction()                                      // left a moment before the screen knows of the new day
+        assertEquals("windy" to yesterday, w.store.now.settings.let { it.note to it.saidOn })
+        assertEquals("windy", w.store.now.batches.single().note)
+        tag("day-note").performTextInput("very ")
+        rule.mainClock.advanceTimeBy(DAY_EVERY_MS + 100)                        // and once in the middle of typing
+        rule.waitForIdle()
+        assertEquals("", typed("day-note"))
+        assertTrue("very" in w.store.now.batches.single().note, w.store.now.batches.single().note)
+        assertEquals("", w.store.now.settings.noteOn(today))
+    }
+
+    @Test
     fun `a place in another script, or one spelled like an old session, can be chosen`() {
         w.paired()
         w.drop.recent = listOf("whoop-race", "Парк 2")

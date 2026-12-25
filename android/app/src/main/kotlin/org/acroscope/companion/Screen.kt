@@ -377,13 +377,17 @@ private fun TagPicker(on: List<String>, known: List<String>, onSet: (String, Boo
 /** A note for today's session, in the screen itself. It is kept when the field is left or the keyboard's Done is
  *  pressed, not at every letter (the state is written to the disk each time): what reads it leaves the field first.
  *  What is typed is kept with the day and the note it was typed over: a screen the phone brings back another day, or
- *  over another note, starts from the note as it is. */
+ *  over another note, starts from the note as it is, and what was typed for the day before is that day's. */
 @Composable
-private fun DayNote(day: String, note: String, onSave: (String) -> Unit) {
+private fun DayNote(day: String, note: String, onSave: (String, String) -> Unit) {
     val focus = LocalFocusManager.current
     var typed by rememberSaveable { mutableStateOf(arrayListOf(day, note, note)) }
     val text = if (typed[0] == day && typed[1] == note) typed[2] else note
-    OutlinedTextField(text, { typed = arrayListOf(day, note, it) }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) onSave(text) }.testTag("day-note"),
+    LaunchedEffect(day) {
+        if (typed[0] < day && typed[2].trim() != typed[1]) onSave(typed[0], typed[2])
+        if (typed[0] != day) typed = arrayListOf(day, note, note)
+    }
+    OutlinedTextField(text, { typed = arrayListOf(day, note, it) }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) onSave(day, text) }.testTag("day-note"),
         label = { Text("note for today (optional)") }, maxLines = 3,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
 }

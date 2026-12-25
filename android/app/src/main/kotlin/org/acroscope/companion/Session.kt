@@ -362,9 +362,9 @@ class Session(private val g: Graph) {
         }
     }
 
-    /** The day's note, likewise. */
-    fun setNote(note: String) {
-        g.store.update { it.say(g.clock().toLocalDate().toString(), note = note) }
+    /** The note of `day`, the one its field was showing, likewise. */
+    fun setNote(day: String, note: String) {
+        g.store.update { it.say(day, note = note) }
     }
 
     /** The place new collects go to; a name taken off the list comes back when it is picked or typed again. */
