@@ -1846,7 +1846,7 @@ class PlayerTest(unittest.TestCase):
             page.route("**/describe", answer)
             page.click("#pkSave")
             page.wait_for_function("() => $('#pkErr').textContent")
-            self.assertIn("not saved", page.inner_text("#pkErr"))
+            self.assertIn("may not be saved", page.inner_text("#pkErr"))
             page.unroute("**/describe")
             page.evaluate("() => { $('#pkErr').textContent = ''; }")
         page.click("#pkSave")
@@ -2074,6 +2074,51 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => !PK.edit")
         self.assertEqual(next(r["place"] for r in self.rows(page) if r["s"] == s), "park")
         self.assertEqual(page.evaluate("() => S.place"), "park")
+
+    def test_a_save_whose_answer_is_lost(self):
+        """The server stored it and the answer never came. With another date in it the session has another key now:
+        the form says so, and cancel shows it."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and self.api.rename_session(moved, old))
+        page = self.pick("2026-09-12-hall")
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
+        page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        page.click("#pkSave")
+        page.wait_for_function("() => $('#pkErr').textContent")
+        self.assertIn("has another date now", page.inner_text("#pkErr"))
+        page.click("#pkCancel")
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
+
+    def test_a_form_opened_again_while_its_save_is_on_its_way(self):
+        """Closed with the save on its way and opened again on the same session: the save's success leaves the new
+        form open with what is typed in it. Until then its own save says to wait; after that it is stored, under the
+        key the first save gave the session."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and (self.api.describe(moved, note=""), self.api.rename_session(moved, old)))
+        page = self.pick("2026-09-12-hall")
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
+        page.evaluate("""() => { const f = window.fetch; let first = true; window.fetch = (...a) => { const r = f(...a);
+            if (!first || !String(a[0]).endsWith('/describe')) return r;
+            first = false; return r.then(x => new Promise(z => { window.letGo = () => z(x); })); }; window.SESSIONS_WERE = SESSIONS; }""")
+        page.click("#pkSave")
+        page.wait_for_function("() => window.letGo")
+        page.route("**/api/sessions", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "not now"}'))   # the list still has the old key
+        page.keyboard.press("Escape")
+        page.click("#session")
+        self.edit(page, old)
+        page.fill("#pkNote", "typed since")
+        page.click("#pkSave")
+        self.assertIn("on its way", page.inner_text("#pkErr"))
+        page.unroute("**/api/sessions")
+        page.evaluate("() => letGo()")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => [PK.edit, $('#pkNote').value]"), [moved, "typed since"])
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(moved)[2], "typed since")
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
