@@ -77,7 +77,14 @@ class PlayerTest(unittest.TestCase):
                 "2026-10-16-quick": ["2026-10-16_001.mp4", "2026-10-16_002.mp4", "2026-10-16_003.mp4"],
                 "2026-10-16-two": ["2026-10-16_001.mp4", "2026-10-16_002.mp4"],
                 "2026-10-04-share": [],                                          # a real clip, made below: sharing renders it
-                "2026-10-04-sugg": ["2026-10-04_002.mp4"]}                      # a scripted arm with two attempts: suggestions
+                "2026-10-04-sugg": ["2026-10-04_002.mp4"],                      # a scripted arm with two attempts: suggestions
+                # the picker's own months (#127), which nothing else here touches
+                "2026-09-05-laps": ["2026-09-05_001.mp4", "2026-09-05_002.mp4"], "2026-09-05-evening": ["2026-09-05_003.mp4"],
+                "2026-09-12-hall": ["2026-09-12_001.mp4"], "2026-09-20": ["2026-09-20_001.mp4"], "2026-09-21": ["2026-09-21_001.mp4"],
+                "2026-09-27-edit": ["2026-09-27_001.mp4"], "2026-09-28-redate": ["2026-09-28_001.mp4"],
+                "2026-08-30-older": ["2026-08-30_001.mp4"], "2025-11-02-past": ["2025-11-02_001.mp4"]}
+    PLACED = {"2026-09-05-laps": ("park", ["race-practice"]), "2026-09-12-hall": ("sports hall", ["race-practice", "with-friends"]),
+              "2026-09-20": ("park", []), "2026-08-30-older": ("park", ["gear-test"])}      # the rest say nothing of themselves yet
     SHARE = "2026-10-04-share"
     SUGG = "2026-10-04-sugg"
 
@@ -123,6 +130,15 @@ class PlayerTest(unittest.TestCase):
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 3.0, 4.0, "half roll", ["roll"])    # m01
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 6.0, 7.0, "late", ["roll"])         # m02: no arm there
         cls.api.set_match(cls.SUGG, "2026-10-04_002.mp4", "sugg.bbl", 1, 10.0)
+        for s, (place, tags) in cls.PLACED.items():
+            cls.api.describe(s, place=place, tags=tags)
+        (cls.data / "blackbox" / "laps.bbl").write_bytes(b"")                     # one flight of 2 minutes on a craft with a name
+        fake_arm(cls.root / "cache", "laps", 125.0, 10, {f"rcCommand[{i}]": (lambda t: 1200.0) for i in range(4)})
+        idx = cls.root / "cache" / "arms" / "laps" / "arms.json"
+        idx.write_text(json.dumps({**(doc := json.loads(idx.read_text())), "arms": [{**doc["arms"][0], "headers": {"Craft name": "Tiny"}}]}))
+        cls.api.set_match("2026-09-05-laps", "2026-09-05_001.mp4", "laps.bbl", 1, 1.0)
+        for t, tags in ((3.0, ["roll"]), (9.0, ["roll", "crash"])):
+            cls.api.tag("2026-09-05-laps", "2026-09-05_001.mp4", t, t + 1, "one", tags)
         cls.pw = sync_playwright().start()
         cls.browser = _browser(cls.pw)
 
@@ -151,7 +167,7 @@ class PlayerTest(unittest.TestCase):
         return page.evaluate("""() => {
           const h = document.querySelector('header').getBoundingClientRect(), k = document.querySelector('header .keys');
           const r = k.getBoundingClientRect(), st = document.getElementById('status').getBoundingClientRect();
-          const prev = document.getElementById('renameSession').getBoundingClientRect();
+          const prev = document.querySelector('header .hbtns').getBoundingClientRect();
           return {shown: r.width > 0, inside: r.right <= Math.min(h.right, innerWidth) + 0.5, header: h.width, inner: innerWidth, clear: r.left >= prev.right, status: st.width};
         }""")
 
@@ -160,13 +176,13 @@ class PlayerTest(unittest.TestCase):
         has plenty of space, and a fixed 1400 px breakpoint hid them there; he wants them down to 1100. A status
         message comes first: while there is one it keeps 160 px and the hints step aside. Where they show, nothing
         spills off the window or overlaps, at any width."""
-        page = self.open("2026-10-09-attick-is-the-limit", {"viewport": {"width": 1100, "height": 900}})
+        page = self.open("2026-10-09-attick-is-the-limit", {"viewport": {"width": 1050, "height": 900}})
         status = lambda text: page.evaluate("t => { $('#status').textContent = t }", text)
         page.wait_for_timeout(100)
         self.assertEqual(self.keys_in_header(page)["shown"], not page.evaluate("() => $('#status').textContent.trim()"))
         status("")                                                    # these clips never probe: "probing clips…" stays
         page.wait_for_timeout(100)
-        self.assertTrue(self.keys_in_header(page)["shown"])          # the longest session label at 1100: they fit
+        self.assertTrue(self.keys_in_header(page)["shown"])          # a long session label at 1050: they fit
         for msg in ("", "decoding blackbox in the background, arms appear when done…"):
             status(msg)
             for width in range(900, 1501, 50):
@@ -179,22 +195,25 @@ class PlayerTest(unittest.TestCase):
                         self.assertTrue(k["inside"] and k["clear"], k)             # nothing overlaps, nothing spills
                         if msg:
                             self.assertGreaterEqual(k["status"], 160, k)           # the message keeps its room
-                    if width >= (1100 if not msg else 1400):
+                    if width >= (1050 if not msg else 1100):
                         self.assertTrue(k["shown"], k)
-                    if width <= 1050:
+                    if width <= 1000 or (msg and width <= 1050):                  # the phone's layout has none; a message keeps its room
                         self.assertFalse(k["shown"], k)
-        page.set_viewport_size({"width": 1100, "height": 900})
-        status("decoding blackbox in the background, arms appear when done…")         # a message at 1100: they step aside
+        page.set_viewport_size({"width": 1050, "height": 900})
+        status("decoding blackbox in the background, arms appear when done…")         # a message at 1050: they step aside
         page.wait_for_timeout(100)
         self.assertFalse(self.keys_in_header(page)["shown"])
         status("")                                                                    # and come back when it clears
         page.wait_for_timeout(100)
         self.assertTrue(self.keys_in_header(page)["shown"])
         # the session list's label growing after the first look (it is empty when the page starts)
-        page.evaluate("() => { $('#session').options[0].textContent += ' · and a much longer label than any session has'.repeat(3) }")
+        page.evaluate("() => { $('#session .lbl').textContent += ' · and a much longer label than any session has'.repeat(3) }")
         page.wait_for_timeout(100)
         k = self.keys_in_header(page)
         self.assertTrue(not k["shown"] or k["inside"], k)
+        self.assertLessEqual(k["header"], k["inner"], k)                             # the label is cut short, the header stays the window's
+        cut = page.evaluate("() => { const l = $('#session .lbl').getBoundingClientRect(), b = $('#session').getBoundingClientRect(); return [l.right, b.right, b.width]; }")
+        self.assertTrue(cut[0] <= cut[1] and cut[2] <= 440.5, cut)                      # inside its button, which stops growing at 440 px
 
     def test_no_key_hints_on_a_phone(self):
         page = self.open("2026-10-13-phone", PHONE)
@@ -1292,11 +1311,15 @@ class PlayerTest(unittest.TestCase):
         self.assertFalse((self.root / "cache" / "share-preview" / pid).exists())
 
     def test_rename_onto_an_existing_session_merges(self):
-        """#16: ✎ with the name of another session asks, then merges into it and opens it."""
+        """#16: a rename (the session's ✎ in the picker, then "rename or merge…") onto the name of another session
+        asks, then merges into it and opens it."""
         page = self.open("2026-10-11-unsorted")
         asked = []
         page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
-        page.click("#renameSession")
+        page.click("#session")
+        page.click(".pk-row[data-s='2026-10-11-unsorted'] .pk-edit")
+        page.click("#pkRename")
+        self.assertTrue(page.is_hidden("#picker"))                                    # the question has the screen
         page.fill("#askInput", "2026-10-11-bea")
         page.click("#askOk")
         page.wait_for_function("() => S.session === '2026-10-11-bea'")
@@ -1305,7 +1328,385 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(sorted(v["file"] for v in self.api.load("2026-10-11-bea")["videos"]),
                          ["2026-10-11_001.mp4", "2026-10-11_002.mp4", "2026-10-11_005.mp4"])
         self.assertNotIn("2026-10-11-unsorted", [s["session"] for s in self.api.sessions()])
-        self.assertEqual(page.eval_on_selector("#session", "s => s.value"), "2026-10-11-bea")
+        self.assertEqual(page.get_attribute("#session", "data-session"), "2026-10-11-bea")
+
+    # ---- the session picker (#127) --------------------------------------------------------------------------------
+
+    def pick(self, session, size=DESKTOP):
+        page = self.open(session, size)
+        page.click("#session")
+        page.wait_for_selector("#picker:not([hidden])")
+        return page
+
+    def rows(self, page):
+        """The picker's list as it reads."""
+        return page.evaluate("""() => [...document.querySelectorAll('#pkList .pk-row')].map(r => ({
+          s: r.dataset.s, place: r.querySelector('.pk-place').textContent, tags: [...r.querySelectorAll('.pk-tag')].map(t => t.textContent),
+          facts: r.querySelector('.pk-facts').textContent, moments: r.querySelector('.pk-mom')?.textContent || '',
+          sel: r.classList.contains('sel'), open: r.classList.contains('open')}))""")
+
+    def color(self, place=None, page=None):
+        """A place's colour as a browser reports one; without a place, the grey of a session that has none."""
+        if place is None:
+            return page.evaluate("() => { const i = document.createElement('i'); i.style.background = 'var(--dim)'; document.body.append(i); "
+                                 "const c = getComputedStyle(i).backgroundColor; i.remove(); return c; }")
+        c = next(p["color"] for p in self.api.places() if p["name"] == place).lstrip("#")
+        return "rgb(%d, %d, %d)" % tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+    YEAR = r"( 2026)?"                                                 # a session of another year than today's says its year
+
+    def test_the_header_says_the_session(self):
+        """Where the dropdown was: a button that says the open session's day, its place and its tags, with a dot in
+        the place's colour. A session with no place yet goes by what its key says after the date, one with nothing
+        there by its day. The phone has room for the day and a short place: the weekday and the tags are left out
+        there, and a longer place is cut short, never the header widened."""
+        shown = """() => [...$('#session .lbl').childNodes].filter(n => n.nodeType === 3 || getComputedStyle(n).display !== 'none').map(n => n.textContent).join('')"""
+        dot = "() => getComputedStyle($('#session .pdot')).backgroundColor"
+        for session, wide, narrow, place in (("2026-09-05-laps", "Sat 5 Sep%s · park · race-practice", "5 Sep%s · park", "park"),
+                                             ("2026-09-12-hall", "Sat 12 Sep%s · sports hall · race-practice, with-friends", "12 Sep%s · sports hall", "sports hall"),
+                                             ("2026-09-05-evening", "Sat 5 Sep%s · evening", "5 Sep%s · evening", None),
+                                             ("2026-09-21", "Mon 21 Sep%s", "21 Sep%s", None),
+                                             ("2025-11-02-past", "Sun 2 Nov 2025%.0s · past", "2 Nov 2025%.0s · past", None)):   # another year than today's: said
+            with self.subTest(session=session):
+                page = self.open(session)
+                self.assertRegex(page.evaluate(shown), "^" + wide % self.YEAR + "$")
+                self.assertEqual(page.evaluate(dot), self.color(place, page))
+                self.assertEqual(page.get_attribute("#session", "data-session"), session)
+                self.assertIn(session, page.get_attribute("#session", "title"))          # the key is a hover away
+                page = self.open(session, PHONE)
+                self.assertRegex(page.evaluate(shown), "^" + narrow % self.YEAR + "$")
+                page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+                box = page.evaluate("""() => { const l = $('#session .lbl'), r = q => document.querySelector(q).getBoundingClientRect();
+                    return {text: [l.scrollWidth, l.clientWidth], head: r('header').height, btn: r('#session').toJSON(), status: r('#status').width, gear: r('#toConfig').right,
+                            lbl: l.getBoundingClientRect().right}; }""")
+                if place == "park" or session == "2026-09-21":
+                    self.assertLessEqual(box["text"][0], box["text"][1], box)             # nothing of it cut off
+                self.assertLessEqual(box["lbl"], box["btn"]["right"], box)                # a longer one ends inside its button
+                self.assertLessEqual(box["btn"]["right"], box["gear"], box)
+                self.assertLessEqual(box["head"], 50, box)                                # one row still
+                self.assertLessEqual(box["gear"], 412, box)
+                self.assertGreaterEqual(box["status"], 45, box)                           # a flash ("clip 002") still has its place
+
+    def test_the_picker_opens_on_the_sessions_month(self):
+        """The button opens the picker under the header: the open session's month as a calendar, Monday first, a
+        dot a session in its place's colour; beside it (under it on the phone) that month's sessions, newest first,
+        each with its place or what its key says, its tags and what was counted. Nothing spills at either size."""
+        for size, name in ((DESKTOP, "desktop"), (PHONE, "phone")):
+            with self.subTest(size=name):
+                page = self.pick("2026-09-12-hall", size)
+                self.assertEqual(page.inner_text("#pkMonth"), "September 2026")
+                self.assertEqual(page.get_attribute("#session", "aria-expanded"), "true")
+                days = page.evaluate("""() => [...document.querySelectorAll('#pkGrid .pk-day')].map(d => ({n: d.textContent.trim(), out: d.classList.contains('out'),
+                    sel: d.classList.contains('sel'), btn: d.tagName === 'BUTTON', dots: [...d.querySelectorAll('.dots i')].map(i => getComputedStyle(i).backgroundColor)}))""")
+                self.assertEqual(len(days), 42)                                           # six weeks whatever the month
+                self.assertEqual([d["n"] for d in days if not d["out"]], [str(n) for n in range(1, 31)])
+                self.assertEqual([d["out"] for d in days[:2]], [True, False])             # 1 September 2026 is a Tuesday
+                by = {d["n"]: d for d in days if not d["out"]}
+                self.assertEqual(by["5"]["dots"], [self.color(None, page), self.color("park")])      # two sessions that day, one without a place
+                self.assertEqual(by["12"]["dots"], [self.color("sports hall")])
+                self.assertEqual([n for n, d in by.items() if d["sel"]], ["12"])
+                self.assertEqual([n for n, d in by.items() if d["btn"]], ["5", "12", "20", "21", "27", "28"])   # a day without a session is no button
+                rows = {r["s"]: r for r in self.rows(page)}
+                month = sorted((s["session"] for s in self.api.sessions() if s["session"].startswith("2026-09")), reverse=True)
+                self.assertEqual(list(rows), month)
+                self.assertEqual(page.inner_text("#pkFacts"), f"{len(month)} sessions · 2 min flown")
+                hall, laps = rows["2026-09-12-hall"], rows["2026-09-05-laps"]
+                self.assertEqual((hall["place"], hall["tags"], hall["facts"], hall["sel"], hall["open"]),
+                                 ("sports hall", ["race-practice", "with-friends"], "1 clip", True, True))
+                self.assertEqual((laps["place"], laps["tags"], laps["facts"], laps["moments"], laps["sel"], laps["open"]),
+                                 ("park", ["race-practice"], "2 clips · 1 flight · 2 min · Tiny", "2 roll · 1 crash", False, False))
+                self.assertEqual((rows["2026-09-05-evening"]["place"], rows["2026-09-21"]["place"]), ("evening", "no place"))
+                box = page.evaluate("""() => { const r = q => document.querySelector(q).getBoundingClientRect().toJSON(), w = q => { const e = document.querySelector(q); return [e.scrollWidth, e.clientWidth]; };
+                    return {picker: r('#picker'), cal: r('.pk-cal'), list: r('#pkList'), head: r('header'), day: r('button.pk-day'), nav: r('#pkPrev'), edit: r('.pk-edit'), chip: r('.pk-chip'),
+                            chips: r('#pkChips'), widths: ['.pk-cal', '#pkList', '#pkGrid', '#pkYear', '.pk-nav'].map(w),
+                            rows: [...document.querySelectorAll('.pk-row, .pk-edit')].map(x => x.getBoundingClientRect().right), inner: [innerWidth, innerHeight]}; }""")
+                self.assertAlmostEqual(box["picker"]["top"], box["head"]["bottom"], delta=1, msg=box)
+                self.assertLessEqual(box["picker"]["right"], box["inner"][0], box)
+                self.assertLessEqual(box["picker"]["bottom"], box["inner"][1], box)
+                for sw, cw in box["widths"]:
+                    self.assertLessEqual(sw, cw, box)                                     # nothing spills sideways
+                self.assertTrue(all(x <= box["list"]["right"] for x in box["rows"]), box)
+                if size is PHONE:
+                    self.assertEqual((box["picker"]["left"], box["picker"]["width"]), (0, 412), box)
+                    self.assertAlmostEqual(box["picker"]["bottom"], 927, delta=1, msg=box)   # the whole screen under the header
+                    self.assertLessEqual(box["cal"]["bottom"], box["list"]["top"] + 1, box)  # the calendar, then the list
+                    self.assertGreaterEqual(box["list"]["height"], 380, box)                # room for five sessions
+                    for k in ("day", "nav", "edit", "chip"):                                # a thumb's worth each
+                        self.assertGreaterEqual(min(box[k]["width"], box[k]["height"]), 40, (k, box))
+                    self.assertLessEqual(box["chips"]["height"], 50, box)                   # the chips in one row that scrolls
+                else:
+                    self.assertGreaterEqual(box["list"]["left"], box["cal"]["right"] - 1, box)   # the list beside the calendar
+                    self.assertGreaterEqual(box["list"]["width"], 500, box)
+
+    def test_a_day_marks_its_session_and_a_row_opens_it(self):
+        """A day on the calendar moves the mark to its session and shows the row, a second press goes to the day's
+        next one; nothing is opened by that. A row opens its session and closes the picker."""
+        page = self.pick("2026-09-12-hall")
+        sel = lambda: [r["s"] for r in self.rows(page) if r["sel"]]
+        day = lambda d: page.click(f"#pkGrid button.pk-day[data-d='{d}']")
+        day("2026-09-20")
+        self.assertEqual(sel(), ["2026-09-20"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('.pk-day.sel')].map(d => d.dataset.d)"), ["2026-09-20"])
+        self.assertEqual(page.evaluate("() => [S.session, PK.open]"), ["2026-09-12-hall", True])
+        self.assertEqual([r["s"] for r in self.rows(page) if r["open"]], ["2026-09-12-hall"])      # the one on screen is still said
+        for want in ("2026-09-05-evening", "2026-09-05-laps", "2026-09-05-evening"):                 # the day's first, its next, and round
+            day("2026-09-05")
+            self.assertEqual(sel(), [want])
+        page.click(".pk-row[data-s='2026-09-05-laps'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-05-laps'")
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
+        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 5 Sep%s · park · race-practice$" % self.YEAR)
+        page.wait_for_function("() => new URL(location).searchParams.get('session') === '2026-09-05-laps'")   # a reload comes back here
+        self.assertEqual(page.evaluate("() => localStorage.getItem('acro.session')"), "2026-09-05-laps")
+        # a month with more sessions than the list shows at once: the day's row is brought into view
+        page = self.pick("2026-10-16-swipe")
+        day("2026-10-04")
+        box = page.evaluate("() => { const r = document.querySelector('.pk-row.sel').getBoundingClientRect(), l = $('#pkList').getBoundingClientRect(); return [r.top, r.bottom, l.top, l.bottom, $('#pkList').scrollTop]; }")
+        self.assertTrue(box[0] >= box[2] - 1 and box[1] <= box[3] + 1 and box[4] > 0, box)
+        dots = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#pkGrid button.pk-day')].map(d => [d.dataset.d, d.querySelectorAll('.dots i').length]))")
+        self.assertEqual((dots["2026-10-04"], dots["2026-10-16"]), (2, 3))               # six sessions on the 16th: three dots say "several"
+
+    def test_the_picker_asks_again_when_it_opens(self):
+        """The list is the server's as of the press that opens the picker, not as of the page's load: what an ingest
+        or another tab changed since is there. A form already being filled in is not redrawn by that answer."""
+        s = "2026-09-27-edit"
+        self.addCleanup(lambda: self.api.describe(s, tags=[]))
+        page = self.open(s)
+        self.api.describe(s, tags=["late"])
+        page.click("#session")
+        page.wait_for_function("() => [...document.querySelectorAll(`.pk-row[data-s='2026-09-27-edit'] .pk-tag`)].some(t => t.textContent === 'late')")
+        page.keyboard.press("Escape")
+        self.api.describe(s, tags=["later"])
+        page.evaluate("() => { pkOpen(); PK.edit = PK.sel; pkRender(); $('#pkPlace').value = 'typed'; }")     # the form is open before the answer is here
+        page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').tags.includes('later')")
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value]"), ["typed", "late"])
+
+    def test_chips_filter_over_all_months(self):
+        """A place's chip (and a tag's) says how many sessions have it and narrows the list to them, whatever their
+        month, under a heading a month; the calendar keeps its month and dims the dots that do not fit."""
+        page = self.pick("2026-09-12-hall")
+        chips = lambda: page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#pkChips .pk-chip')].map(c =>
+            [(c.dataset.place !== undefined ? 'place:' : 'tag:') + (c.dataset.place ?? c.dataset.tag), [+c.querySelector('.n').textContent, c.getAttribute('aria-pressed')]]))""")
+        keys = lambda: [r["s"] for r in self.rows(page)]
+        month = keys()
+        c = chips()
+        self.assertEqual((c["place:park"], c["place:sports hall"], c["tag:race-practice"]), ([3, "false"], [1, "false"], [2, "false"]))
+        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#pkChips [data-place=park] .pdot')).backgroundColor"), self.color("park"))
+        page.click("#pkChips [data-place='park']")
+        self.assertEqual(chips()["place:park"], [3, "true"])
+        self.assertEqual(keys(), ["2026-09-20", "2026-09-05-laps", "2026-08-30-older"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkList .pk-h')].map(h => h.textContent)"),
+                         ["September 2026 · 2 sessions", "August 2026 · 1 session"])
+        self.assertEqual(page.inner_text("#pkMonth"), "September 2026")
+        dots = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#pkGrid button.pk-day')].map(d =>
+            [d.dataset.d.slice(8), [...d.querySelectorAll('.dots i')].map(i => getComputedStyle(i).opacity)]))""")
+        self.assertEqual((dots["05"], dots["12"], dots["20"]), (["0.25", "1"], ["0.25"], ["1"]))
+        page.click("#pkGrid button.pk-day[data-d='2026-09-05']")                       # a day under a filter: the session that fits
+        self.assertEqual([r["s"] for r in self.rows(page) if r["sel"]], ["2026-09-05-laps"])
+        page.click("#pkChips [data-tag='race-practice']")                                # both: at the park and race practice
+        self.assertEqual(keys(), ["2026-09-05-laps"])
+        page.click("#pkChips [data-place='park']")                                       # the place off again: the tag alone
+        self.assertEqual(keys(), ["2026-09-12-hall", "2026-09-05-laps"])
+        page.click("#pkChips [data-place='sports hall']")
+        page.click("#pkChips [data-tag='race-practice']")
+        page.click("#pkChips [data-tag='gear-test']")                                    # nothing in the hall was a gear test
+        self.assertEqual((keys(), page.inner_text("#pkList")), ([], "no session fits"))
+        page.click("#pkChips [data-tag='gear-test']")
+        page.click("#pkChips [data-place='sports hall']")
+        self.assertEqual(keys(), month)                                                   # no chip on: the month again
+        self.assertEqual(set(v[1] for v in chips().values()), {"false"})
+
+    def test_the_months_turn_and_the_year_jumps(self):
+        """‹ and › (and the arrow keys) turn the month, over a year's end too. The strip above is the year, a square
+        a day in its place's colour: a square turns to its month and marks its session, a month's letter turns to it."""
+        page = self.pick("2026-09-12-hall")
+        month = lambda: page.inner_text("#pkMonth")
+        page.click("#pkPrev")
+        self.assertEqual(month(), "August 2026")
+        self.assertIn("2026-08-30-older", [r["s"] for r in self.rows(page)])
+        page.click("#pkPrev")
+        self.assertEqual((month(), page.inner_text("#pkFacts"), page.inner_text("#pkList")), ("July 2026", "no sessions", "no session in this month"))
+        page.click("#pkNext")
+        page.keyboard.press("ArrowRight")
+        self.assertEqual(month(), "September 2026")
+        page.keyboard.press("ArrowLeft")
+        self.assertEqual(month(), "August 2026")
+        for _ in range(5):
+            page.click("#pkNext")
+        self.assertEqual((month(), page.evaluate("() => $('#pkYearHead').textContent")), ("January 2027", "2027no sessions"))
+        self.assertEqual(page.evaluate("() => document.querySelectorAll('#pkYear i.has').length"), 0)
+        page.click("#pkPrev")
+        self.assertEqual(month(), "December 2026")
+        all_ = self.api.sessions()
+        year = page.evaluate("""() => { const d = [...document.querySelectorAll('#pkYear i[data-d]')], y = $('#pkYear'), m = $('#pkYearMonths');
+            return {n: d.length, lead: document.querySelectorAll('#pkYear i.x').length, has: d.filter(i => i.classList.contains('has')).map(i => i.dataset.d),
+                    cur: d.filter(i => i.classList.contains('cur')).map(i => i.dataset.d.slice(5, 7)), hall: getComputedStyle(y.querySelector('[data-d="2026-09-12"]')).backgroundColor,
+                    side: getComputedStyle(y.querySelector('[data-d="2026-09-12"]')).width, w: [y.scrollWidth, y.clientWidth, m.scrollWidth, m.clientWidth],
+                    letters: [...m.children].map(s => s.textContent).join(''), lit: m.querySelector('.cur').dataset.m}; }""")
+        self.assertEqual((year["n"], year["lead"]), (365, 3))                            # 1 January 2026 is a Thursday
+        self.assertEqual(year["has"], sorted({s["date"] for s in all_ if s["date"].startswith("2026")}))
+        self.assertEqual((set(year["cur"]), len(year["cur"]), year["lit"]), ({"12"}, 31, "11"))    # the month on the calendar, lit
+        self.assertEqual(year["hall"], self.color("sports hall"))
+        self.assertGreaterEqual(float(year["side"][:-2]), 4, year)                       # a square one can see
+        self.assertTrue(year["w"][0] <= year["w"][1] and year["w"][2] <= year["w"][3], year)
+        self.assertEqual(year["letters"], "JFMAMJJASOND")
+        days = len({s["date"] for s in all_ if s["date"].startswith("2026")})
+        self.assertEqual(page.inner_text("#pkYearHead span"), f"{sum(s['date'].startswith('2026') for s in all_)} sessions on {days} days")
+        page.click("#pkYear i[data-d='2026-08-30']")
+        self.assertEqual((month(), [r["s"] for r in self.rows(page) if r["sel"]]), ("August 2026", ["2026-08-30-older"]))
+        page.click("#pkYear i[data-d='2026-03-10']")                                     # a day nothing was flown: its month all the same
+        self.assertEqual(month(), "March 2026")
+        page.click("#pkYearMonths span[data-m='9']")
+        self.assertEqual(month(), "October 2026")
+        today = page.evaluate("() => { const n = new Date(); PK.y = n.getFullYear(); PK.m = n.getMonth(); pkRender(); return [...document.querySelectorAll('.pk-day.today')].map(d => d.textContent.trim()).concat(String(n.getDate())); }")
+        self.assertEqual(today[0], today[1], today)                                       # today has its mark
+        self.assertEqual(len(today), 2, today)
+
+    def test_the_picker_closes_and_holds_the_players_keys(self):
+        """Escape, the button again and a press beside the picker close it, and nothing was opened. While it is
+        open the player's keys wait."""
+        page = self.pick("2026-09-12-hall")
+        sticks = lambda: page.evaluate("() => $('#sticksBtn').classList.contains('on')")
+        was = sticks()
+        page.keyboard.press("s")
+        self.assertEqual(sticks(), was)
+        page.keyboard.press("Escape")
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        page.keyboard.press("s")
+        self.assertEqual(sticks(), not was)                                               # and act again once it is closed
+        page.click("#session")
+        self.assertTrue(page.is_visible("#picker"))
+        page.click("#session")
+        self.assertTrue(page.is_hidden("#picker"))
+        page.click("#session")
+        page.mouse.click(1300, 700)                                                       # beside the picker
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        self.assertEqual(page.evaluate("() => S.session"), "2026-09-12-hall")
+
+    def test_edit_a_session_in_the_picker(self):
+        """A row's ✎ turns it into a form: the place (the pilot's places to choose from, a new one by typing it), the
+        tags (typed, or the known ones pressed), the note and the date. Save stores them and the list, the chips and
+        the header follow; what the server refuses is said and nothing is stored; cancel leaves all as it was."""
+        s = "2026-09-27-edit"
+        def tidy():
+            self.api.describe(s, place=None, tags=[])
+            self.api.set_note(s, "")
+            if any(p["name"] == "field" for p in self.api.places()):
+                self.api.delete_place("field")
+        self.addCleanup(tidy)
+        page = self.pick(s)
+        edit = lambda: page.click(f".pk-row[data-s='{s}'] .pk-edit")
+        row = lambda: next(r for r in self.rows(page) if r["s"] == s)
+        edit()
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value, $('#pkNote').value, $('#pkDate').value, document.activeElement.id]"),
+                         ["", "", "", "2026-09-27", "pkPlace"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkPlaces option')].map(o => o.value)"), [p["name"] for p in self.api.places()])
+        self.assertEqual(page.evaluate("() => document.querySelectorAll('.pk-ed').length + document.querySelectorAll(`.pk-row[data-s='2026-09-27-edit']`).length"), 1)
+        page.fill("#pkPlace", "field, north")                                             # a comma: the server's rule, said here
+        page.click("#pkSave")
+        page.wait_for_function("() => $('#pkErr').textContent")
+        self.assertIn("without a comma", page.inner_text("#pkErr"))
+        self.assertNotIn("Error:", page.inner_text("#pkErr"))
+        self.assertIsNone(self.api.load(s)["place"])
+        self.assertEqual(page.input_value("#pkPlace"), "field, north")                    # what was typed is still there to mend
+        page.fill("#pkPlace", "field")
+        page.fill("#pkTags", "windy")
+        known = ".pk-ed .known [data-t='with-friends']"
+        page.click(known)
+        self.assertEqual((page.input_value("#pkTags"), page.evaluate(f"() => document.querySelector(\"{known}\").classList.contains('on')")), ("windy, with-friends", True))
+        page.click(known)
+        self.assertEqual((page.input_value("#pkTags"), page.evaluate(f"() => document.querySelector(\"{known}\").classList.contains('on')")), ("windy", False))
+        page.click(known)
+        page.fill("#pkNote", "first pack was the good one")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        got = self.api.load(s)
+        self.assertEqual((got["place"], got["tags"], got["note"]), ("field", ["windy", "with-friends"], "first pack was the good one"))
+        self.assertIn("field", [p["name"] for p in self.api.places()])                    # a place from now on
+        self.assertEqual((row()["place"], row()["tags"], row()["sel"]), ("field", ["windy", "with-friends"], True))
+        self.assertRegex(page.inner_text("#session .lbl"), "^Sun 27 Sep%s · field · windy, with-friends$" % self.YEAR)
+        self.assertEqual(page.evaluate("() => getComputedStyle($('#session .pdot')).backgroundColor"), self.color("field"))
+        self.assertEqual(page.evaluate("() => [$('#snote').textContent, S.place, S.note]"), ["first pack was the good one", "field", "first pack was the good one"])
+        self.assertEqual(page.evaluate("() => document.querySelector('#pkChips [data-place=field] .n').textContent"), "1")
+        edit()                                                                            # cancel: nothing of it is kept
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value, $('#pkNote').value]"), ["field", "windy, with-friends", "first pack was the good one"])
+        page.fill("#pkPlace", "park")
+        page.click("#pkCancel")
+        self.assertEqual((self.api.load(s)["place"], row()["place"]), ("field", "field"))
+        edit()                                                                            # emptied: it says nothing of itself again
+        page.fill("#pkPlace", "")
+        page.fill("#pkTags", "")
+        page.press("#pkTags", "Enter")                                                    # enter in a field saves
+        page.wait_for_function("() => !PK.edit")
+        got = self.api.load(s)
+        self.assertEqual((got["place"], got["tags"], got["note"], row()["place"]), (None, [], "first pack was the good one", "edit"))
+        # another session than the one on screen: stored, and the header stays with its own
+        page.click(".pk-row[data-s='2026-09-12-hall'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-12-hall'")
+        page.click("#session")
+        edit()
+        page.fill("#pkTags", "windy")
+        posts = []
+        page.on("request", lambda r: r.method == "POST" and r.url.endswith("/describe") and posts.append(r.url))
+        page.evaluate("() => { pkSave(); pkSave(); }")                                    # a second press while the first is on its way
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(len(posts), 1, posts)
+        self.assertEqual(self.api.load(s)["tags"], ["windy"])
+        self.assertEqual(page.evaluate("() => [S.session, S.tags, PK.open]"), ["2026-09-12-hall", ["race-practice", "with-friends"], True])
+        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 12 Sep%s · sports hall · race-practice, with-friends$" % self.YEAR)
+
+    def test_a_new_date_moves_the_session(self):
+        """The date in the form is the session's day: another one renames it (its key begins with its date), the
+        picker turns to that month, and the session on screen is the same one under its new key."""
+        old, new = "2026-09-28-redate", "2026-08-29-redate"
+        self.addCleanup(lambda: new in [s["session"] for s in self.api.sessions()] and self.api.rename_session(new, old))
+        page = self.pick(old)
+        page.click(f".pk-row[data-s='{old}'] .pk-edit")
+        page.fill("#pkDate", "2026-08-29")
+        page.click("#pkSave")
+        page.wait_for_function(f"() => S.session === '{new}' && !PK.edit")
+        self.assertEqual(page.inner_text("#pkMonth"), "August 2026")
+        self.assertEqual([r["s"] for r in self.rows(page) if r["sel"]], [new])
+        names = [s["session"] for s in self.api.sessions()]
+        self.assertTrue(new in names and old not in names, names)
+        self.assertTrue((self.data / "videos" / new / "2026-09-28_001.mp4").exists())
+        self.assertRegex(page.inner_text("#session .lbl"), "^Sat 29 Aug%s · redate$" % self.YEAR)
+        self.assertEqual(page.get_attribute("#session", "data-session"), new)
+
+    def test_rename_from_the_picker_is_about_that_session(self):
+        """"rename or merge…" on a row that is not the session on screen opens that session first: the question and
+        what it changes are about the one whose ✎ was pressed."""
+        page = self.pick("2026-09-12-hall")
+        page.click(".pk-row[data-s='2026-09-21'] .pk-edit")
+        page.click("#pkRename")
+        page.wait_for_function("() => $('#askbox').classList.contains('open')")
+        self.assertEqual(page.evaluate("() => [S.session, $('#askInput').value, PK.open]"), ["2026-09-21", "2026-09-21", False])
+        page.keyboard.press("Escape")
+        self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
+
+    def test_the_form_on_the_phone(self):
+        """On the phone the form has the picker to itself, right under the header wherever its row was in the list:
+        the keyboard takes the lower half of the screen. Its fields and buttons fit the width; cancel brings the
+        calendar and the list back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s, PHONE)
+        page.tap(f".pk-row[data-s='{s}'] .pk-edit")
+        box = page.evaluate("""() => { const r = e => e.getBoundingClientRect().toJSON(), ed = document.querySelector('.pk-ed');
+            return {cal: getComputedStyle(document.querySelector('.pk-cal')).display, ed: r(ed), head: r(document.querySelector('header')),
+                    parts: [...ed.querySelectorAll('input, textarea, button')].map(e => ({id: e.id, ...r(e)})), w: [ed.scrollWidth, ed.clientWidth]}; }""")
+        self.assertEqual(box["cal"], "none", box)
+        self.assertLessEqual(box["ed"]["top"], box["head"]["bottom"] + 12, box)
+        self.assertLessEqual(box["ed"]["bottom"], 927 * 0.55, box)                       # above where a keyboard comes up
+        self.assertLessEqual(box["w"][0], box["w"][1], box)
+        for part in box["parts"]:
+            self.assertTrue(part["left"] >= box["ed"]["left"] and part["right"] <= box["ed"]["right"], part)
+        for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == field)["width"], 250, field)
+        for button in ("pkSave", "pkCancel", "pkRename"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
+        page.tap("#pkCancel")
+        self.assertTrue(page.is_visible(".pk-cal") and page.is_visible(f".pk-row[data-s='{s}']"))
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""

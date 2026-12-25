@@ -734,6 +734,66 @@ class ConfigPageTest(unittest.TestCase):
         page.wait_for_function("() => !document.querySelector('[data-cn=cruise]')")
         self.assertNotIn("cruise", [c["name"] for c in self.api.tags()["categories"]])
 
+    def test_places_under_the_tags(self):
+        """#127: the pilot's places are listed under the tags, each with its colour (its dot on the player's calendar)
+        and the sessions that name it. A colour, a new name (its sessions follow), a new place and a removal (its
+        sessions keep the word) each reach the server; what the server refuses is said and the list stays true."""
+        def tidy():
+            self.api.describe(S, place=None)
+            for p in self.api.places():
+                self.api.delete_place(p["name"])
+        self.addCleanup(tidy)
+        self.api.describe(S, place="park")
+        park = lambda: next((p for p in self.api.places() if p["name"] == "park"), None)
+        for size, name in ((DESKTOP, "desktop"), (PHONE, "phone")):
+            with self.subTest(size=name):
+                page = self.open("/config#tags", size)
+                page.wait_for_selector("[data-pn=park]")
+                row = page.evaluate("""() => { const r = document.querySelector('[data-pn=park]'), b = r.getBoundingClientRect();
+                    return {name: r.querySelector('[data-pname]').value, color: r.querySelector('[data-pcolor]').value, n: r.querySelector('.n').textContent,
+                            fits: [...r.children].every(c => c.getBoundingClientRect().right <= b.right + 0.5 && c.getBoundingClientRect().left >= b.left - 0.5),
+                            right: b.right, inner: innerWidth}; }""")
+                self.assertEqual((row["name"], row["color"], row["n"]), ("park", park()["color"], "1 session"))
+                self.assertTrue(row["fits"] and row["right"] <= row["inner"], row)
+        colors = lambda: page.evaluate("() => PLACES.map(p => [p.name, p.color])")
+        page.locator("[data-pn=park] [data-pcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
+        page.wait_for_function("() => PLACES.find(p => p.name === 'park').color === '#112233'")
+        self.assertEqual(park()["color"], "#112233")
+        page.fill("#newPlace", "sports hall")                                            # a place nothing was flown at yet
+        page.click("#addPlace")
+        page.wait_for_selector("[data-pn='sports hall']")
+        self.assertEqual(page.inner_text("[data-pn='sports hall'] .n"), "no session yet")
+        self.assertEqual([p["name"] for p in self.api.places()], ["park", "sports hall"])
+        self.assertEqual(colors(), [[p["name"], p["color"]] for p in self.api.places()])
+        page.fill("[data-pn=park] [data-pname]", "sports hall")                          # a name another place has: said, nothing changed
+        page.press("[data-pn=park] [data-pname]", "Enter")
+        page.wait_for_function("() => $('#err').classList.contains('on')")
+        self.assertIn("sports hall exists", page.inner_text("#err"))
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["park", "sports hall"], "park"))
+        self.assertEqual(page.input_value("[data-pn=park] [data-pname]"), "park")         # the list says what is so
+        asked = []
+        page.on("request", lambda r: r.method == "POST" and asked.append(r.post_data))
+        for nothing in ("", "  ", " park "):                                             # no name, or its own: nothing asked, the box says the name
+            page.fill("[data-pn=park] [data-pname]", nothing)
+            page.press("[data-pn=park] [data-pname]", "Enter")
+            self.assertEqual(page.input_value("[data-pn=park] [data-pname]"), "park")
+        page.click("#addPlace")                                                           # an empty box adds nothing
+        page.wait_for_timeout(200)
+        self.assertEqual(asked, [])
+        page.fill("[data-pn=park] [data-pname]", "city park")                            # a new name: its session follows
+        page.press("[data-pn=park] [data-pname]", "Enter")
+        page.wait_for_selector("[data-pn='city park']")
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["city park", "sports hall"], "city park"))
+        self.assertFalse(page.evaluate("() => $('#err').classList.contains('on')"))       # and the complaint is gone
+        page.click("[data-pn='city park'] [data-pdel]")                                  # removed: the session keeps the word
+        page.wait_for_function("() => !document.querySelector(`[data-pn='city park']`)")
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["sports hall"], "city park"))
+        page.fill("#newPlace", "a, b")                                                    # not a name for a place
+        page.click("#addPlace")
+        page.wait_for_function("() => $('#err').classList.contains('on')")
+        self.assertIn("without a comma", page.inner_text("#err"))
+        self.assertEqual([p["name"] for p in self.api.places()], ["sports hall"])
+
 
     # ---- the shares tab (#57) -----------------------------------------------------------------------------------
 

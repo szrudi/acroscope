@@ -466,7 +466,10 @@ function renderTags() {
     `<h2>tags</h2><p class="hint">a tag without its own colour takes the category's; a tag on moments that is not defined here is fine too</p>` +
     TAGS.tags.map(t => `<div class="row" data-tn="${esc(t.name)}"><span style="min-width:110px">${pill(t.name)}</span>${sel(t.category)}<input type="color" value="${esc(tagColor(t.name))}" data-tcolor>` +
       `<button class="small" data-tclear title="use the category colour">↺</button><button class="small" data-tdel title="drop the definition (moments keep the tag)">✕</button></div>`).join('') +
-    `<div class="row"><input id="newTag" placeholder="new tag" style="width:160px">${sel(TAGS.categories[0]?.name)}<button class="small" id="addTag">add</button></div>`;
+    `<div class="row"><input id="newTag" placeholder="new tag" style="width:160px">${sel(TAGS.categories[0]?.name)}<button class="small" id="addTag">add</button></div>` +
+    `<h2>places</h2><p class="hint">where a session was flown: its dot on the player's calendar has the place's colour. A session's ✎ in the player sets its place, and a new one typed there joins this list</p>` +
+    `<div id="placesBox"></div>`;
+  renderPlaces();
   const post = async (p, body) => { const r = await api(p, {method: 'POST', body: JSON.stringify(body)}); if (r.error) err(r.error); else err(''); return r; };
   const del = async (p) => { const r = await api(p, {method: 'DELETE'}); if (r.error) err(r.error); else err(''); return r; };
   const reload = async () => { const t = await api('/api/tags'); if (t.error) { err(t.error); return; } TAGS = t; renderTags(); };
@@ -483,6 +486,34 @@ function renderTags() {
   });
   $('#addCat').onclick = async () => { const n = $('#newCat').value.trim(); if (!n) return; await post('/api/tag-categories', {name: n, color: $('#newCatColor').value}); reload(); };
   $('#addTag').onclick = async () => { const n = $('#newTag').value.trim(); if (!n) return; await post('/api/tags', {name: n, category: $('#addTag').previousElementSibling.value}); reload(); };
+}
+
+// ---- places (#127): where sessions are flown, under the tags. A new name moves the place's sessions with it; a place
+// taken off the list leaves them the word
+let PLACES = null;                                    // null until asked for: the list is drawn when its answer is here
+async function loadPlaces() {
+  const p = await api('/api/places');
+  if (p.error) { err(p.error); return; }
+  PLACES = p;
+  if ($('#placesBox')) renderPlaces();
+}
+function renderPlaces() {
+  const box = $('#placesBox');
+  if (!PLACES) { loadPlaces(); return; }
+  box.innerHTML = PLACES.map(p => `<div class="row" data-pn="${esc(p.name)}"><input data-pname value="${esc(p.name)}" maxlength="40" style="width:160px" title="its name: a new one moves its sessions with it">` +
+      `<input type="color" value="${esc(p.color)}" data-pcolor><span class="n" style="color:var(--dim);font-size:12px">${p.sessions ? `${p.sessions} session${p.sessions === 1 ? '' : 's'}` : 'no session yet'}</span>` +
+      `<button class="small" data-pdel title="take it off the list (its sessions keep the word)">✕</button></div>`).join('') +
+    `<div class="row"><input id="newPlace" placeholder="new place" maxlength="40" style="width:160px"><button class="small" id="addPlace">add</button></div>`;
+  // the list is drawn again from the server's answer after every try: a refused name does not stay in its box
+  const send = async (path, o) => { const r = await api(path, o); await loadPlaces(); err(r.error || ''); };
+  const post = body => send('/api/places', {method: 'POST', body: JSON.stringify(body)});
+  box.querySelectorAll('[data-pn]').forEach(row => {
+    const name = row.dataset.pn;
+    row.querySelector('[data-pname]').onchange = e => { const to = e.target.value.trim(); if (to && to !== name) post({name, rename: to}); else e.target.value = name; };
+    row.querySelector('[data-pcolor]').onchange = e => post({name, color: e.target.value});
+    row.querySelector('[data-pdel]').onclick = () => send('/api/places/' + encodeURIComponent(name), {method: 'DELETE'});
+  });
+  $('#addPlace').onclick = () => { const name = $('#newPlace').value.trim(); if (name) post({name}); };
 }
 
 // ---- osd: a profile derived from Betaflight's dump and font, checked on a real frame (#10)

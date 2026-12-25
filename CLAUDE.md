@@ -155,6 +155,21 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   (`acroscope/static/config.html`, one file like the player, six tabs; the tricks layer is the detection tab) edits that layer whole through
   `POST /api/tricks/layer`; its tests (`tests/test_config_page.py`, Playwright like the player's) check each knob
   against what the server then holds.
+- Sessions (#127): a session says a place, tags and the note; its name no longer has to. `sessions.place` and
+  `sessions.tags` are columns, the `places` table holds the pilot's places with a colour and an order
+  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`, `place_from_name`). The key is
+  still `<date>[-name]`: every table's key and the folder's name, its date the first ten characters. Rules to keep,
+  each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
+  (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
+  and never makes a session; a place is defined by being used and removing one leaves its sessions the word; a
+  merge keeps the place of the session merged into and both lists of tags. `sessions.listing()` is the list with
+  what the picker shows: `air` and `crafts` come from the logs already decoded (`blackbox.arm_facts`, the cache's
+  `arms.json` read again only when it changes), so the list never decodes. `sessions.resolve_session` takes a key
+  or a fragment of one first, then words that are in the key, the place or a tag of exactly one session. The picker
+  is in the player (`static/index.html`: the header's `#session` button, `PK`, `pkRender`, the form's `pkSave`): the
+  year strip, the month, the list, the chips; it asks for the list again each time it opens. The places list is on
+  the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
+  by the test browser, never from Rudi's own.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
