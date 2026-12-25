@@ -14,6 +14,72 @@ play.
   left, pitch and roll right), each dragging its last 0.8 s behind it.
 - **⤴ on a moment** opens the share panel under the video: see [Sharing a trick](sharing.md#in-the-player).
 
+## Picking a session
+
+The button in the header says the session on screen: its day (with the year, when that is not this one), its place
+and its tags. On a phone it says the day and the place. It opens the picker.
+
+![The session picker: the year as a strip, the month as a calendar with a dot a session, the month's sessions beside it](picker.png)
+
+- **The calendar** shows a month, Monday first. A dot is a session, in its place's colour; a grey one is a session
+  without a place. Three dots are three sessions or more.
+- **‹ and ›** turn the month, and so do ← and → while the picker is open.
+- **The strip above the calendar** is the year, a square a day in its place's colour. A square turns the calendar to
+  its month and marks its session. A month's letter under the strip turns to that month. A press in the gap between
+  two squares is a press on the square beside it.
+- **The list** is the month's sessions, newest first. On a phone it is under the calendar.
+- **A day** on the calendar marks its session in the list and brings the row into view. Pressed again it goes to the
+  day's next session. Nothing is opened by that.
+- **A row** opens its session and closes the picker.
+- **Escape**, the button again or a press beside the picker closes it without opening anything. In a field of a
+  session's form the first Escape leaves the field.
+- The player's keys wait while the picker is open.
+- The list is asked from the server again each time the picker opens. When none comes, the picker says so and keeps
+  the one it had.
+
+On a phone:
+
+![The session picker on a phone: the calendar, the chips in a row, the list under them](picker-phone.png)
+
+A row says, of its session:
+
+| Part | What it is |
+|---|---|
+| the day | the weekday and the day of the month |
+| the place | where it was flown; for a session without a place, what its key says after the date |
+| the tags | what the outing was |
+| the counts | clips, flights, time in the air, the crafts flown |
+| the moments | how many of each tag |
+| the note | its first line |
+
+**The chips** under the calendar are the places and the tags, each with the number of sessions that have it:
+
+- A chip narrows the list to those sessions over all months, under a heading a month.
+- The calendar keeps its month and dims the dots that do not fit.
+- A place and a tag together narrow to the sessions that have both.
+- The chip pressed again takes the filter off.
+
+### Editing a session
+
+✎ on a row turns it into a form:
+
+| Field | What it sets |
+|---|---|
+| place | where it was flown: one of the pilot's places, or a new one by typing it |
+| tags | what the outing was, with commas between; the tags other sessions have are chips to press |
+| note | free text |
+| date | the session's day; another day renames the session, since its key begins with its date |
+
+- **save**, or enter in a field, stores what was changed. What the server refuses is said in the form, and nothing is
+  stored. What another tab changed in the other fields meanwhile stays.
+- **cancel** leaves the session as it was.
+- **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
+- The calendar, the chips and the other rows wait while the form is open. On a phone the form has the picker to
+  itself.
+
+What a place and a tag are, and what the counts are counted from, is in
+[What a session says of itself](data.md#what-a-session-says-of-itself).
+
 ## Keys
 
 | Key | What it does |
@@ -64,12 +130,20 @@ has six tabs:
 
 | Tab | What it holds | More |
 |---|---|---|
-| **tags** | the tag manager | |
+| **tags** | the moments' tags and their categories; the places | below |
 | **shares** | what is published on a secret link | [Sharing a trick](sharing.md) |
 | **detection** | the tricks and the parameters that judge them | below, and [Tricks](tricks.md) |
 | **osd** | the OSD profiles, checked on a frame of a clip | [OSD profiles](osd-profiles.md) |
 | **devices** | what may upload through the drop: pair one and read its code, once; revoke one | [The drop](drop.md) |
 | **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back | [The Bin](bin.md) |
+
+### The tags tab
+
+- **Categories and tags** are the moments' tags, each with its colour.
+- **Places** are where sessions are flown. A place's colour is its sessions' dot on the picker's calendar.
+- A place's name can be changed in its box: its sessions follow.
+- ✕ takes a place off the list. Its sessions keep the word, without a colour.
+- A place is added here, or by typing a new one into a session's form in the picker.
 
 ### The detection tab
 

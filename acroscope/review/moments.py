@@ -11,6 +11,8 @@ def tag(session: str, vid: str, start: float, end: float, title: str, tags: list
     """Add a moment, or replace the one with id `mid`."""
     if not (math.isfinite(start) and math.isfinite(end)) or end < start:
         raise ValueError(f"a moment runs from start to end, in seconds: {start}..{end}")
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise ValueError(f"tags: a list of words, not {tags!r}")
     return sessions.store().tag(session, sessions.resolve_clip(session, vid), start, end, title, tags, note, metrics, mid)
 
 

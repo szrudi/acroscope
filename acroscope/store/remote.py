@@ -57,6 +57,22 @@ class Remote:
     def set_note(self, session, note, video=None):
         self._call("POST", self._s(session) + "/note", {"note": note, **({"video": video} if video else {})})
 
+    def describe(self, session, **what) -> dict:
+        """`place`, `tags`, `note` and `date`, those named: {session, date, place, tags, note} as it is after."""
+        return self._call("POST", self._s(session) + "/describe", what)
+
+    def places(self) -> list[dict]:
+        return self._call("GET", "/api/places")
+
+    def set_place(self, name, color=None) -> dict:
+        return self._call("POST", "/api/places", {"name": name, "color": color})
+
+    def rename_place(self, old, new) -> dict:
+        return self._call("POST", "/api/places", {"name": old, "rename": new})
+
+    def delete_place(self, name) -> bool:
+        return self._call("DELETE", "/api/places/" + urllib.parse.quote(name, safe=""))["removed"]
+
     def attach(self, session, bbl):
         return self._call("POST", self._s(session) + "/blackbox", {"add": [bbl]})
 

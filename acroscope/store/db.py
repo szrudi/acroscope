@@ -13,12 +13,18 @@ import re
 import secrets
 import sqlite3
 import threading
+import unicodedata
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
-  name TEXT PRIMARY KEY, date TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT);
+  name TEXT PRIMARY KEY, date TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT,
+  place TEXT,                          -- where it was flown: a name, with its colour in `places` while that defines it
+  tags TEXT NOT NULL DEFAULT '[]');    -- what the outing was, as the pilot says it (a moment's tags say what happened in it)
+-- the places the pilot flies at, in the order they were first named
+CREATE TABLE IF NOT EXISTS places (name TEXT PRIMARY KEY, color TEXT NOT NULL, pos INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS videos (
   session TEXT NOT NULL REFERENCES sessions(name) ON DELETE CASCADE, file TEXT NOT NULL,
   name TEXT, duration REAL, codec TEXT, note TEXT NOT NULL DEFAULT '', missing_since TEXT,
@@ -89,6 +95,18 @@ SEED_TAGS = [("flip", "tricks", "#f5a524"), ("roll", "tricks", "#ffd166"), ("pow
              ("crash", "technical", "#ff6b6b"), ("gyro-kick", "technical", "#ff9f6b"), ("motor-loss", "technical", "#ff6bd6")]
 
 
+# The colours places take in turn, the first eight each their own: told apart by lightness as well as hue on the
+# player's dark ground.
+PLACE_COLORS = ("#f5a524", "#4cc2ff", "#5fd68b", "#b79bff", "#ff6bd6", "#ffd166", "#ff9f6b", "#8ab4ff")
+LABEL_MAX = 40          # a place's or a session tag's name: it is a chip in the player and in the app
+KEEP = object()         # describe(): the field not named
+
+
+def slug(name: str) -> str:
+    """A name as it goes into a session's key: ASCII letters, digits, `_` and `-`, anything else a `-`."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -102,6 +120,11 @@ def etag_of(doc) -> str:
 def last_moment(ids) -> int:
     """The highest N among the moment ids m<N> (0 with none): the next id comes after it. N in ASCII digits."""
     return max((int(i[1:]) for i in ids if re.fullmatch(r"m[0-9]+", i)), default=0)
+
+
+def _words(tags: str) -> list[str]:
+    """A moment's stored tags for counting: each once, and only what is a word."""
+    return list(dict.fromkeys(t for t in json.loads(tags) if isinstance(t, str)))
 
 
 class Db:
@@ -133,8 +156,28 @@ class Db:
             c.execute("PRAGMA foreign_keys=ON")
         return c
 
+    @contextmanager
+    def _whole(self):
+        """The writes inside it all, or none of them. The write lock first: a read-then-write transaction cannot wait
+        out a concurrent commit. Inside another one it is part of that one."""
+        if self.c.in_transaction:
+            yield
+            return
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.c.execute("COMMIT")
+        except BaseException:
+            if self.c.in_transaction:                      # SQLite ends some itself (a full disk): the error is the one to tell
+                self.c.execute("ROLLBACK")
+            raise
+
     def _migrate(self) -> None:
         """Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS does not add them)."""
+        have = {r["name"] for r in self.c.execute("PRAGMA table_info(sessions)")}
+        for col, decl in (("place", "TEXT"), ("tags", "TEXT NOT NULL DEFAULT '[]'")):
+            if col not in have:
+                self.c.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(videos)")}
         for col, decl in (("name", "TEXT"), ("cuts", "TEXT"), ("original", "TEXT"), ("original_until", "TEXT"), ("timescale", "REAL")):
             if col not in have:
@@ -175,15 +218,33 @@ class Db:
     # ---- sessions ---------------------------------------------------------------------------------------------
 
     def sessions(self) -> list[dict]:
+        """Every session with what the database alone says of it: its place and tags, how many clips (and their
+        seconds), matches and moments, the flights a clip covers (an arm matched in two clips is one) and how many
+        moments carry each tag."""
         rows = self.c.execute("""
-            SELECT s.name, s.date, s.note,
+            SELECT s.name, s.date, s.note, s.place, s.tags,
               (SELECT count(*) FROM videos v WHERE v.session = s.name) AS videos,
               (SELECT count(*) FROM videos v WHERE v.session = s.name AND v.missing_since IS NOT NULL) AS missing,
+              (SELECT COALESCE(sum(v.duration), 0) FROM videos v WHERE v.session = s.name) AS duration,
               (SELECT count(*) FROM matches m WHERE m.session = s.name) AS matches,
+              (SELECT count(*) FROM (SELECT DISTINCT bbl, arm FROM matches m WHERE m.session = s.name)) AS flights,
               (SELECT count(*) FROM moments m WHERE m.session = s.name) AS moments
             FROM sessions s ORDER BY s.name""").fetchall()
-        return [{"session": r["name"], "date": r["date"], "note": r["note"], "videos": r["videos"], "missing": r["missing"],
-                 "matches": r["matches"], "moments": r["moments"], "blackbox": self._blackbox(r["name"])} for r in rows]
+        used: dict[str, dict[str, int]] = {}
+        for r in self.c.execute("SELECT session, tags FROM moments"):
+            for t in _words(r["tags"]):
+                used.setdefault(r["session"], {})[t] = used.get(r["session"], {}).get(t, 0) + 1
+        return [{"session": r["name"], "date": r["date"], "note": r["note"], "place": r["place"], "tags": json.loads(r["tags"]),
+                 "videos": r["videos"], "missing": r["missing"], "duration": r["duration"], "matches": r["matches"],
+                 "flights": r["flights"], "moments": r["moments"], "moment_tags": used.get(r["name"], {}),
+                 "blackbox": self._blackbox(r["name"])} for r in rows]
+
+    def flown(self) -> dict[str, list[tuple[str, int]]]:
+        """{session: the arms a clip of it covers, as (log, arm)}: what its flights and its air time are counted from."""
+        out: dict[str, list[tuple[str, int]]] = {}
+        for r in self.c.execute("SELECT DISTINCT session, bbl, arm FROM matches ORDER BY session, bbl, arm"):
+            out.setdefault(r["session"], []).append((r["bbl"], r["arm"]))
+        return out
 
     def exists(self, session: str) -> bool:
         return self.c.execute("SELECT 1 FROM sessions WHERE name = ?", (session,)).fetchone() is not None
@@ -196,6 +257,7 @@ class Db:
         """The session as one dict; an unknown session gives the empty shape (nothing is created)."""
         s = self.c.execute("SELECT * FROM sessions WHERE name = ?", (session,)).fetchone()
         out = {"session": session, "date": s["date"] if s else session[:10], "note": s["note"] if s else "",
+               "place": s["place"] if s else None, "tags": json.loads(s["tags"]) if s else [],
                "videos": [], "blackbox": [], "matches": [], "moments": []}
         if not s:
             return out
@@ -233,6 +295,139 @@ class Db:
         else:
             self.c.execute("UPDATE sessions SET note = ? WHERE name = ?", (note, session))
         self._touch(session)
+
+    # ---- what a session says of itself: a place and tags -----------------------------------------------------------
+
+    @staticmethod
+    def _label(text, what: str) -> str:
+        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them),
+        text a file can hold (JSON may carry half a character, which none can) and no . or .. between slashes: a
+        place is removed by its name in a path, where those are nowhere."""
+        if not isinstance(text, str) or not text.strip() or len(text.strip()) > LABEL_MAX or "," in text \
+                or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text.strip()) \
+                or any(s in (".", "..") for s in text.strip().split("/")):
+            raise ValueError(f"{what} {text!r}: one line of 1 to {LABEL_MAX} characters, without a comma")
+        return text.strip()
+
+    def _place_named(self, name: str) -> str | None:
+        """The place by that name as the list spells it: a name in another case is the same place."""
+        for r in self.c.execute("SELECT name FROM places ORDER BY pos"):
+            if r["name"].casefold() == name.casefold():
+                return r["name"]
+        return None
+
+    def places(self) -> list[dict]:
+        """[{name, color, pos, sessions}] in the order they were first named, each with how many sessions are there."""
+        return [dict(r) for r in self.c.execute(
+            "SELECT p.name, p.color, p.pos, (SELECT count(*) FROM sessions s WHERE s.place = p.name) AS sessions FROM places p ORDER BY p.pos")]
+
+    def set_place(self, name: str, color: str | None = None) -> dict:
+        """Define a place or change its colour: {name, color, pos}. A new one named without a colour takes the next of
+        PLACE_COLORS; one that is there keeps its own."""
+        name, color = self._label(name, "place"), self._color(color)
+        with self._whole():
+            have = self._place_named(name)
+            if have:
+                if color:
+                    self.c.execute("UPDATE places SET color = ? WHERE name = ?", (color, have))
+            else:
+                pos = self.c.execute("SELECT COALESCE(MAX(pos) + 1, 0) FROM places").fetchone()[0]
+                self.c.execute("INSERT INTO places (name, color, pos) VALUES (?, ?, ?)", (name, color or PLACE_COLORS[pos % len(PLACE_COLORS)], pos))
+                self._adopt(name)
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (have or name,)).fetchone())
+
+    def _adopt(self, name: str) -> None:
+        """The sessions that kept this place's word from before it was taken off the list, in whatever case, say it
+        as the list spells it now."""
+        for r in self.c.execute("SELECT DISTINCT place FROM sessions WHERE place IS NOT NULL AND place != ?", (name,)).fetchall():
+            if r["place"].casefold() == name.casefold():
+                self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (name, r["place"]))
+
+    def rename_place(self, old: str, new: str) -> dict:
+        """A place under another name, its sessions with it; its colour and its spot in the list stay."""
+        new = self._label(new, "place")
+        with self._whole():
+            have = self._place_named(old) if isinstance(old, str) else None
+            if not have:
+                raise ValueError(f"place {old}: no such place")
+            if self._place_named(new) not in (None, have):
+                raise ValueError(f"place {new} exists")
+            self.c.execute("UPDATE places SET name = ? WHERE name = ?", (new, have))
+            self.c.execute("UPDATE sessions SET place = ? WHERE place = ?", (new, have))
+            self._adopt(new)
+            return dict(self.c.execute("SELECT name, color, pos FROM places WHERE name = ?", (new,)).fetchone())
+
+    def delete_place(self, name: str) -> bool:
+        """Drop the place from the list; the sessions flown there keep its name, as a moment keeps an undefined tag."""
+        return self.c.execute("DELETE FROM places WHERE name = ?", (self._place_named(name) or name,)).rowcount > 0
+
+    @classmethod
+    def described(cls, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """What describe() is asked, checked and as it is stored; a ValueError says what cannot be."""
+        out = {}
+        if place is not KEEP and place is not None and not isinstance(place, str):
+            raise ValueError(f"place {place!r}: a name, or nothing")
+        if place is not KEEP:
+            out["place"] = cls._label(place, "place") if place and place.strip() else None
+        if tags is not KEEP:
+            if not isinstance(tags, list):
+                raise ValueError("tags: a list of names")
+            out["tags"] = list(dict.fromkeys(cls._label(t, "tag") for t in tags))
+        if note is not KEEP:
+            if not isinstance(note, str) or any(unicodedata.category(c) == "Cs" for c in note):
+                raise ValueError("note: text")
+            out["note"] = note
+        return out
+
+    def describe(self, session: str, place=KEEP, tags=KEEP, note=KEEP) -> dict:
+        """Set a session's place, its tags, its note, those named, and say the first two as it has them now: {place,
+        tags}. A place not in the list yet joins it; None or '' takes the place off. What is not named stays. All of
+        it is checked before any is written. A session that is not there is not made."""
+        what = self.described(place, tags, note)
+        with self._whole():
+            r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
+            if r is None:
+                raise FileNotFoundError(f"{session}: no such session")
+            if what.get("place", r["place"]) != r["place"]:                   # the word it has: a place off the list stays off
+                self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(what["place"])["name"] if what["place"] else None, session))
+            if "tags" in what:
+                self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(what["tags"], ensure_ascii=False), session))
+            if "note" in what:
+                self.c.execute("UPDATE sessions SET note = ? WHERE name = ?", (what["note"], session))
+            self._touch(session)
+        r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
+        return {"place": r["place"], "tags": json.loads(r["tags"])}
+
+    def merge_described(self, session: str, into: str) -> None:
+        """What `session` says of itself goes to the one it is merged into: its place when that has none (the word
+        alone, which defines no place), its tags after that one's."""
+        s, t = self.load(session), self.load(into)
+        self.c.execute("UPDATE sessions SET place = COALESCE(place, ?), tags = ? WHERE name = ?",
+                       (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
+
+    @contextmanager
+    def _arriving(self, session: str, batch_name: str | None):
+        """A batch's writes that may make `session`, one transaction. A session they make is at the batch's place,
+        when `batch_name` is one of the places; one that was there is as the pilot has it, a place taken off
+        included. In one with the record, since ingest starts again on a clip whose record failed."""
+        with self._whole():
+            new = not self.exists(session)
+            yield
+            if new:
+                self.place_from_name(session, batch_name)
+
+    def place_from_name(self, session: str, name: str | None) -> str | None:
+        """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
+        of the places, as ingest cleaned it and in any case, the session is there. One that has a place keeps it.
+        The session's place after."""
+        r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
+        if r is None or r["place"] or not isinstance(name, str):
+            return r["place"] if r else None
+        key = slug(name).casefold()
+        for p in self.places():
+            if key and slug(p["name"]).casefold() == key:
+                return self.describe(session, place=p["name"])["place"]
+        return None
 
     # ---- clips and logs ---------------------------------------------------------------------------------------
 
@@ -533,27 +728,25 @@ class Db:
 
     # ---- editing sessions -------------------------------------------------------------------------------------
 
-    def rename_session(self, old: str, new: str) -> None:
-        """Rename a session (and everything that names it); the date becomes the new name's first ten characters."""
+    def rename_session(self, old: str, new: str, **what) -> None:
+        """Rename a session (and everything that names it); the date becomes the new name's first ten characters.
+        `what` else it says of itself from now on (as `describe` takes it) is the same write."""
         if self.exists(new):
             raise ValueError(f"session {new} exists")
         row = self.c.execute("SELECT * FROM sessions WHERE name = ?", (old,)).fetchone()
         if not row:
             raise ValueError(f"session {old}: no such session")
-        self.c.execute("BEGIN IMMEDIATE")   # the write lock first: a read-then-write transaction cannot wait out a concurrent commit
-        try:
-            self.c.execute("INSERT INTO sessions (name, date, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                           (new, new[:10], row["note"], row["created_at"], now()))
+        with self._whole():
+            self.c.execute("INSERT INTO sessions (name, date, note, place, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (new, new[:10], row["note"], row["place"], row["tags"], row["created_at"], now()))
             for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares", "bin"):
                 self.c.execute(f"UPDATE {t} SET session = ? WHERE session = ?", (new, old))
             self.c.execute("UPDATE videos SET original = replace(original, ?, ?) WHERE session = ? AND original LIKE ?",
                            (f"originals/{old}/", f"originals/{new}/", new, f"originals/{old}/%"))   # the folder moves too
             self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (new, old))
             self.c.execute("DELETE FROM sessions WHERE name = ?", (old,))
-            self.c.execute("COMMIT")
-        except Exception:
-            self.c.execute("ROLLBACK")
-            raise
+            if what:
+                self.describe(new, **what)
 
     def move_clip(self, session: str, file: str, to: str) -> None:
         """A clip and its matches and moments go to another session (the file keeps its name: it is the id)."""
@@ -701,33 +894,23 @@ class Db:
         """The batches filed under a session merged into another: theirs is the other now."""
         self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (into, session))
 
-    def record_log(self, batch: str, source: str, session: str, bbl: str) -> None:
+    def record_log(self, batch: str, source: str, session: str, bbl: str, batch_name: str | None = None) -> None:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
         clips: the retry's size check passes a log no longer in the batch), in one transaction."""
-        self.ensure_session(session)
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._arriving(session, batch_name):
+            self.ensure_session(session)
             self.attach(session, bbl)
             self.add_batch_clip(batch, source, bbl, session)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
-                        **fields) -> None:
+                        batch_name: str | None = None, **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._arriving(session, batch_name):
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def expired_originals(self, before: str) -> list[tuple[str, str, str]]:
         return [(r["session"], r["file"], r["original"]) for r in self.c.execute(
@@ -751,7 +934,7 @@ class Db:
     @staticmethod
     def _color(color: str | None) -> str | None:
         """#rrggbb, or None/'' as given: the player puts it into an attribute and a style, so nothing else goes in."""
-        if color and not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        if color not in (None, "") and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             raise ValueError(f"{color!r}: not a colour (#rrggbb)")
         return color
 
@@ -859,7 +1042,7 @@ class Db:
             q, args = q + " WHERE session = ?", (session,)
         out: dict[str, int] = {}
         for r in self.c.execute(q, args):
-            for t in json.loads(r["tags"]):
+            for t in _words(r["tags"]):
                 out[t] = out.get(t, 0) + 1
         return out
 

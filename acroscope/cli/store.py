@@ -1,5 +1,5 @@
-"""The store's commands: sessions, refresh, scan, purge, import-json, session (rename, date, move, merge, delete) and
-housekeeping.
+"""The store's commands: sessions, describe, places, place, refresh, scan, purge, import-json, session (rename, date,
+move, merge, delete) and housekeeping.
 """
 import sys
 from pathlib import Path
@@ -16,13 +16,16 @@ from .common import _segment_count, _session, fmt_time, out
 
 def cmd_sessions(a):
     if not a.session:
-        rows = sessions.all_sessions()
+        rows = sessions.listing()
         if a.json:
             return out(rows)
         print(f"# {sessions.store()}")
-        print(f"{'session':40} {'clips':>5} {'gone':>4} {'match':>5} {'mom.':>4}  blackbox")
+        print(f"{'session':40} {'place':16} {'clips':>5} {'gone':>4} {'match':>5} {'mom.':>4} {'air':>7}  blackbox")
         for r in rows:
-            print(f"{r['session']:40} {r['videos']:5} {r['missing'] or '-':>4} {r['matches']:5} {r['moments']:4}  {', '.join(b[25:40] for b in r['blackbox'])}")
+            air = fmt_time(r["air"]) if r.get("air") is not None else "-"
+            tags = f"  [{', '.join(r['tags'])}]" if r.get("tags") else ""
+            print(f"{r['session']:40} {r.get('place') or '-':16} {r['videos']:5} {r['missing'] or '-':>4} {r['matches']:5} {r['moments']:4} {air:>7}  "
+                  f"{', '.join(b[25:40] for b in r['blackbox'])}{tags}")
         return
     name = _session(a.session)
     for b in sessions.load(name)["blackbox"]:     # decoding happens here, with progress, not silently inside the view
@@ -33,7 +36,8 @@ def cmd_sessions(a):
     s = sessions.overview(name)
     if a.json:
         return out(s)
-    print(f"# {s['session']}  {s.get('note', '')}")
+    said = " · ".join(x for x in (s.get("place"), ", ".join(s.get("tags") or [])) if x)
+    print("  ".join(x for x in (f"# {s['session']}", said, s.get("note", "")) if x))
     print(f"blackbox: {', '.join(s['blackbox']) or '-'}")
     print("\n## videos")
     for v in s["videos"]:
@@ -67,6 +71,36 @@ def cmd_sessions(a):
     print("\n## moments")
     for m in s["moments"]:
         print(f"  {m['id']:4} {m['video'][-7:-4]} {fmt_time(m['start'])}-{fmt_time(m['end'])}  {m['title']}  [{', '.join(m['tags'])}]" + (f"  | {m['note']}" if m.get("note") else ""))
+
+
+def cmd_describe(a):
+    s = _session(a.session)
+    what = {}
+    if a.place is not None:
+        what["place"] = a.place
+    if a.tags is not None:
+        what["tags"] = [t.strip() for t in a.tags.split(",") if t.strip()]
+    if what:
+        sessions.store().describe(s, **what)
+    d = sessions.load(s)
+    out({"session": s, "place": d.get("place"), "tags": d.get("tags", []), "note": d.get("note", "")})
+
+
+def cmd_places(a):
+    rows = sessions.store().places()
+    if a.json:
+        return out(rows)
+    for p in rows:
+        print(f"{p['name']:24} {p['color']}  {p['sessions']} session{'' if p['sessions'] == 1 else 's'}")
+
+
+def cmd_place(a):
+    st = sessions.store()
+    if a.rm:
+        return out({"removed": st.delete_place(a.name)})
+    if a.rename is not None:
+        return out(st.rename_place(a.name, a.rename))
+    out(st.set_place(a.name, a.color))
 
 
 def cmd_refresh(a):
@@ -127,6 +161,15 @@ def add(sp) -> None:
     """This group's subcommands."""
     p = sp.add_parser("sessions", help="list sessions, or show one (videos, arms, matches, moments)")
     p.add_argument("session", nargs="?"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_sessions)
+    p = sp.add_parser("describe", help="a session's place and tags: say them, or set those named ('' takes the place or the tags off)")
+    p.add_argument("session"); p.add_argument("--place", help="where it was flown; a new name joins the places")
+    p.add_argument("--tags", help="what the outing was, comma-separated: this list replaces the one it has"); p.set_defaults(f=cmd_describe)
+    p = sp.add_parser("places", help="the places sessions are flown at, with their colour and how many sessions each has")
+    p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_places)
+    p = sp.add_parser("place", help="define a place or change its colour; --rename gives it another name (its sessions follow), --rm drops it from the list")
+    p.add_argument("name"); one = p.add_mutually_exclusive_group()
+    one.add_argument("--color", help="#rrggbb"); one.add_argument("--rename", metavar="NEW"); one.add_argument("--rm", action="store_true")
+    p.set_defaults(f=cmd_place)
     p = sp.add_parser("refresh", help="bring a session in line with its folder: new clips in, gone clips marked missing")
     p.add_argument("session"); p.add_argument("--no-probe", action="store_true", help="skip ffprobe (durations)"); p.set_defaults(f=cmd_refresh)
     p = sp.add_parser("scan", help="register every session folder in the database (the server also does this every 5 min)"); p.set_defaults(f=cmd_scan)

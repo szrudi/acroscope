@@ -179,6 +179,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":           # a HEAD with a body corrupts the next request on a keep-alive connection
             self.wfile.write(body)
 
+    def _failed(self, e: BaseException, said: str, code: int):
+        """An edit that failed: `said`, and what it noted (a folder it could not put back), which the log keeps too."""
+        notes = getattr(e, "__notes__", [])
+        for line in [said, *notes] if notes else []:                     # a line each: a long one is cut short
+            self.log_error("%s", line)
+        return self._json({"error": "; ".join([said, *notes])}, code)
+
     def _text(self, text: str, filename: str | None = None, code=200):
         """A text body made here (a tricks file exported), as a download when `filename` is given."""
         body = text.encode()
@@ -331,7 +338,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"shares": share.list_shares(all=q.get("all") in ("1", "true"), session=q.get("session") or None),
                                    "public": bool(SHARE_URL), "base": SHARE_URL or None, "push": bool(SHARE_PUSH)})
             if parts[:2] == ["api", "sessions"]:
-                return self._json(sessions.all_sessions())             # the database: never the Drive mount
+                return self._json(sessions.listing())                  # the database and the cache: never the Drive mount
+            if parts == ["api", "places"]:
+                return self._json(sessions.store().places())
             if parts == ["api", "inbox"]:
                 return self._json(ingest.list_inbox())
             if parts == ["api", "bin"]:                                 # the clips in trash/: why, for how long
@@ -478,6 +487,14 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "tags"]:
                 b = self._body()
                 return self._json(sessions.store().set_tag(b["name"], b["category"], b.get("color")))
+            if parts == ["api", "places"]:
+                b = self._body()
+                if not isinstance(b, dict) or ("rename" in b and "color" in b):
+                    return self._json({"error": "a place is {name, color} or {name, rename}"}, 400)
+                with _lock:
+                    if "rename" in b:
+                        return self._json(sessions.store().rename_place(b["name"], b["rename"]))
+                    return self._json(sessions.store().set_place(b["name"], b.get("color")))
             if parts == ["api", "tricks", "layer"]:
                 b = self._body()                                  # the pilot's layer, whole: checked as the loader checks a file
                 if not isinstance(b, dict):
@@ -547,13 +564,17 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] != ["api", "session"] or len(parts) != 4:
                 return self._json({"error": "not found"}, 404)
             name, what, b = parts[2], parts[3], self._body()
+            if not isinstance(b, dict):
+                return self._json({"error": f"{what}: an object of fields expected"}, 400)
             with _lock:
                 if what == "moment":
                     return self._json(moments.tag(name, b["video"], float(b["start"]), float(b["end"]), b.get("title", ""),
-                                                   [t for t in b.get("tags", []) if t], b.get("note", ""), b.get("metrics"), b.get("id")))
+                                                   [t for t in tags if t] if isinstance(tags := b.get("tags", []), list) else tags, b.get("note", ""), b.get("metrics"), b.get("id")))
                 if what == "note":
                     moments.set_note(name, b.get("note", ""), b.get("video"))
                     return self._json({"ok": True})
+                if what == "describe":
+                    return self._json(edits.describe(name, **{k: b[k] for k in ("place", "tags", "note", "date") if k in b}))
                 if what == "match":                     # resolves the clip and the log like the CLI does
                     return self._json(manual.set_match(name, b["video"], b["bbl"], int(b["arm"]), float(b["offset"]), b.get("note", ""))[0])
                 if what == "blackbox":
@@ -580,11 +601,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(sessions.refresh(name, probe_videos=b.get("probe", True)))
             return self._json({"error": "not found"}, 404)
         except FileNotFoundError as e:
-            return self._json({"error": str(e)}, 404)
+            return self._failed(e, str(e), 404)
         except (ValueError, KeyError) as e:
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
+            return self._failed(e, f"{type(e).__name__}: {e}", 400)
         except Exception as e:  # noqa: BLE001
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+            return self._failed(e, f"{type(e).__name__}: {e}", 500)
 
     def do_DELETE(self):
         if self._drop():
@@ -606,6 +627,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"removed": n})
             if parts[:2] == ["api", "tags"] and len(parts) == 3:
                 return self._json({"removed": sessions.store().delete_tag(parts[2])})
+            if parts[:2] == ["api", "places"] and len(parts) == 3:
+                with _lock:
+                    return self._json({"removed": sessions.store().delete_place(parts[2])})
             if parts[:2] == ["api", "devices"] and len(parts) == 3:    # revoked: its token stops, what it had staged goes
                 return self._json({"revoked": ingest.drop.revoke(parts[2])})
             if parts == ["api", "tricks", "layer"]:
