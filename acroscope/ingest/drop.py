@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import intake
 from .. import ingest
-from ..store import sessions
+from ..store import db as dbmod, sessions
 from ..config import CACHE_DIR, DATA_DIR, DROP_DIR, DROP_MIN_FREE, DROP_QUOTA
 
 
@@ -170,7 +170,8 @@ def _stamp(t: float) -> str:
 
 def _planned(d: Path, lengths: dict, here: dict) -> str | None:
     """The session ingest would file a staged batch under as it stands: its sidecar's, once that is here whole with no
-    piece arriving on it. The device may still send another (the app sends it anew before the commit). A sidecar
+    piece arriving on it; its day and its place when it says a place (the key is the store's to choose at the
+    commit). The device may still send another (the app sends it anew before the commit). A sidecar
     that cannot be read plans nothing, nor does one naming a session longer than a folder's name can be (no clip
     could be filed under it): ingest says what is wrong with it, at the commit."""
     f = d / "files" / "import.json"
@@ -178,7 +179,7 @@ def _planned(d: Path, lengths: dict, here: dict) -> str | None:
     if not n or n > SIDECAR_MAX or here["import.json"][0] != n or f in _busy:      # none, or an empty one: its file may not even be there
         return None
     try:
-        planned = ingest.batch_date_session(d / "files", intake.sidecar(d / "files"))[1]
+        planned = ingest.planned_label(d / "files", intake.sidecar(d / "files"))
     except (ValueError, OSError, RecursionError):
         return None
     return planned if len(planned.encode()) <= NAME_MAX else None
@@ -476,14 +477,28 @@ def retry(device: str, batch: str) -> dict:
     return _status(batch)
 
 
-def events(limit: int = 20) -> list[str]:
-    """What the recent sessions were called, newest first, each once: the names a device offers for the next one."""
-    out = []
+def labels(limit: int = 20) -> dict:
+    """What a device offers for the next batch, `limit` of each at most: {events, tags}.
+    - `events`: the names for where it was flown. The pilot's places, the ones flown at last first and the ones never
+      flown at after them in the pilot's order; then what the sessions without a place are called after their date
+      (never `unsorted`, never an id), a place's name not said twice.
+    - `tags`: the sessions' tags, the latest session's first, each once."""
+    listed = [p["name"] for p in sessions.store().places()]
+    spelled = {p.casefold(): p for p in listed}                      # a place and a tag are known once, in any case
+    places, tags, names = {}, {}, []
     for s in sorted(sessions.all_sessions(), key=lambda s: (s.get("date") or "", s["session"]), reverse=True):
+        if s.get("place"):
+            places.setdefault(s["place"].casefold(), spelled.get(s["place"].casefold(), s["place"]))
+        for t in s.get("tags") or []:
+            tags.setdefault(t.casefold(), t)
         m = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-(.+)", s["session"])
-        if m and m.group(1) != "unsorted" and m.group(1) not in out:
-            out.append(m.group(1))
-    return out[:limit]
+        if m and not s.get("place") and m.group(1) != "unsorted" and not dbmod.id_keyed(s["session"]) and m.group(1) not in names:
+            names.append(m.group(1))
+    places = list({**places, **{k: p for k, p in spelled.items() if k not in places}}.values())
+    said = {dbmod.slug(p).casefold() for p in places}
+    events = places + [n for n in names if n.casefold() not in said]
+    tags = list(tags.values())
+    return {"events": events[:limit], "tags": tags[:limit]}
 
 
 # ---- upkeep ------------------------------------------------------------------------------------------------------
