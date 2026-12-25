@@ -1961,6 +1961,42 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => S && S.session === '2026-10-16-two'")
         self.assertEqual(errors, [])
 
+    def test_the_picker_by_keyboard(self):
+        """The focus goes into the picker as it opens and back to the button as it closes; it stays on what was
+        pressed when a press redraws it, and after a form it is on the row's ✎. The known tags are buttons."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick("2026-09-12-hall")
+        at = lambda: page.evaluate("() => { const e = document.activeElement; return e.id || [e.classList[0], e.dataset.d || e.dataset.place || e.dataset.tag || '', e.closest('[data-s]')?.dataset.s || ''].join('|'); }")
+        self.assertEqual(at(), "picker")
+        page.keyboard.press("Tab")
+        self.assertTrue(page.evaluate("() => $('#picker').contains(document.activeElement) && document.activeElement.id !== 'picker'"))
+        for q, want in (("#pkGrid button.pk-day[data-d='2026-09-05']", "pk-day|2026-09-05|"), ("#pkChips [data-place='park']", "pk-chip|park|"), ("#pkChips [data-tag='race-practice']", "pk-chip|race-practice|")):
+            page.focus(q)
+            page.keyboard.press("Enter")
+            self.assertEqual(at(), want)
+        page.keyboard.press("Enter")
+        page.focus("#pkChips [data-place='park']")
+        page.keyboard.press("Enter")
+        page.focus("#pkGrid button.pk-day[data-d='2026-09-05']")
+        page.keyboard.press("ArrowLeft")                                                  # its day is not in August: still in the picker
+        self.assertEqual((page.inner_text("#pkMonth"), at()), ("August 2026", "picker"))
+        page.keyboard.press("ArrowRight")
+        for button in ("#pkCancel", "#pkSave"):
+            page.focus(f".pk-row[data-s='{s}'] .pk-edit")
+            page.keyboard.press("Enter")
+            self.assertEqual(at(), "pkPlace")
+            page.focus(".pk-ed .known [data-t='with-friends']")
+            page.keyboard.press("Enter")
+            self.assertEqual((page.input_value("#pkTags"), page.get_attribute(".pk-ed .known [data-t='with-friends']", "aria-pressed")), ("with-friends", "true"))
+            page.focus(button)
+            page.keyboard.press("Enter")
+            page.wait_for_function("() => !PK.edit && !PK.saving")
+            self.assertEqual(at(), f"small||{s}", button)
+        self.assertEqual(self.said(s)[1], ["with-friends"])
+        page.keyboard.press("Escape")
+        self.assertEqual((page.is_hidden("#picker"), at()), (True, "session"))
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
