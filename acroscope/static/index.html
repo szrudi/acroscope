@@ -382,6 +382,7 @@ async function refreshSession() {
   const name = S.session, keep = clip;
   const n = await api('/api/session/' + encodeURIComponent(name)).catch(e => ({error: 'no answer from acroscope: ' + e.message}));
   if (S.session !== name) return;
+  clearTimeout(window._poll);                                           // one wait at a time, whoever asked
   if (n.error) {
     $('#status').textContent = `${name}: ${n.error}`;
     if (((S.arms_pending || []).length || S.probe_pending) && !/no such session/.test(n.error)) window._poll = setTimeout(refreshSession, 8000);   // what was awaited may still come
@@ -462,7 +463,7 @@ async function deleteClip(file) {
 // it shows the year as a strip, the month as a calendar and the month's sessions as a list, with the places and the
 // tags as chips that filter over all months. A session's row opens it; its ✎ edits what it says of itself.
 let SESSIONS = [], PLACES = [];
-const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, base: null, saving: false, stale: null};   // sel: the row under the calendar's mark; edit: the one being edited; base: that session as its form was drawn
+const PK = {open: false, y: 0, m: 0, sel: null, place: null, tag: null, edit: null, base: null, tried: [], saving: false, stale: null};   // sel: the row under the calendar's mark; edit: the one being edited; base: that session as its form was drawn; tried: the fields sent that may have been stored
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const sDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s.date || '') ? s.date : s.session.slice(0, 10);
@@ -606,33 +607,53 @@ function pkRender() {
   document.querySelectorAll('.pk-cal, #pkList .pk-row').forEach(e => e.inert = !!PK.edit);   // they wait while one is edited: a press there would take the form away with what is typed in it
   if (had && !had.isConnected) pkFocus(had);
 }
+// the form's fields: as typed, and as they are drawn for a session
+const PKF = {place: '#pkPlace', tags: '#pkTags', note: '#pkNote', date: '#pkDate'};
+const pkTyped = () => Object.fromEntries(Object.entries(PKF).map(([k, id]) => [k, $(id).value]));
+const pkDrawn = s => ({place: s.place || '', tags: (s.tags || []).join(', '), note: (s.note || '').replace(/\r\n?/g, '\n'), date: sDay(s)});   // a textarea's line ends
+const pkList = tags => tags.split(',').map(t => t.trim()).filter(Boolean);
+const pkMoved = (name, date) => date + (/^\d{4}-\d{2}-\d{2}/.test(name) ? name.slice(10) : '-' + name);         // its key with another date, as the server makes it
+const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // the server may spell a place, or trim, its own way
+  const plain = x => (k === 'tags' ? [].concat(typeof x === 'string' ? pkList(x) : x).sort().join() : x.trim()).toLowerCase();
+  return plain(pkDrawn(row)[k]) === plain(v);
+});
 async function pkSave() {
   const name = PK.edit, form = document.querySelector('.pk-ed'), at = document.activeElement;
-  if (!name || form.inert) return;
+  if (!name) return;
   if (PK.saving) { $('#pkErr').textContent = 'another save is still on its way: try again in a moment'; return; }
   PK.saving = true; form.inert = true;
   try {
     const bad = await pkStore(name, form);
+    if (!form.isConnected && $('#pkErr')) $('#pkErr').textContent = '';                          // another form's word to wait for this one
     if (!bad) { if (PK.open && !PK.edit) pkFocus(at); return; }
     form.inert = false;
-    if (PK.edit === name && form.isConnected) { $('#pkErr').textContent = bad; at.focus(); }
+    if (form.isConnected) { $('#pkErr').textContent = bad; at.focus(); }
     else alert(`${name}: ${bad}`);                                                 // its form is gone, the pilot is not
   } finally { PK.saving = false; }
 }
 async function pkStore(name, form) {                                                             // what is wrong with it, or nothing
   // the fields that say something else than they were drawn with, in one request: stored all of them or none, and what
   // changed in the others meanwhile stays
-  const was = PK.base, what = {}, place = $('#pkPlace').value.trim(), tags = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), note = $('#pkNote').value, date = $('#pkDate').value;
-  if (place !== (was.place || '')) what.place = place;
-  if (tags.join() !== (was.tags || []).join()) what.tags = tags;
-  if (note !== (was.note || '').replace(/\r\n?/g, '\n')) what.note = note;                      // a textarea's line ends
-  if (date && date !== sDay(was)) what.date = date;
+  const what = {}, {place, tags, note, date} = pkTyped(), was = pkDrawn(PK.base), sent = k => PK.tried.includes(k);
+  if (sent('place') || place.trim() !== was.place) what.place = place.trim();
+  if (sent('tags') || pkList(tags).join() !== pkList(was.tags).join()) what.tags = pkList(tags);
+  if (sent('note') || note !== was.note) what.note = note;
+  if (date && (sent('date') || date !== was.date)) what.date = date;
   let now = null;
   if (Object.keys(what).length) {
     now = await api(`/api/session/${encodeURIComponent(name)}/describe`, {method: 'POST', body: JSON.stringify(what)}).catch(e => ({error: 'no answer from acroscope: ' + e.message, lost: true}));
-    if (now.lost) {                                                                           // stored or not: the list tells when it had another date in it
+    if (now.error && (now.lost || PK.tried.length)) {                                         // stored or not, this one or the one before: the list tells
       await loadList();
-      return now.error + (PK.stale || SESSIONS.some(x => x.session === name) ? '; it may not be saved, so save it again' : `; it is saved: ${name} has another date now, cancel shows it`);
+      const row = PK.stale ? null : SESSIONS.find(x => x.session === name) || (what.date && SESSIONS.find(x => x.session === pkMoved(name, what.date)));
+      if (row && pkHolds(row, what)) now = {session: row.session, date: row.date, place: row.place, tags: row.tags, note: row.note};
+      else {
+        const mine = form.isConnected || PK.edit === name;
+        if (now.lost && mine) PK.tried = [...new Set([...PK.tried, ...Object.keys(what)])];
+        if (!row || row.session === name) return now.lost ? now.error + '; it may not be saved, so save it again' : now.error.replace(/^\w+Error: /, '');
+        if (mine) PK.edit = row.session;                                                      // it did move
+        if (S && S.session === name) await loadSession(row.session, clip);
+        return `its key is ${row.session} now, and it does not say all of this yet: save it again`;
+      }
     }
     if (now.error) return now.error.replace(/^\w+Error: /, '');
     SESSIONS = SESSIONS.map(x => x.session === name ? {...x, ...now} : x);
@@ -641,7 +662,12 @@ async function pkStore(name, form) {                                            
   await loadList();
   const row = SESSIONS.find(x => x.session === key), d = row && dayOf(sDay(row));
   if (open && key === name && row && S.session === name) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
-  if (form.isConnected) PK.edit = null; else if (PK.edit === name) PK.edit = key;                // closed and opened again on this one since: that form stays, on its key as it is now
+  if (form.isConnected) PK.edit = null;
+  else if (PK.edit === name) {                                                                // closed and opened again on this one since: that form stays, on its key as it is now
+    const typed = pkTyped(), drawn = pkDrawn(PK.base), is = pkDrawn(PK.base = {...PK.base, ...now});
+    for (const k in is) if (typed[k] === drawn[k]) $(PKF[k]).value = is[k];                   // what is not touched there says what was stored
+    PK.edit = key;
+  }
   if (!PK.edit) {                                                                             // a form opened since stays as it is
     PK.sel = key;
     if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
@@ -667,7 +693,7 @@ $('#picker').addEventListener('click', async e => {
     else PK.tag = PK.tag === chip.dataset.tag ? null : chip.dataset.tag;
     PK.edit = null; pkRender();
   } else if (e.target.closest('.pk-edit')) {
-    PK.edit = PK.sel = row.dataset.s; pkRender(); pkShow(PK.sel); $('#pkPlace').focus();
+    PK.edit = PK.sel = row.dataset.s; PK.tried = []; pkRender(); pkShow(PK.sel); $('#pkPlace').focus();
   } else if (row) await pkPick(row.dataset.s);
   else if (known) {                                      // a tag some session has: in or out of this one's list
     const have = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), t = known.dataset.t;
