@@ -106,7 +106,7 @@ def list_inbox(staged: bool = True) -> list[dict]:
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
     imported = sc.get("imported_at")
     given = (sc.get("date"), imported[:10] if isinstance(imported, str) else None)
-    date = next((d for d in given if sessions.day(d)), None)
+    date = next((g for g in given if sessions.day(g)), None)
     if not date:
         date = datetime.fromtimestamp(d.stat().st_mtime).strftime("%Y-%m-%d")
     name = re.sub(r"[^A-Za-z0-9_-]+", "-", sc.get("session") or "").strip("-")
