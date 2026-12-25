@@ -6,8 +6,8 @@ import java.time.format.DateTimeParseException
 
 /**
  * What the pilot may change about a batch before it goes up: its place and its date, its tags and its note, a file
- * out of it, the whole of it. Once a batch is handed to the server it is the server's: its session is renamed and its clips are moved
- * or deleted there, in the player.
+ * out of it, the whole of it. Once a batch is handed to the server it is the server's: its session is renamed and
+ * its clips are moved or deleted there, in the player.
  */
 class Batches(private val store: Store) {
 

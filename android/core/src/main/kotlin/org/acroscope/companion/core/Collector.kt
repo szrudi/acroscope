@@ -49,10 +49,11 @@ data class Outcome(val items: List<Item>, val error: String?)
 
 /**
  * Collecting: clips from the DVR's card and logs saved from a quad, copied into the pending batch of the place the
- * pilot chose, which takes the day's tags and note with them. Each file is copied under a `.part` name aside, and only once it is whole is it put in its batch: the
- * batch chosen, the file renamed into its folder and put on its list in one change of the state, so a card pulled in
- * the middle leaves nothing half behind, a batch's folder holds only what its list names, and a batch closed for
- * handing in meanwhile is not joined. A collect never writes to the card; [free] is the one thing that changes it.
+ * pilot chose, which takes the day's tags and note with them. Each file is copied under a `.part` name aside, and
+ * only once it is whole is it put in its batch: the batch chosen, the file renamed into its folder and put on its
+ * list in one change of the state, so a card pulled in the middle leaves nothing half behind, a batch's folder holds
+ * only what its list names, and a batch closed for handing in meanwhile is not joined. A collect never writes to the
+ * card; [free] is the one thing that changes it.
  */
 class Collector(private val store: Store, private val clock: () -> ZonedDateTime, private val random: Random = Random.Default) {
     companion object {
