@@ -86,6 +86,23 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual(self.db.describe(S, tags=[" gear-test ", "gear-test", "race-practice"])["tags"], ["gear-test", "race-practice"])
         self.assertEqual(self.db.describe(S, place="x" * 40)["place"], "x" * 40)
 
+    def test_a_name_a_file_cannot_hold_is_refused(self):
+        """JSON may carry half a character, which no database holds, and a line can end in more ways than a newline."""
+        for bad in ("\ud800", "a\u2028b", "a\u2029b", "a\x85b", "a\x7fb"):
+            with self.assertRaises(ValueError, msg=repr(bad)) as e:
+                self.db.describe(S, place="wood", tags=["fine", bad])
+            self.assertIn("one line", str(e.exception))
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.describe(S, place=bad)
+        self.assertEqual((self.db.load(S)["place"], self.db.load(S)["tags"], self.db.places()), (None, [], []))
+        self.assertEqual(self.db.describe(S, tags=["café ✈"])["tags"], ["café ✈"])
+
+    def test_a_write_that_fails_halfway_leaves_nothing(self):
+        self.db.c.execute("CREATE TRIGGER full BEFORE UPDATE OF tags ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with self.assertRaises(sqlite3.Error):
+            self.db.describe(S, place="wood", tags=["fine"])
+        self.assertEqual((self.db.load(S)["place"], self.db.places()), (None, []))
+
     def test_a_session_that_is_not_there_is_not_made(self):
         with self.assertRaises(FileNotFoundError):
             self.db.describe("2026-10-09-nothing", place="park")

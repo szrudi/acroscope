@@ -13,6 +13,8 @@ import re
 import secrets
 import sqlite3
 import threading
+import unicodedata
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -149,6 +151,21 @@ class Db:
             c.execute("PRAGMA foreign_keys=ON")
         return c
 
+    @contextmanager
+    def _whole(self):
+        """The writes inside it all, or none of them. The write lock first: a read-then-write transaction cannot wait
+        out a concurrent commit. Inside another one it is part of that one."""
+        if self.c.in_transaction:
+            yield
+            return
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
+
     def _migrate(self) -> None:
         """Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS does not add them)."""
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(sessions)")}
@@ -277,9 +294,10 @@ class Db:
 
     @staticmethod
     def _label(text, what: str) -> str:
-        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them)."""
+        """A place's or a tag's name: one line of 1 to LABEL_MAX characters, without a comma (the CLI lists by them),
+        and text a file can hold (JSON may carry half a character, which none can)."""
         if not isinstance(text, str) or not text.strip() or len(text.strip()) > LABEL_MAX or "," in text \
-                or any(ord(c) < 32 or ord(c) == 127 for c in text.strip()):
+                or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text.strip()):
             raise ValueError(f"{what} {text!r}: one line of 1 to {LABEL_MAX} characters, without a comma")
         return text.strip()
 
@@ -343,13 +361,14 @@ class Db:
             if not isinstance(tags, list):
                 raise ValueError("tags: a list of names")
             tags = list(dict.fromkeys(self._label(t, "tag") for t in tags))
-        if not self.exists(session):
-            raise FileNotFoundError(f"{session}: no such session")
-        if place is not KEEP:
-            self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(place)["name"] if place else None, session))
-        if tags is not KEEP:
-            self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(tags, ensure_ascii=False), session))
-        self._touch(session)
+        with self._whole():
+            if not self.exists(session):
+                raise FileNotFoundError(f"{session}: no such session")
+            if place is not KEEP:
+                self.c.execute("UPDATE sessions SET place = ? WHERE name = ?", (self.set_place(place)["name"] if place else None, session))
+            if tags is not KEEP:
+                self.c.execute("UPDATE sessions SET tags = ? WHERE name = ?", (json.dumps(tags, ensure_ascii=False), session))
+            self._touch(session)
         r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
         return {"place": r["place"], "tags": json.loads(r["tags"])}
 
