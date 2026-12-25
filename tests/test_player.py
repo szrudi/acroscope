@@ -1799,6 +1799,26 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(self.said(s), ("park", ["elsewhere"], "from elsewhere"))
         self.assertEqual([(r["place"], r["tags"]) for r in self.rows(page) if r["s"] == s], [("park", ["elsewhere"])])
 
+    def test_a_late_list_does_not_undo_a_save(self):
+        """The list asked for when the picker opened, answered after an edit was saved: it is older than the edit,
+        and neither the rows nor the next form say what it says."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.open(s, now=self.NOW)
+        page.evaluate("""() => { const f = window.fetch; let first = true; window.fetch = (...a) => { const r = f(...a);
+            if (!first || !String(a[0]).endsWith('/api/sessions')) return r;
+            first = false; return r.then(x => new Promise(z => { window.letGo = () => z(x); })); }; }""")
+        page.click("#session")
+        page.wait_for_function("() => window.letGo")                                      # read by the server, not here yet
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        row = lambda: next(r["place"] for r in self.rows(page) if r["s"] == s)
+        self.assertEqual(row(), "park")
+        page.evaluate("async () => { letGo(); await new Promise(z => setTimeout(z, 200)); }")
+        self.assertEqual((row(), page.evaluate("() => SESSIONS.find(x => x.session === '2026-09-27-edit').place")), ("park", "park"))
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")

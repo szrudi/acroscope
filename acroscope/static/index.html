@@ -468,9 +468,10 @@ const sFacts = s => [plural(s.videos, 'clip'), s.flights ? plural(s.flights, 'fl
 const sMoments = s => Object.entries(s.moment_tags || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t, n]) => `${n} ${t}`).join(' · ');
 const pkMatch = s => (!PK.place || s.place === PK.place) && (!PK.tag || (s.tags || []).includes(PK.tag));
 
+let listAsked = 0;
 async function loadList() {
-  const [l, p] = await Promise.all([api('/api/sessions'), api('/api/places')]);
-  SESSIONS = asList(l); PLACES = asList(p);
+  const n = ++listAsked, [l, p] = await Promise.all([api('/api/sessions'), api('/api/places')]);
+  if (n === listAsked) { SESSIONS = asList(l); PLACES = asList(p); }     // an answer overtaken by a later question is older than what is here
   return SESSIONS;
 }
 function setHead() {
