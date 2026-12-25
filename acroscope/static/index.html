@@ -611,12 +611,13 @@ function pkRender() {
 const PKF = {place: '#pkPlace', tags: '#pkTags', note: '#pkNote', date: '#pkDate'};
 const pkTyped = () => Object.fromEntries(Object.entries(PKF).map(([k, id]) => [k, $(id).value]));
 const pkDrawn = s => ({place: s.place || '', tags: (s.tags || []).join(', '), note: (s.note || '').replace(/\r\n?/g, '\n'), date: sDay(s)});   // a textarea's line ends
-const pkList = tags => tags.split(',').map(t => t.trim()).filter(Boolean);
-const pkMoved = (name, date) => date + (/^\d{4}-\d{2}-\d{2}/.test(name) ? name.slice(10) : '-' + name);         // its key with another date, as the server makes it
-const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // the server may spell a place, or trim, its own way
-  const plain = x => (k === 'tags' ? [].concat(typeof x === 'string' ? pkList(x) : x).sort().join() : x.trim()).toLowerCase();
-  return plain(pkDrawn(row)[k]) === plain(v);
+const pkList = tags => [...new Set(tags.split(',').map(t => t.trim()).filter(Boolean))];
+const pkMoved = (name, date) => date + (/^\d{4}-\d{2}-\d{2}(-[A-Za-z0-9_-]+)?$/.test(name) ? name.slice(10) : '-' + name);         // its key with another date, as the server makes it
+const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // a place's case is the places list's; the rest is stored as typed
+  const is = pkDrawn(row)[k];
+  return k === 'place' ? is.toLowerCase() === v.toLowerCase() : k === 'tags' ? pkList(is).join() === v.join() : is === v;
 });
+const pkFill = (drawn, is) => { const typed = pkTyped(); for (const k in is) if (typed[k] === drawn[k]) $(PKF[k]).value = is[k]; };   // the fields nobody touched since they were drawn
 async function pkSave() {
   const name = PK.edit, form = document.querySelector('.pk-ed'), at = document.activeElement;
   if (!name) return;
@@ -648,10 +649,11 @@ async function pkStore(name, form) {                                            
       if (row && pkHolds(row, what)) now = {session: row.session, date: row.date, place: row.place, tags: row.tags, note: row.note};
       else {
         const mine = form.isConnected || PK.edit === name;
+        if (mine && !form.isConnected) pkFill(pkDrawn(PK.base), {...what, ...(what.tags && {tags: what.tags.join(', ')})});   // the form opened since takes over what this one tried
         if (now.lost && mine) PK.tried = [...new Set([...PK.tried, ...Object.keys(what)])];
         if (!row || row.session === name) return now.lost ? now.error + '; it may not be saved, so save it again' : now.error.replace(/^\w+Error: /, '');
         if (mine) PK.edit = row.session;                                                      // it did move
-        if (S && S.session === name) await loadSession(row.session, clip);
+        if (S && S.session === name) await loadSession(row.session, clip).catch(() => {});       // the form's own word is the one to say
         return `its key is ${row.session} now, and it does not say all of this yet: save it again`;
       }
     }
@@ -664,8 +666,8 @@ async function pkStore(name, form) {                                            
   if (open && key === name && row && S.session === name) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
   if (form.isConnected) PK.edit = null;
   else if (PK.edit === name) {                                                                // closed and opened again on this one since: that form stays, on its key as it is now
-    const typed = pkTyped(), drawn = pkDrawn(PK.base), is = pkDrawn(PK.base = {...PK.base, ...now});
-    for (const k in is) if (typed[k] === drawn[k]) $(PKF[k]).value = is[k];                   // what is not touched there says what was stored
+    const drawn = pkDrawn(PK.base);
+    pkFill(drawn, pkDrawn(PK.base = {...PK.base, ...now}));
     PK.edit = key;
   }
   if (!PK.edit) {                                                                             // a form opened since stays as it is
