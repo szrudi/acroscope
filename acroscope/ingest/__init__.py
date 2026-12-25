@@ -255,19 +255,12 @@ def process_batch(batch: str, log=print) -> dict:
         session = db.file_batch(batch, batch_date_session(d, sc)[1])
         date = session[:10]                                              # a session's name begins with its date
 
-        def making(write) -> None:
-            """A write that makes the session when it is not there. A new session is at the batch's place, when the
-            batch's name is one of the places; one that was there is as the pilot has it, a place taken off included."""
-            new = not db.exists(session)
-            write()
-            if new:
-                db.place_from_name(session, sc.get("session"))
-
         def into() -> None:
             """The session and its folders come with the first clip kept, just before its files go into place (a
             log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
             retry with nothing left."""
-            making(lambda: db.ensure_session(session))                # dated by its name, as a log's note dates it
+            with db.arriving(session, sc.get("session")):
+                db.ensure_session(session)                            # dated by its name, as a log's note dates it
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 
@@ -291,7 +284,8 @@ def process_batch(batch: str, log=print) -> dict:
             kept = _to_blackbox(f, name)
             if kept not in logged.values():
                 source = name if name not in logged else f"{name}/{kept}"
-                making(lambda: db.record_log(batch, source, session, kept))
+                with db.arriving(session, sc.get("session")):
+                    db.record_log(batch, source, session, kept)
                 logged[source] = kept
             elif name not in logged:
                 db.add_batch_clip(batch, name, kept, session)
@@ -359,10 +353,10 @@ def process_batch(batch: str, log=print) -> dict:
                 duration = video.probe(part)["duration"] if k else res["duration"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
-                making(lambda: db.record_ingested(
-                    batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
-                    original=str(orig.relative_to(DATA_DIR)),
-                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None))
+                with db.arriving(session, sc.get("session")):
+                    db.record_ingested(batch, source, session, dst.name, name, duration, res["codec"], repair=fixed, cuts=res["kept"], timescale=k,
+                                       original=str(orig.relative_to(DATA_DIR)),
+                                       original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:

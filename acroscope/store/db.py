@@ -404,6 +404,17 @@ class Db:
         self.c.execute("UPDATE sessions SET place = COALESCE(place, ?), tags = ? WHERE name = ?",
                        (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
 
+    @contextmanager
+    def arriving(self, session: str, name: str | None):
+        """What a batch writes that may make `session`. A session it makes is at the batch's place, when the batch's
+        `name` is one of the places; one that was there is as the pilot has it, a place taken off included. The
+        writes and the place are one transaction: ingest takes a clip whose record failed again from the start."""
+        with self._whole():
+            new = not self.exists(session)
+            yield
+            if new:
+                self.place_from_name(session, name)
+
     def place_from_name(self, session: str, name: str | None) -> str | None:
         """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
         of the places, as ingest cleaned it and in any case, the session is there. One that has a place keeps it.
@@ -888,29 +899,19 @@ class Db:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
         clips: the retry's size check passes a log no longer in the batch), in one transaction."""
         self.ensure_session(session)
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._whole():
             self.attach(session, bbl)
             self.add_batch_clip(batch, source, bbl, session)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
                         **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._whole():
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
 
     def expired_originals(self, before: str) -> list[tuple[str, str, str]]:
         return [(r["session"], r["file"], r["original"]) for r in self.c.execute(

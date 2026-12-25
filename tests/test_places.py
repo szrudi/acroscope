@@ -227,6 +227,19 @@ class PlacesDbTest(unittest.TestCase):
         self.db.set_place("★")                                                       # nothing of it is left in a key
         self.assertIsNone(self.db.place_from_name("2026-10-05-x", "!!"))
 
+    def test_a_log_that_makes_the_session_makes_it_at_the_place(self):
+        new = "2026-10-05-park"
+        self.db.set_place("park")
+        self.db.run_batch("b", dbmod.now())
+        self.db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
+        with self.assertRaises(sqlite3.Error), self.db.arriving(new, "park"):
+            self.db.record_log("b", "x.bbl", new, "x.bbl")
+        self.assertEqual((self.db.exists(new), self.db.batch_clips("b"), self.db.c.in_transaction), (False, {}, False))
+        self.db.c.execute("DROP TRIGGER stuck")
+        with self.db.arriving(new, "park"):
+            self.db.record_log("b", "x.bbl", new, "x.bbl")
+        self.assertEqual((self.db.load(new)["place"], self.db.load(new)["blackbox"]), ("park", ["x.bbl"]))
+
 
 class OldDatabaseTest(unittest.TestCase):
     def test_a_database_from_before_gains_the_columns(self):

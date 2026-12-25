@@ -392,6 +392,27 @@ class IngestTest(_Scratch):
         self.assertEqual(drop("logs2", "two.bbl"), s)
         self.assertEqual((db.load(s)["place"], len(db.load(s)["blackbox"])), (None, 2))
 
+    def test_a_place_that_cannot_be_set_records_no_clip(self):
+        """#127: the clip's record and its session's place are one write. The place refused after the clip was recorded
+        sent the clip back to the inbox, where the retry passed it by as done: a row without a file."""
+        b = self.data / "inbox" / "stuck"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-12", "session": "stuck field"}))
+        (b / ".done").write_text("")
+        self.assertEqual(self.cli("place", "stuck field").returncode, 0)
+        db, s = Db(self.root / "t.db"), "2026-10-12-stuck-field"
+        db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
+        self.addCleanup(lambda: db.c.execute("DROP TRIGGER IF EXISTS stuck"))
+        self.assertNotEqual(self.cli("ingest", "stuck").returncode, 0)
+        self.assertEqual((db.exists(s), db.batch_clips("stuck"), (b / "VID0001.mov").exists()), (False, {}, True))
+        db.c.execute("DROP TRIGGER stuck")
+        r = self.cli("ingest", "stuck")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = db.load(s)
+        self.assertEqual((got["place"], len(got["videos"])), ("stuck field", 1))
+        self.assertTrue((self.data / "videos" / s / got["videos"][0]["file"]).exists())
+
     def test_batch(self):
         b = self.data / "inbox" / "b1"
         b.mkdir(parents=True)
