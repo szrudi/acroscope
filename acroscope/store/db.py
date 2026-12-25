@@ -406,15 +406,15 @@ class Db:
                        (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
 
     @contextmanager
-    def arriving(self, session: str, name: str | None):
-        """What a batch writes that may make `session`. A session it makes is at the batch's place, when the batch's
-        `name` is one of the places; one that was there is as the pilot has it, a place taken off included. The
-        writes and the place are one transaction: ingest takes a clip whose record failed again from the start."""
+    def _arriving(self, session: str, batch_name: str | None):
+        """A batch's writes that may make `session`, one transaction. A session they make is at the batch's place,
+        when `batch_name` is one of the places; one that was there is as the pilot has it, a place taken off
+        included. In one with the record, since ingest starts again on a clip whose record failed."""
         with self._whole():
             new = not self.exists(session)
             yield
             if new:
-                self.place_from_name(session, name)
+                self.place_from_name(session, batch_name)
 
     def place_from_name(self, session: str, name: str | None) -> str | None:
         """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
@@ -894,20 +894,20 @@ class Db:
         """The batches filed under a session merged into another: theirs is the other now."""
         self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (into, session))
 
-    def record_log(self, batch: str, source: str, session: str, bbl: str) -> None:
+    def record_log(self, batch: str, source: str, session: str, bbl: str, batch_name: str | None = None) -> None:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
         clips: the retry's size check passes a log no longer in the batch), in one transaction."""
-        self.ensure_session(session)
-        with self._whole():
+        with self._arriving(session, batch_name):
+            self.ensure_session(session)
             self.attach(session, bbl)
             self.add_batch_clip(batch, source, bbl, session)
 
     def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
-                        **fields) -> None:
+                        batch_name: str | None = None, **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
-        with self._whole():
+        with self._arriving(session, batch_name):
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)

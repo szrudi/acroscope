@@ -2116,6 +2116,12 @@ class PlayerTest(unittest.TestCase):
         page.route("**/api/sessions", lambda r: r.abort())
         page.click("#pkSave")
         self.assertIn("may not be saved", says())
+        page.fill("#pkNote", "")                                         # all as the old list still has it: that vouches for nothing
+        page.fill("#pkDate", "2026-09-28")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => PK.edit"), old)
+        page.fill("#pkDate", "2026-09-29")
         page.unroute("**/api/sessions")
         page.unroute("**/describe")
         page.fill("#pkNote", "")                                         # as the form was drawn, not as it is stored
@@ -2133,6 +2139,13 @@ class PlayerTest(unittest.TestCase):
         self.api.rename_session(old, away)
         page.click("#pkSave")
         self.assertIn("may not be saved", says())
+        page.click("#pkCancel")
+        sent = []
+        page.on("request", lambda r: r.url.endswith("/describe") and sent.append(r.post_data_json))
+        self.edit(page, "2026-09-27-edit")                               # what was tried is that form's, not the next one's
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(sent, [])
 
     def test_a_form_opened_again_while_its_save_is_on_its_way(self):
         """Closed with the save on its way and opened again on the same session: the save's success leaves the new

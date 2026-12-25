@@ -232,12 +232,11 @@ class PlacesDbTest(unittest.TestCase):
         self.db.set_place("park")
         self.db.run_batch("b", dbmod.now())
         self.db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
-        with self.assertRaises(sqlite3.Error), self.db.arriving(new, "park"):
-            self.db.record_log("b", "x.bbl", new, "x.bbl")
+        with self.assertRaises(sqlite3.Error):
+            self.db.record_log("b", "x.bbl", new, "x.bbl", "park")
         self.assertEqual((self.db.exists(new), self.db.batch_clips("b"), self.db.c.in_transaction), (False, {}, False))
         self.db.c.execute("DROP TRIGGER stuck")
-        with self.db.arriving(new, "park"):
-            self.db.record_log("b", "x.bbl", new, "x.bbl")
+        self.db.record_log("b", "x.bbl", new, "x.bbl", "park")
         self.assertEqual((self.db.load(new)["place"], self.db.load(new)["blackbox"]), ("park", ["x.bbl"]))
 
 
@@ -429,6 +428,8 @@ class DescribeTest(_Scratch):
         self.assertTrue((sessions.VIDEOS_DIR / self.A).is_dir() and (own / self.A).is_dir())
         (own / self.A).rmdir()                                             # none to move, and another process makes one by the new name
         def another_comes(old, to):
+            if old.name != self.A:
+                return move(old, to)
             (own / new).mkdir(parents=True, exist_ok=True)
             raise OSError("no room")
         with mock.patch.object(edits, "_move_dir", another_comes), self.assertRaises(OSError):
