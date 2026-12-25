@@ -1,6 +1,7 @@
 package org.acroscope.companion
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -86,10 +88,10 @@ internal val Scheme = darkColorScheme(
  * asks the pilot for a card's folder, `pickLogs` for saved logs, `beforeJob` runs before a collect or an upload
  * starts (the notification permission), `openStorage` shows the phone's own storage screen, where a card is ejected
  * (an app may not eject one), `alarm` makes itself felt and heard once: it is called again and again while a quad on
- * USB is too warm.
+ * USB is too warm, `share` hands a text (the activity log) to whatever app the pilot picks.
  */
 @Composable
-fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob: () -> Unit = {}, openStorage: () -> Unit = {}, alarm: () -> Unit = {}) {
+fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob: () -> Unit = {}, openStorage: () -> Unit = {}, alarm: () -> Unit = {}, share: (String) -> Unit = {}) {
     val focus = LocalFocusManager.current
     val heat by g.session.heat.collectAsStateWithLifecycle()
     val hot = Heat.hot(heat)
@@ -124,6 +126,9 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
     }
     var pairing by rememberSaveable(state.settings.token) { mutableStateOf(false) }     // a new pairing closes the field, a link's too
     var settings by rememberSaveable { mutableStateOf(false) }
+    var logShown by rememberSaveable { mutableStateOf(false) }
+    val logged by g.log.lines.collectAsStateWithLifecycle()
+    val list = rememberLazyListState()                                                  // kept while the log is shown in the list's place
     var allSent by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<String?>(null) }
     val sent = state.batches.filter { it.stage != Stage.PENDING }.sortedByDescending { it.id }
@@ -132,8 +137,9 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 
     MaterialTheme(colorScheme = Scheme) {
         Surface(Modifier.fillMaxSize()) {
+            if (logShown) ActivityLogView(logged, onShare = { share(g.session.logText()) }, onBack = { logShown = false })
             // each part of the list by its name: a part shown or hidden above it takes nothing open in it away
-            LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().testTag("list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            else LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().testTag("list"), list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item(key = "top") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("acroscope", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -158,6 +164,14 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         }
                         Toggle("Erase the quad by itself", "at Start, right after its log is saved: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase)
                         if (state.settings.pairing == null) Dim("Once paired with a server, the app can also upload and free the card by itself", Modifier.testTag("unpaired"))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Activity log")
+                                Dim("what the app did, to read, and to share when something went wrong")
+                            }
+                            // what is being typed is kept first: the list, and the note's field in it, make way for the log
+                            TextButton({ focus.clearFocus(); logShown = true }, Modifier.testTag("log-open")) { Text("Show") }
+                        }
                         TextButton({ settings = false }, Modifier.testTag("settings-done")) { Text("Done") }
                     }
                 }
@@ -263,6 +277,27 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 text = { Text(read.fold({ it.url }, { it.message ?: "this is not a pairing code" }), Modifier.testTag("pair-host")) },
                 confirmButton = { TextButton({ g.session.pair(code); g.session.pairRequest.value = null }, Modifier.testTag("pair-yes"), enabled = read.isSuccess) { Text("Pair") } },
                 dismissButton = { TextButton({ g.session.pairRequest.value = null }) { Text("No") } })
+        }
+    }
+}
+
+/** The activity log, in the place of the screen's list: the newest line first, Share hands all of it on as text, Back
+ *  (the button, or the phone's own) returns to the list as it was. */
+@Composable
+private fun ActivityLogView(lines: List<String>, onShare: () -> Unit, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Activity log", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onBack, Modifier.testTag("log-back")) { Text("Back") }
+                Button(onShare, Modifier.testTag("log-share")) { Text("Share") }
+            }
+        }
+        Dim("What the app did, the newest first; the oldest lines go as it fills. Share hands it on as text. It names files, their sizes and the server's host; the device's token is never in it.", Modifier.testTag("log-about"))
+        if (lines.isEmpty()) Dim("nothing yet", Modifier.testTag("log-empty"))
+        LazyColumn(Modifier.fillMaxSize().testTag("log-lines"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(lines.size, key = { lines.size - 1 - it }) { i -> Text(lines[lines.size - 1 - i], style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
