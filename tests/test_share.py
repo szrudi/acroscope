@@ -98,6 +98,13 @@ class PureTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 share.parse_expiry(bad, now)
 
+    def test_expiry_past_the_calendar_is_a_bad_spec(self):
+        """#124: it raised OverflowError, which the API answers with a 500."""
+        now = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+        for bad in ("500000w", "99999999999999999999d"):                  # past the last date, past a timedelta
+            with self.assertRaisesRegex(ValueError, "a number and a unit", msg=bad):
+                share.parse_expiry(bad, now)
+
     def test_window(self):
         """The moment plus the padding, clamped to the clip; a share is one trick, not a clip."""
         self.assertEqual(share.window(4.0, 5.0, 2.0, 60.0), (2.0, 7.0))

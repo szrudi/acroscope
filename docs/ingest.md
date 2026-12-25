@@ -12,17 +12,92 @@ runs it by itself on complete batches, one at a time; `acroscope ingest [batch..
 |---|---|
 | `VID*.mov` | the clips, as they came off the goggles' card |
 | `*.bbl` | the logs, off a quad |
-| `import.json` | optional, the sidecar: `{date, session, imported_at, host}` |
+| `import.json` | optional, [the sidecar](#the-sidecar) |
 | `.done` | the marker, written last: with it the batch is complete. Optionally a manifest, `{"files": {name: size}}` |
 
 A batch gets there from the laptop's import script, or from a paired device through [the drop](drop.md).
 
+## The sidecar
+
+`import.json` says what the files cannot. Every field is optional.
+
+| Field | What it is |
+|---|---|
+| `date` | the day flown, `YYYY-MM-DD` |
+| `place` | where it was flown: a place's name, as the companion app says it |
+| `tags` | what the outing was: a list of names |
+| `note` | free text for the session's note |
+| `day_tags`, `day_note` | the device's tags and note of the day, said where this batch's own were put right on it |
+| `session` | a name for the session, from before places: the laptop's script and an older app say only this |
+| `imported_at` | when the batch was made, with its offset; its day stands in for a missing `date` |
+| `host` | the machine it came from |
+
+- A place or a tag that could not be a name (more than 40 characters, a comma, more than one line) is left out. The
+  batch is filed all the same.
+- A field of another type than the table's is left out the same way.
+
+## The session a batch joins
+
+A sidecar that says a `place`:
+
+1. The day's session at that place, when there is one. Of several, the one batches made, else the first.
+2. Else the day's session named after the place (`<date>-<name>`) that has no place yet: a batch that said only a
+   name made it. The name has to be the whole of the place's: one with other letters than ASCII's has no such session.
+3. Else a new session keyed `<date>-<id>`.
+
+- The id comes from the day and the place, so a batch of logs and a batch of clips make the same key whichever is
+  first.
+- The key says nothing of the place: a place renamed or corrected renames no folder.
+- A session put at another place since is not joined from the old one. The next batch that says the old place makes a
+  session of its own there, and the place joins the list again if it was gone.
+
+A sidecar that says only a `session` name:
+
+- It goes to `<date>-<name>`, the name cleaned to letters, digits, `_` and `-`.
+- When the name is one of the pilot's places, the session gets that place, and the day's session at that place is
+  joined when there is one.
+
+A sidecar that says neither goes to `<date>-unsorted`.
+
+What the session takes from its batch:
+
+| From the sidecar | What happens |
+|---|---|
+| the place | set when the session has none and no batch gave it one before; a place the pilot set or took off stays so |
+| the tags | added to the session's, 20 in all at most; a tag in another case is the same tag |
+| the note | added on a line of its own unless it is there already, as much of it as fits in 2000 characters; the note that is there is never cut |
+
+- A batch says it once, with its first file: what the pilot changes in the session after that stays, whatever the
+  batch still brings.
+- A batch of logs alone makes the session too, with all of this.
+- The file and these words are one write: a run that stops there does both on its retry.
+- A session renamed or merged while its batch is being taken takes the rest of the batch along.
+
+A device says its day's tags and note whole with every batch. A later batch of the same device in the same session,
+put together on the same day (`imported_at`), brings them up to date:
+
+| On the device since its last batch | In the session |
+|---|---|
+| a tag switched on, a line added to the note | joins |
+| a tag switched off, the note cleared | goes, when it came from the device |
+| the note changed | takes the place of what the device said before |
+| nothing | nothing |
+
+- What was put right in one batch on the device is that batch's: `day_tags` and `day_note` say what the day's were, and
+  the next batch is compared with those.
+- What the pilot changed in the session meanwhile stays: a tag taken off there does not come back, and of a note
+  rewritten there only the device's new lines join.
+- A batch older than the last one taken changes nothing.
+- A change on the device reaches the server with its next batch, not before.
+- A retry of the batch keeps the session of its first run.
+
 ## What happens to a batch
 
-1. **The date and the session** come from the sidecar, else from the import time. An unnamed batch goes to
-   `<date>-unsorted`.
+1. **The date and the session** come from the sidecar: see [The session a batch joins](#the-session-a-batch-joins).
+   - The date is the first real `YYYY-MM-DD` day of: the sidecar's `date`, its `imported_at`, the folder's time.
+   - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
-   fails no longer keeps its log out.
+   fails no longer keeps its log out. See [A log's way in](#a-logs-way-in).
 3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
    cannot read is [rebuilt](#an-unfinished-recording) when it is a recording that never finished, else
    [set aside](#an-unreadable-clip). The other clips go on.
@@ -34,6 +109,24 @@ A batch gets there from the laptop's import script, or from a paired device thro
 
 The session comes with the first clip or log kept, its folders with the first clip: a batch of short clips makes
 none, nor does one whose clips all failed to encode.
+
+## A log's way in
+
+1. Taken out of the inbox to the server's side of the batch, `originals/.ingest/<batch>/logs/`.
+2. Linked into `blackbox/` under the name it gets there. A link is refused on a name that is taken, so no log
+   replaces another.
+3. Recorded: attached to the session, and noted as the batch's.
+4. Its name on the server's side removed.
+
+- A log that is in `blackbox/` already under its name or a counter of it (`<name>-2.bbl`), byte for byte, is kept
+  once: the batch is given the one there. The same dump under another name is kept again.
+- The bytes are compared as the log comes in. The take renames the push user's own file, so a writer they kept
+  open across it can still change a log after it was kept once.
+- Two of a batch's logs that come to one file in `blackbox/` are both noted as the batch's.
+- The second of them is not attached again: one the pilot took out of the session stays out.
+- Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
+- Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
+- The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.
 
 ## A clip too short to keep
 
@@ -103,11 +196,15 @@ So far that is one thing:
   turn.
 - The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
   are of: its fingerprint, which is the file itself (its inode), its length and when it was last written.
-- At the commit nothing changes for them. When ingest has moved the log to `blackbox/`, it takes the prepared arms
-  if they are of that very file (the fingerprint is the same: a rename keeps all three) and the log kept its name.
-  The batch's log line says `decoded ahead`, and no decode runs.
+- At the commit nothing changes for them. When ingest has given the log its name in `blackbox/` and recorded it
+  ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the fingerprint is
+  the same: a rename keeps all three, and so does a link) and the log kept its name. The batch's log line says
+  `decoded ahead`, and no decode runs.
 - Anything else is decoded as ever: a log sent again since, one filed under another name because `blackbox/` held
   another by that name, arms of another decoder version, a preparation that failed or was cut short.
+- A dump that `blackbox/` holds already, byte for byte, is the log that is kept. That is another file than the one
+  prepared, so its own arms stay and the prepared ones go.
+- A log a run stopped on is taken by the retry, and what was prepared of it is still there for that.
 - The cache's own index for a log's name counts first, prepared or not: where the cache already has one, nothing
   replaces it.
 - A commit that comes while a log is being decoded moves the file away under the decoder. That decode is thrown
@@ -154,6 +251,14 @@ What it rests on:
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
 - A retry does not import a clip or a log twice, and keeps the failure it answers (`retried`, which the inbox shows).
+- A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
+  the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,
+  records it and decodes it.
+- A log pushed again before the retry is met after the one the run stopped on: the same dump is kept once, another
+  dump under its name is kept beside it.
+- Both reads of a log pushed again are the batch's, in its record. The second is noted under
+  `<name>/<its name in blackbox/>`: no file in the inbox has a `/` in its name.
+- A log the run recorded is not recorded again. One the pilot took out of the session before the retry stays out.
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
   session, its sidecar no longer names it.
 - A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be retried.
@@ -166,6 +271,8 @@ now:
 - **its clips**, by their names in the session they are in now: a move, a merge or a rename takes them along;
 - **its session**, where most of its clips are; with no clip left, its own while a log of it is attached there, else
   where most of its logs are;
+- **its place**, that session's, when it has one: a key of a date and an id says nothing, so a list says the day
+  and the place;
 - **its logs** still attached.
 
 And, by the names they came in under:

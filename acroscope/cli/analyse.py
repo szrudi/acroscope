@@ -64,8 +64,9 @@ def cmd_events(a):
                 for r in blackbox.index_bbl(b)["arms"]:
                     if (blackbox.index_bbl(b)["file"], r["index"]) not in seen and r["frames"]:
                         arms.append((None, blackbox.load_arm(b, r["index"])))
+    lib = tricks.Library.load() if a.shipped else None      # the shipped file alone: what the tests pin, whatever the pilot set
     for m, arm in arms:
-        for e in tricks.detect(arm):
+        for e in tricks.detect(arm, lib):
             rows.append({"bbl": arm.bbl[25:40], "arm": arm.index, **(events.on_clip(e, m) if m else e)})
     if a.json:
         return out(rows)
@@ -264,7 +265,8 @@ def add(sp) -> None:
     p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_metrics)
     p = sp.add_parser("events", help="suggested moments from the tricks file (flips, loops, split-S, dives, crashes, kicks, motor loss)")
     p.add_argument("session", nargs="?"); p.add_argument("video", nargs="?"); p.add_argument("--arm", help="bbl:N")
-    p.add_argument("--matched-only", action="store_true"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_events)
+    p.add_argument("--matched-only", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("--shipped", action="store_true", help="the shipped tricks file alone, without the pilot's layer"); p.set_defaults(f=cmd_events)
     p = sp.add_parser("tricks", help="the tricks in force: list | show <id> | features [kind] | check [id...] | explain <bbl>:<arm> [from] [to] | eval <session> | "
                                      "layer | set <param> <value> | unset <param> | on <id> | off <id> | skill <name|none> | export [file] | import <file> [--merge]")
     p.add_argument("what", nargs="?", default="list", choices=["list", "show", "features", "check", "explain", "eval", "layer", "set", "unset", "on", "off", "skill", "export", "import"])

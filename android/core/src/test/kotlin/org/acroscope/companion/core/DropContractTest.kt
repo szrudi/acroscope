@@ -1,6 +1,7 @@
 package org.acroscope.companion.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -247,7 +248,7 @@ class DropContractTest {
         val b = batch()
         val clip = file(4_200)
         val log = File.createTempFile("log", ".bbl", root).apply { writeText("H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + "x".repeat(700)) }
-        val sidecar = Batch(b, "whoop race", "2026-12-12", "2026-12-12T09:05:07+01:00").sidecar("contract phone").toByteArray()
+        val sidecar = Batch(b, "whoop race", "2026-12-12", "2026-12-12T09:05:07+01:00", tags = listOf("race-practice"), note = "windy").sidecar("contract phone").toByteArray()
         client.upload(b, "VID00001.mov", clip)
         client.upload(b, "BTFL_BLACKBOX_LOG_OTTO_20261212_084500_BETAFPVG473_V2.bbl", log)
         client.put(b, "import.json", sidecar)
@@ -258,7 +259,9 @@ class DropContractTest {
         val inbox = File(root, "data/inbox/$b")
         assertEquals((manifest.keys + ".done").sorted(), inbox.list()!!.sorted())
         assertEquals(clip.readBytes().toList(), File(inbox, "VID00001.mov").readBytes().toList())
-        assertEquals("whoop race", Json.parseToJsonElement(File(inbox, "import.json").readText()).jsonObject["session"]!!.jsonPrimitive.content)
+        val said = Json.parseToJsonElement(File(inbox, "import.json").readText()).jsonObject
+        assertEquals(listOf("whoop race", "whoop race", "windy"), listOf("place", "session", "note").map { said[it]!!.jsonPrimitive.content })
+        assertEquals(listOf("race-practice"), said["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
         val done = Json.parseToJsonElement(File(inbox, ".done").readText()).jsonObject["files"]!!.jsonObject
         assertEquals(manifest, done.mapValues { it.value.jsonPrimitive.content.toLong() })
         assertEquals(status, client.commit(b, manifest))                                       // a lost answer asked for again
@@ -290,8 +293,18 @@ class DropContractTest {
     }
 
     @Test
-    fun `recent events come from the server's sessions`() {
-        assertEquals(listOf("park"), client.events())
+    fun `the places and the tags to offer come from the server's sessions`() {
+        assertEquals(Labels(listOf("park")), client.labels())                                  // no place yet: what the session is called
+        fun post(path: String, body: String) = http.newCall(Request.Builder().url("$url$path").post(body.toRequestBody(null)).build()).execute().use { assertEquals(200, it.code, it.body.string()) }
+        post("/api/places", """{"name": "sports hall"}""")
+        post("/api/session/2026-10-11-park/describe", """{"place": "City Park", "tags": ["race-practice"]}""")
+        try {
+            assertEquals(Labels(listOf("City Park", "sports hall"), listOf("race-practice")), client.labels())   // its place now, and not its name too
+        } finally {
+            post("/api/session/2026-10-11-park/describe", """{"place": null, "tags": []}""")
+            listOf("City%20Park", "sports%20hall").forEach { http.newCall(Request.Builder().url("$url/api/places/$it").delete().build()).execute().close() }
+        }
+        assertEquals(Labels(listOf("park")), client.labels())
     }
 
     @Test

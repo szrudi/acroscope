@@ -48,17 +48,18 @@ data class Progress(val name: String, val index: Int, val count: Int, val done: 
 data class Outcome(val items: List<Item>, val error: String?)
 
 /**
- * Collecting: clips from the DVR's card and logs saved from a quad, copied into the pending batch of the event the
- * pilot chose. Each file is copied under a `.part` name aside, and only once it is whole is it put in its batch: the
- * batch chosen, the file renamed into its folder and put on its list in one change of the state, so a card pulled in
- * the middle leaves nothing half behind, a batch's folder holds only what its list names, and a batch closed for
- * handing in meanwhile is not joined. A collect never writes to the card; [free] is the one thing that changes it.
+ * Collecting: clips from the DVR's card and logs saved from a quad, copied into the pending batch of the place the
+ * pilot chose, which takes the day's tags and note with them. Each file is copied under a `.part` name aside, and
+ * only once it is whole is it put in its batch: the batch chosen, the file renamed into its folder and put on its
+ * list in one change of the state, so a card pulled in the middle leaves nothing half behind, a batch's folder holds
+ * only what its list names, and a batch closed for handing in meanwhile is not joined. A collect never writes to the
+ * card; [free] is the one thing that changes it.
  */
 class Collector(private val store: Store, private val clock: () -> ZonedDateTime, private val random: Random = Random.Default) {
     companion object {
         /** Room the phone keeps after a collect. */
         const val MARGIN = 256L shl 20
-        /** Event names remembered. */
+        /** Place names remembered, and tags. */
         const val RECENT = 12
         /** A copy on its way in not written to for this long was left by a process that died. */
         const val STALE_MS = 10 * 60_000L
@@ -205,12 +206,14 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 val file = File(dir, item.name)
                 if (!part.renameTo(file)) throw IOException("${item.name}: could not be put in place")
                 moved = file
-                // the event's name is remembered for the next time it is flown, the latest first
+                // the place's name is remembered for the next time it is flown, the latest first; the tags likewise
                 val recent = if (batch.event.isBlank()) s.settings.recentEvents else (listOf(batch.event) + s.settings.recentEvents).distinct().take(RECENT)
+                val recentTags = (batch.tags + s.settings.recentTags).distinctBy(Names::labelKey).take(RECENT)
                 val batches = if (s.batch(batch.id) == null) s.batches + batch else s.batches
-                s.copy(batches = batches.map { if (it.id == batch.id) it.copy(items = it.items + item) else it }, seen = if (seen == null) s.seen else s.seen + seen,
+                s.copy(batches = batches.map { if (it.id == batch.id) batch.copy(items = it.items + item) else it },
+                    seen = if (seen == null) s.seen else s.seen + seen,
                     prints = if (seen == null || item.fingerprint == null) s.prints else s.prints + Print(seen, item.fingerprint),
-                    settings = s.settings.copy(recentEvents = recent))
+                    settings = s.settings.copy(recentEvents = recent, recentTags = recentTags))
             }
         } catch (e: Exception) {
             moved?.let { f -> f.delete(); f.parentFile?.let { if (it.list().isNullOrEmpty()) it.delete() } }
@@ -219,16 +222,18 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
         return placed!!
     }
 
-    /** The pending batch a file goes to, chosen from `s`: the newest of the chosen event started today when it is
+    /** The pending batch a file goes to, chosen from `s`: the newest of the chosen place started today when it is
      *  not being handed in and, for a clip, when the clip sorts after every clip in it; else a new one. A clip that
      *  does not sort after them is another recording (the card was formatted in between): it starts a batch of its
-     *  own, later than the first, so the day's clips stay in the order they were flown. */
+     *  own, later than the first, so the day's clips stay in the order they were flown. A batch takes the
+     *  day's tags and note as they are when its file is put in; one joined, what changed in them since ([Batch.say]). */
     private fun batchFor(s: State, event: String, clip: String?): Batch {
         val now = clock()
         val today = now.toLocalDate().toString()
         val newest = s.pending.lastOrNull { it.event == event && it.createdAt.take(10) == today }
-        if (newest != null && !newest.closed && (clip == null || newest.items.none { it.kind == Kind.CLIP && it.name >= clip })) return newest
-        return Batch(Names.batchId(now.toLocalDateTime(), random), event, today, stamp())
+        if (newest != null && !newest.closed && (clip == null || newest.items.none { it.kind == Kind.CLIP && it.name >= clip }))
+            return newest.say(s.settings.tagsOn(today), s.settings.noteOn(today))
+        return Batch(Names.batchId(now.toLocalDateTime(), random), event, today, stamp()).say(s.settings.tagsOn(today), s.settings.noteOn(today))
     }
 
     private fun stamp(): String = clock().format(STAMP)

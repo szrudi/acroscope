@@ -555,16 +555,40 @@ class AdoptTest(_Prep):
         self.assertEqual(self.first_values(filed), [2.0, 3.0, 4.0])
         self.assertEqual(self.tree(self.cache / "prep"), [])
 
-    def test_the_same_dump_again_keeps_the_arms_it_has(self):
-        self.blackbox.mkdir(parents=True)
-        (self.blackbox / NAME).write_bytes(OTHER_LOG)                        # as long as the one that comes: taken for the same
-        blackbox.index_bbl(NAME)
+    def test_a_log_a_run_stopped_on_is_taken_by_the_retry_with_what_was_prepared(self):
+        """A run that stops between a log's take and its name in blackbox/ leaves the log on root's side of the
+        batch. The retry files it from there, and it is still the file that was prepared."""
         self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
         self.commit(NAME)
-        ingest.process_batch(B, log=lambda m: None)
+        with mock.patch.object(ingest, "_to_blackbox", side_effect=OSError(errno.EIO, "no")), self.assertRaises(OSError):
+            ingest.process_batch(B, log=lambda m: None)
+        self.assertEqual(self.files(self.data / "originals"), [f".ingest/{B}/logs/{NAME}"])
+        self.assertEqual(len(self.tree(self.prep())), 5)                     # a batch that failed there keeps it
+        said = []
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], [NAME])
         self.assertEqual(self.children, [])
-        self.assertEqual(self.first_values(), [102.0, 103.0, 104.0])         # the log that is filed, not the one dropped
+        self.assertIn(f"{B}: {NAME}: decoded ahead", said)
+        self.assertEqual(self.first_values(), [2.0, 3.0, 4.0])
+        self.assertEqual(self.tree(self.cache / "prep"), [])
+
+    def test_the_same_dump_again_keeps_the_arms_it_has(self):
+        """The log that is there already, byte for byte, is the one kept: another file than the one prepared, and
+        its arms are the cache's."""
+        def arms():
+            return {p.name: p.stat().st_ino for p in (self.cache / "arms" / NAME[:-4]).iterdir()}
+        self.blackbox.mkdir(parents=True)
+        (self.blackbox / NAME).write_bytes(LOG)
+        blackbox.index_bbl(NAME)
+        theirs, said = arms(), []
+        self.put(NAME, LOG)
+        prepare.prepare(DEV, B, NAME)
+        self.commit(NAME)
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], [NAME])
+        self.assertEqual(self.children, [])
+        self.assertEqual(arms(), theirs)                                     # the files that were there, not the same arms made again
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])
+        self.assertEqual(sorted(p.name for p in self.blackbox.iterdir()), [NAME])
         self.assertEqual(self.tree(self.cache / "prep"), [])
 
     def test_what_the_cache_holds_under_the_name_counts_as_without_preparing(self):

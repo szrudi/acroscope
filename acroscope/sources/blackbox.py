@@ -20,6 +20,7 @@ import struct
 from bisect import bisect_left
 from pathlib import Path
 
+from .. import config
 from ..config import BLACKBOX_DIR, NAMES_ONLY, cache
 
 logging.getLogger("orangebox").setLevel(logging.ERROR)
@@ -102,7 +103,7 @@ def rates(headers: dict) -> dict | None:
 def bbl_date(path: Path) -> str | None:
     """'2026-10-07' from BTFL_BLACKBOX_LOG_..._20261007_212530_....bbl, or None."""
     for part in path.stem.split("_"):
-        if len(part) == 8 and part.isdigit():
+        if len(part) == 8 and part.isascii() and part.isdigit():
             return f"{part[:4]}-{part[4:6]}-{part[6:]}"
     return None
 
@@ -341,6 +342,33 @@ def adopt(folder: Path, path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+_facts: dict[str, tuple] = {}     # arm_facts' answers by index file: (the file's time and size then, the answer)
+
+
+def arm_facts(name: str) -> dict[int, dict] | None:
+    """{arm: {length, craft}} of a log as the cache has it, for a list over many sessions: nothing is decoded here and
+    the .bbl need not be there. None while the cache has no index by this decoder. An answer is kept until the index
+    file changes."""
+    p = config.CACHE_DIR / "arms" / Path(name).stem / "arms.json"      # not cache(): a list makes no folders
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _facts.get(str(p))
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        idx = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    facts = None
+    if idx.get("v") == INDEX_VERSION:
+        facts = {a["index"]: {"length": a.get("length"), "craft": (a.get("headers") or {}).get("Craft name")} for a in idx.get("arms", [])}
+    _facts[str(p)] = (key, facts)
+    return facts
 
 
 def segments(name: str) -> list[dict]:

@@ -20,7 +20,7 @@ An error is `{"error": "..."}`. The status says what kind:
 
 | Route | What it gives |
 |---|---|
-| `GET /api/sessions` | The session list: counts of clips, missing clips, matches, moments. |
+| `GET /api/sessions` | The session list: each with its place, tags and note, counts of clips, missing clips, matches and moments, and [what it shows of itself](data.md#what-a-session-says-of-itself) (`duration`, `flights`, `air`, `crafts`, `moment_tags`). |
 | `GET /api/session/<s>` | The session plus its arms (from the cache) and coverage. |
 | `GET /api/session/<s>/data` | The session as stored: videos, blackbox, matches, moments. |
 | `GET /api/session/<s>/events?video=` | The detector's suggestions for a clip. |
@@ -37,6 +37,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/session/<s>/match` | `{video, bbl, arm, offset, note}`: records a match. |
 | `DELETE /api/session/<s>/match?video=&arm=` | Removes a clip's matches: all, or one arm's. |
 | `POST /api/session/<s>/note` | `{note, video?}`: the note of the session, or of one clip. |
+| `POST /api/session/<s>/describe` | `{place?, tags?, note?, date?}`: sets those named, all of them or, when one is refused, none. Answers `{session, date, place, tags, note}`: another date gives the session another key. A new place joins the places; `null` or `""` takes the place off. |
 | `POST /api/session/<s>/blackbox` | `{add: [...], remove: [...]}`: logs attached and taken out. |
 | `POST /api/session/<s>/move-log` | `{bbl, to}`: a log moved to another session. |
 
@@ -76,6 +77,14 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/devices` | `{name}`: a new device with its token, in this answer only. |
 | `DELETE /api/devices/<id>` | Revokes one. |
 | `/drop/...` | The paired devices' own door, with their token: see [The drop](drop.md#the-protocol). |
+
+## Places
+
+| Route | Body, and what it does |
+|---|---|
+| `GET /api/places` | The places in the order they were first named: `[{name, color, pos, sessions}]`. |
+| `POST /api/places` | `{name, color?}`: defines a place, or changes its colour. `{name, rename}`: another name, its sessions with it; not together with a colour. |
+| `DELETE /api/places/<name>` | Drops a place from the list. The sessions flown there keep its name. |
 
 ## Tags
 

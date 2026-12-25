@@ -23,8 +23,10 @@ object Format {
         return (listOfNotNull(if (clips > 0) count(clips, "clip") else null, if (logs > 0) count(logs, "log") else null) + bytes(items.sumOf { it.size })).joinToString(", ")
     }
 
-    /** The server's word on a batch; `filed` is the session the app shows it under, not said twice. */
-    fun status(s: ServerStatus?, filed: String? = null): String = when (s?.status) {
+    /** The server's word on a batch. Where it is filed is the line the app shows above it, so it is said only when it
+     *  is elsewhere: not `filed`, what the app shows the batch under (a place in another case is the same place), and
+     *  not `key`, the session a server from before places makes of the batch's name. */
+    fun status(s: ServerStatus?, filed: String? = null, key: String? = null): String = when (s?.status) {
         null -> "handed in"
         "pending" -> "handed in, waiting its turn"
         "running" -> "being ingested"
@@ -33,7 +35,7 @@ object Format {
             val what = listOfNotNull(if (s.clips.isNotEmpty()) count(s.clips.size, "clip") else null, if (s.logs.isNotEmpty()) count(s.logs.size, "log") else null).joinToString(", ")
             val since = listOfNotNull(if (s.gone.isNotEmpty()) count(s.gone.size, "clip") + " deleted since" else null,
                 if (s.short.isNotEmpty()) count(s.short.size, "clip") + " too short to keep" else null).joinToString(", ")
-            val here = if (what.isEmpty()) null else what + (s.session?.takeIf { it != filed }?.let { " in $it" } ?: "")
+            val here = if (what.isEmpty()) null else what + (s.where?.takeIf { !it.equals(filed, ignoreCase = true) && !(s.place == null && s.session == key) }?.let { " in $it" } ?: "")
             listOfNotNull(here, since.ifEmpty { null }).joinToString("; ").let { if (it.isEmpty()) "done" else "done: $it" }
         }
         else -> s.status

@@ -4,6 +4,7 @@ driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi'
 Needs `scripts/browser-setup.sh` once (Playwright in the venv, the browser and its libraries under ~/.cache, no
 root); skipped where the browser is not there, so the suite still runs anywhere. What a browser cannot stand in for:
 the installed app's own viewport on the phone, and how a gesture feels."""
+import datetime
 import json
 import os
 import shutil
@@ -77,7 +78,17 @@ class PlayerTest(unittest.TestCase):
                 "2026-10-16-quick": ["2026-10-16_001.mp4", "2026-10-16_002.mp4", "2026-10-16_003.mp4"],
                 "2026-10-16-two": ["2026-10-16_001.mp4", "2026-10-16_002.mp4"],
                 "2026-10-04-share": [],                                          # a real clip, made below: sharing renders it
-                "2026-10-04-sugg": ["2026-10-04_002.mp4"]}                      # a scripted arm with two attempts: suggestions
+                "2026-10-04-sugg": ["2026-10-04_002.mp4"],                      # a scripted arm with two attempts: suggestions
+                # the picker's own months (#127), which nothing else here touches
+                "2026-09-05-laps": ["2026-09-05_001.mp4", "2026-09-05_002.mp4"], "2026-09-05-evening": ["2026-09-05_003.mp4"],
+                "2026-09-12-hall": ["2026-09-12_001.mp4"], "2026-09-20": ["2026-09-20_001.mp4"], "2026-09-21": ["2026-09-21_001.mp4"],
+                "2026-09-27-edit": ["2026-09-27_001.mp4"], "2026-09-28-redate": ["2026-09-28_001.mp4"],
+                "2026-08-30-older": ["2026-08-30_001.mp4"], "2025-11-02-past": ["2025-11-02_001.mp4"],
+                # keyed by a date and an id, as a batch that names its place makes them
+                "2026-08-16-s0123456789": ["2026-08-16_001.mp4", "2026-08-16_002.mp4"], "2026-08-17-sabcdef0123": ["2026-08-17_001.mp4"]}
+    PLACED = {"2026-09-05-laps": ("park", ["race-practice"]), "2026-09-12-hall": ("sports hall", ["race-practice", "with-friends"]),
+              "2026-09-20": ("park", []), "2026-08-30-older": ("park", ["gear-test"]),
+              "2026-08-16-s0123456789": ("garden", [])}                                    # the rest say nothing of themselves yet
     SHARE = "2026-10-04-share"
     SUGG = "2026-10-04-sugg"
 
@@ -123,6 +134,15 @@ class PlayerTest(unittest.TestCase):
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 3.0, 4.0, "half roll", ["roll"])    # m01
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 6.0, 7.0, "late", ["roll"])         # m02: no arm there
         cls.api.set_match(cls.SUGG, "2026-10-04_002.mp4", "sugg.bbl", 1, 10.0)
+        for s, (place, tags) in cls.PLACED.items():
+            cls.api.describe(s, place=place, tags=tags)
+        (cls.data / "blackbox" / "laps.bbl").write_bytes(b"")                     # one flight of 2 minutes on a craft with a name
+        fake_arm(cls.root / "cache", "laps", 125.0, 10, {f"rcCommand[{i}]": (lambda t: 1200.0) for i in range(4)})
+        idx = cls.root / "cache" / "arms" / "laps" / "arms.json"
+        idx.write_text(json.dumps({**(doc := json.loads(idx.read_text())), "arms": [{**doc["arms"][0], "headers": {"Craft name": "Tiny"}}]}))
+        cls.api.set_match("2026-09-05-laps", "2026-09-05_001.mp4", "laps.bbl", 1, 1.0)
+        for t, tags in ((3.0, ["roll"]), (9.0, ["roll", "crash"])):
+            cls.api.tag("2026-09-05-laps", "2026-09-05_001.mp4", t, t + 1, "one", tags)
         cls.pw = sync_playwright().start()
         cls.browser = _browser(cls.pw)
 
@@ -134,10 +154,13 @@ class PlayerTest(unittest.TestCase):
         cls.proc.wait(5)
         cls.tmp.cleanup()
 
-    def open(self, session, size=DESKTOP):
+    def open(self, session, size=DESKTOP, now=None):
+        """The player on `session`; `now` stops the page's clock there, for what depends on today."""
         ctx = self.browser.new_context(**size)
         self.addCleanup(ctx.close)
         page = ctx.new_page()
+        if now:
+            page.clock.set_fixed_time(now)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         self.addCleanup(lambda: self.assertEqual(errors, [], "script errors on the page"))
@@ -151,7 +174,7 @@ class PlayerTest(unittest.TestCase):
         return page.evaluate("""() => {
           const h = document.querySelector('header').getBoundingClientRect(), k = document.querySelector('header .keys');
           const r = k.getBoundingClientRect(), st = document.getElementById('status').getBoundingClientRect();
-          const prev = document.getElementById('renameSession').getBoundingClientRect();
+          const prev = document.querySelector('header .hbtns').getBoundingClientRect();
           return {shown: r.width > 0, inside: r.right <= Math.min(h.right, innerWidth) + 0.5, header: h.width, inner: innerWidth, clear: r.left >= prev.right, status: st.width};
         }""")
 
@@ -160,13 +183,13 @@ class PlayerTest(unittest.TestCase):
         has plenty of space, and a fixed 1400 px breakpoint hid them there; he wants them down to 1100. A status
         message comes first: while there is one it keeps 160 px and the hints step aside. Where they show, nothing
         spills off the window or overlaps, at any width."""
-        page = self.open("2026-10-09-attick-is-the-limit", {"viewport": {"width": 1100, "height": 900}})
+        page = self.open("2026-10-09-attick-is-the-limit", {"viewport": {"width": 1050, "height": 900}})
         status = lambda text: page.evaluate("t => { $('#status').textContent = t }", text)
         page.wait_for_timeout(100)
         self.assertEqual(self.keys_in_header(page)["shown"], not page.evaluate("() => $('#status').textContent.trim()"))
         status("")                                                    # these clips never probe: "probing clips…" stays
         page.wait_for_timeout(100)
-        self.assertTrue(self.keys_in_header(page)["shown"])          # the longest session label at 1100: they fit
+        self.assertTrue(self.keys_in_header(page)["shown"])          # a long session label at 1050: they fit
         for msg in ("", "decoding blackbox in the background, arms appear when done…"):
             status(msg)
             for width in range(900, 1501, 50):
@@ -179,22 +202,25 @@ class PlayerTest(unittest.TestCase):
                         self.assertTrue(k["inside"] and k["clear"], k)             # nothing overlaps, nothing spills
                         if msg:
                             self.assertGreaterEqual(k["status"], 160, k)           # the message keeps its room
-                    if width >= (1100 if not msg else 1400):
+                    if width >= (1050 if not msg else 1100):
                         self.assertTrue(k["shown"], k)
-                    if width <= 1050:
+                    if width <= 1000 or (msg and width <= 1050):                  # the phone's layout has none; a message keeps its room
                         self.assertFalse(k["shown"], k)
-        page.set_viewport_size({"width": 1100, "height": 900})
-        status("decoding blackbox in the background, arms appear when done…")         # a message at 1100: they step aside
+        page.set_viewport_size({"width": 1050, "height": 900})
+        status("decoding blackbox in the background, arms appear when done…")         # a message at 1050: they step aside
         page.wait_for_timeout(100)
         self.assertFalse(self.keys_in_header(page)["shown"])
         status("")                                                                    # and come back when it clears
         page.wait_for_timeout(100)
         self.assertTrue(self.keys_in_header(page)["shown"])
         # the session list's label growing after the first look (it is empty when the page starts)
-        page.evaluate("() => { $('#session').options[0].textContent += ' · and a much longer label than any session has'.repeat(3) }")
+        page.evaluate("() => { $('#session .lbl').textContent += ' · and a much longer label than any session has'.repeat(3) }")
         page.wait_for_timeout(100)
         k = self.keys_in_header(page)
         self.assertTrue(not k["shown"] or k["inside"], k)
+        self.assertLessEqual(k["header"], k["inner"], k)                             # the label is cut short, the header stays the window's
+        cut = page.evaluate("() => { const l = $('#session .lbl').getBoundingClientRect(), b = $('#session').getBoundingClientRect(); return [l.right, b.right, b.width]; }")
+        self.assertTrue(cut[0] <= cut[1] and cut[2] <= 440.5, cut)                      # inside its button, which stops growing at 440 px
 
     def test_no_key_hints_on_a_phone(self):
         page = self.open("2026-10-13-phone", PHONE)
@@ -1292,11 +1318,15 @@ class PlayerTest(unittest.TestCase):
         self.assertFalse((self.root / "cache" / "share-preview" / pid).exists())
 
     def test_rename_onto_an_existing_session_merges(self):
-        """#16: ✎ with the name of another session asks, then merges into it and opens it."""
+        """#16: a rename (the session's ✎ in the picker, then "rename or merge…") onto the name of another session
+        asks, then merges into it and opens it."""
         page = self.open("2026-10-11-unsorted")
         asked = []
         page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
-        page.click("#renameSession")
+        page.click("#session")
+        page.click(".pk-row[data-s='2026-10-11-unsorted'] .pk-edit")
+        page.click("#pkRename")
+        self.assertTrue(page.is_hidden("#picker"))                                    # the question has the screen
         page.fill("#askInput", "2026-10-11-bea")
         page.click("#askOk")
         page.wait_for_function("() => S.session === '2026-10-11-bea'")
@@ -1305,7 +1335,1062 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(sorted(v["file"] for v in self.api.load("2026-10-11-bea")["videos"]),
                          ["2026-10-11_001.mp4", "2026-10-11_002.mp4", "2026-10-11_005.mp4"])
         self.assertNotIn("2026-10-11-unsorted", [s["session"] for s in self.api.sessions()])
-        self.assertEqual(page.eval_on_selector("#session", "s => s.value"), "2026-10-11-bea")
+        self.assertEqual(page.get_attribute("#session", "data-session"), "2026-10-11-bea")
+
+    # ---- the session picker (#127) --------------------------------------------------------------------------------
+
+    NOW = datetime.datetime(2026, 10, 20, 12)                          # the picker's today: a session of another year says its year
+
+    def pick(self, session, size=DESKTOP, now=NOW):
+        page = self.open(session, size, now)
+        page.click("#session")
+        page.wait_for_selector("#picker:not([hidden])")
+        return page
+
+    def rows(self, page):
+        """The picker's list as it reads."""
+        return page.evaluate("""() => [...document.querySelectorAll('#pkList .pk-row')].map(r => ({
+          s: r.dataset.s, place: r.querySelector('.pk-place').textContent, tags: [...r.querySelectorAll('.pk-tag')].map(t => t.textContent),
+          facts: r.querySelector('.pk-facts').textContent, moments: r.querySelector('.pk-mom')?.textContent || '',
+          sel: r.classList.contains('sel'), open: r.classList.contains('open')}))""")
+
+    def color(self, place=None, page=None):
+        """A place's colour as a browser reports one; without a place, the grey of a session that has none."""
+        if place is None:
+            return page.evaluate("() => { const i = document.createElement('i'); i.style.background = 'var(--dim)'; document.body.append(i); "
+                                 "const c = getComputedStyle(i).backgroundColor; i.remove(); return c; }")
+        c = next(p["color"] for p in self.api.places() if p["name"] == place).lstrip("#")
+        return "rgb(%d, %d, %d)" % tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+    def test_the_header_says_the_session(self):
+        """Where the dropdown was: a button that says the open session's day, its place and its tags, with a dot in
+        the place's colour. A session with no place yet goes by what its key says after the date, one with nothing
+        there by its day. The phone has room for the day and a short place: the weekday, another year and the tags are
+        left out there, and a longer place is cut short, never the header widened."""
+        shown = """() => [...$('#session .lbl').childNodes].filter(n => n.nodeType === 3 || getComputedStyle(n).display !== 'none').map(n => n.textContent).join('')"""
+        dot = "() => getComputedStyle($('#session .pdot')).backgroundColor"
+        later = datetime.datetime(2027, 1, 2, 12)
+        for session, now, wide, narrow, place in (
+                ("2026-09-05-laps", self.NOW, "Sat 5 Sep · park · race-practice", "5 Sep · park", "park"),
+                ("2026-09-12-hall", self.NOW, "Sat 12 Sep · sports hall · race-practice, with-friends", "12 Sep · sports hall", "sports hall"),
+                ("2026-09-05-evening", self.NOW, "Sat 5 Sep · evening", "5 Sep · evening", None),
+                ("2026-09-21", self.NOW, "Mon 21 Sep", "21 Sep", None),
+                ("2026-08-16-s0123456789", self.NOW, "Sun 16 Aug · garden", "16 Aug · garden", "garden"),
+                ("2026-08-17-sabcdef0123", self.NOW, "Mon 17 Aug", "17 Aug", None),                          # an id is no name
+                ("2025-11-02-past", self.NOW, "Sun 2 Nov 2025 · past", "2 Nov · past", None),                # another year than today's
+                ("2026-09-05-laps", later, "Sat 5 Sep 2026 · park · race-practice", "5 Sep · park", "park")):    # as this one is come January
+            with self.subTest(session=session, now=now.year):
+                page = self.open(session, now=now)
+                self.assertEqual(page.evaluate(shown), wide)
+                self.assertEqual(page.evaluate(dot), self.color(place, page))
+                self.assertEqual(page.get_attribute("#session", "data-session"), session)
+                self.assertIn(session, page.get_attribute("#session", "title"))          # the key is a hover away
+                page = self.open(session, PHONE, now)
+                self.assertEqual(page.evaluate(shown), narrow)
+                page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+                box = page.evaluate("""() => { const l = $('#session .lbl'), r = q => document.querySelector(q).getBoundingClientRect();
+                    return {text: [l.scrollWidth, l.clientWidth], head: r('header').height, btn: r('#session').toJSON(), status: r('#status').width, gear: r('#toConfig').right,
+                            lbl: l.getBoundingClientRect().right}; }""")
+                if place == "park" or session == "2026-09-21":
+                    self.assertLessEqual(box["text"][0], box["text"][1], box)             # nothing of it cut off
+                self.assertLessEqual(box["lbl"], box["btn"]["right"], box)                # a longer one ends inside its button
+                self.assertLessEqual(box["btn"]["right"], box["gear"], box)
+                self.assertLessEqual(box["head"], 50, box)                                # one row still
+                self.assertLessEqual(box["gear"], 412, box)
+                self.assertGreaterEqual(box["status"], 45, box)                           # a flash ("clip 002") still has its place
+
+    def test_the_picker_opens_on_the_sessions_month(self):
+        """The button opens the picker under the header: the open session's month as a calendar, Monday first, a
+        dot a session in its place's colour; beside it (under it on the phone) that month's sessions, newest first,
+        each with its place or what its key says, its tags and what was counted. Nothing spills at either size."""
+        for size, name in ((DESKTOP, "desktop"), (PHONE, "phone")):
+            with self.subTest(size=name):
+                page = self.pick("2026-09-12-hall", size)
+                self.assertEqual(page.inner_text("#pkMonth"), "September 2026")
+                self.assertEqual(page.get_attribute("#session", "aria-expanded"), "true")
+                days = page.evaluate("""() => [...document.querySelectorAll('#pkGrid .pk-day')].map(d => ({n: d.textContent.trim(), out: d.classList.contains('out'),
+                    sel: d.classList.contains('sel'), btn: d.tagName === 'BUTTON', dots: [...d.querySelectorAll('.dots i')].map(i => getComputedStyle(i).backgroundColor)}))""")
+                self.assertEqual(len(days), 42)                                           # six weeks whatever the month
+                self.assertEqual([d["n"] for d in days if not d["out"]], [str(n) for n in range(1, 31)])
+                self.assertEqual([d["out"] for d in days[:2]], [True, False])             # 1 September 2026 is a Tuesday
+                by = {d["n"]: d for d in days if not d["out"]}
+                self.assertEqual(by["5"]["dots"], [self.color(None, page), self.color("park")])      # two sessions that day, one without a place
+                self.assertEqual(by["12"]["dots"], [self.color("sports hall")])
+                self.assertEqual([n for n, d in by.items() if d["sel"]], ["12"])
+                self.assertEqual([n for n, d in by.items() if d["btn"]], ["5", "12", "20", "21", "27", "28"])   # a day without a session is no button
+                rows = {r["s"]: r for r in self.rows(page)}
+                month = sorted((s["session"] for s in self.api.sessions() if s["session"].startswith("2026-09")), reverse=True)
+                self.assertEqual(list(rows), month)
+                self.assertEqual(page.inner_text("#pkFacts"), f"{len(month)} sessions · 2 min flown")
+                hall, laps = rows["2026-09-12-hall"], rows["2026-09-05-laps"]
+                self.assertEqual((hall["place"], hall["tags"], hall["facts"], hall["sel"], hall["open"]),
+                                 ("sports hall", ["race-practice", "with-friends"], "1 clip", True, True))
+                self.assertEqual((laps["place"], laps["tags"], laps["facts"], laps["moments"], laps["sel"], laps["open"]),
+                                 ("park", ["race-practice"], "2 clips · 1 flight · 2 min · Tiny", "2 roll · 1 crash", False, False))
+                self.assertEqual((rows["2026-09-05-evening"]["place"], rows["2026-09-21"]["place"]), ("evening", "no place"))
+                box = page.evaluate("""() => { const r = q => document.querySelector(q).getBoundingClientRect().toJSON(), w = q => { const e = document.querySelector(q); return [e.scrollWidth, e.clientWidth]; };
+                    return {picker: r('#picker'), cal: r('.pk-cal'), list: r('#pkList'), head: r('header'), day: r('button.pk-day'), nav: r('#pkPrev'), edit: r('.pk-edit'), chip: r('.pk-chip'),
+                            chips: r('#pkChips'), widths: ['.pk-cal', '#pkList', '#pkGrid', '#pkYear', '.pk-nav'].map(w),
+                            rows: [...document.querySelectorAll('.pk-row, .pk-edit')].map(x => x.getBoundingClientRect().right), inner: [innerWidth, innerHeight]}; }""")
+                self.assertAlmostEqual(box["picker"]["top"], box["head"]["bottom"], delta=1, msg=box)
+                self.assertLessEqual(box["picker"]["right"], box["inner"][0], box)
+                self.assertLessEqual(box["picker"]["bottom"], box["inner"][1], box)
+                for sw, cw in box["widths"]:
+                    self.assertLessEqual(sw, cw, box)                                     # nothing spills sideways
+                self.assertTrue(all(x <= box["list"]["right"] for x in box["rows"]), box)
+                if size is PHONE:
+                    self.assertEqual((box["picker"]["left"], box["picker"]["width"]), (0, 412), box)
+                    self.assertAlmostEqual(box["picker"]["bottom"], 927, delta=1, msg=box)   # the whole screen under the header
+                    self.assertLessEqual(box["cal"]["bottom"], box["list"]["top"] + 1, box)  # the calendar, then the list
+                    self.assertGreaterEqual(box["list"]["height"], 380, box)                # room for five sessions
+                    for k in ("day", "nav", "edit", "chip"):                                # a thumb's worth each
+                        self.assertGreaterEqual(min(box[k]["width"], box[k]["height"]), 40, (k, box))
+                    self.assertLessEqual(box["chips"]["height"], 50, box)                   # the chips in one row that scrolls
+                else:
+                    self.assertGreaterEqual(box["list"]["left"], box["cal"]["right"] - 1, box)   # the list beside the calendar
+                    self.assertGreaterEqual(box["list"]["width"], 500, box)
+
+    def test_a_day_marks_its_session_and_a_row_opens_it(self):
+        """A day on the calendar moves the mark to its session and shows the row, a second press goes to the day's
+        next one; nothing is opened by that. A row opens its session and closes the picker."""
+        page = self.pick("2026-09-12-hall")
+        sel = lambda: [r["s"] for r in self.rows(page) if r["sel"]]
+        day = lambda d: page.click(f"#pkGrid button.pk-day[data-d='{d}']")
+        day("2026-09-20")
+        self.assertEqual(sel(), ["2026-09-20"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('.pk-day.sel')].map(d => d.dataset.d)"), ["2026-09-20"])
+        self.assertEqual(page.evaluate("() => [S.session, PK.open]"), ["2026-09-12-hall", True])
+        self.assertEqual([r["s"] for r in self.rows(page) if r["open"]], ["2026-09-12-hall"])      # the one on screen is still said
+        for want in ("2026-09-05-evening", "2026-09-05-laps", "2026-09-05-evening"):                 # the day's first, its next, and round
+            day("2026-09-05")
+            self.assertEqual(sel(), [want])
+        page.click(".pk-row[data-s='2026-09-05-laps'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-05-laps'")
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 5 Sep · park · race-practice")
+        page.wait_for_function("() => new URL(location).searchParams.get('session') === '2026-09-05-laps'")   # a reload comes back here
+        self.assertEqual(page.evaluate("() => localStorage.getItem('acro.session')"), "2026-09-05-laps")
+        # a month with more sessions than the list shows at once: the day's row is brought into view
+        page = self.pick("2026-10-16-swipe")
+        day("2026-10-04")
+        box = page.evaluate("() => { const r = document.querySelector('.pk-row.sel').getBoundingClientRect(), l = $('#pkList').getBoundingClientRect(); return [r.top, r.bottom, l.top, l.bottom, $('#pkList').scrollTop]; }")
+        self.assertTrue(box[0] >= box[2] - 1 and box[1] <= box[3] + 1 and box[4] > 0, box)
+        dots = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('#pkGrid button.pk-day')].map(d => [d.dataset.d, d.querySelectorAll('.dots i').length]))")
+        self.assertEqual((dots["2026-10-04"], dots["2026-10-16"]), (2, 3))               # six sessions on the 16th: three dots say "several"
+
+    def test_a_key_of_a_date_and_an_id_is_not_shown_for_a_name(self):
+        """#127: the session a batch that named its place made has a key of its date and an id. The id is nowhere
+        shown as if it were a name: the picker says the place, or that there is none; the inbox says the day and
+        the place; the questions that take a session offer those words and take them for the key."""
+        placed, bare = "2026-08-16-s0123456789", "2026-08-17-sabcdef0123"
+        page = self.pick(placed)
+        rows = {r["s"]: r for r in self.rows(page)}
+        self.assertEqual((rows[placed]["place"], rows[bare]["place"]), ("garden", "no place"))
+        page.keyboard.press("Escape")
+        from acroscope.store.db import Db
+        db = Db(self.root / "t.db")
+        made = {"20260816-120000-idky": placed, "20260817-120000-idkb": bare, "20260905-120000-oldk": "2026-09-05-laps",
+                "20260818-120000-late": "2026-08-18-s5555555555"}                        # the last one's session came after the page's list
+        for b, s in made.items():
+            db.set_batch(b, status="done", session=s, result={"clips": [], "logs": []})
+        db.ensure_session("2026-08-18-s5555555555")
+        db.describe("2026-08-18-s5555555555", place="garden")
+        self.addCleanup(lambda: db.c.execute("DELETE FROM sessions WHERE name = '2026-08-18-s5555555555'"))
+        said = page.evaluate("""async () => { await renderInbox();
+          return Object.fromEntries([...document.querySelectorAll('#inbox .batch')].map(e => [e.querySelector('.id').textContent, e.querySelector('b')?.textContent])); }""")
+        self.assertEqual({b: said[b] for b in made}, {"20260816-120000-idky": "2026-08-16 · garden", "20260817-120000-idkb": "2026-08-17 · no place",
+                                                      "20260905-120000-oldk": "2026-09-05-laps", "20260818-120000-late": "2026-08-18 · garden"})
+        # the questions: the others by what they say, and those words taken for the key
+        page.click(".clip .mv")
+        page.wait_for_function("() => $('#askbox').classList.contains('open')")
+        self.assertEqual(page.input_value("#askInput"), "2026-08-16 · garden")            # this session, as it is said
+        page.keyboard.press("Escape")
+        page.evaluate("() => { window.ALL = SESSIONS; SESSIONS = SESSIONS.filter(x => x.session <= '2026-08-17-z'); }")     # as if these were the latest
+        page.click(".clip .mv")
+        self.assertIn("(existing: 2026-08-17 · no place, ", page.inner_text("#askLabel"))   # the others too: no id
+        self.assertNotRegex(page.inner_text("#askLabel"), r"-s[0-9a-f]{10}")
+        self.assertEqual(page.evaluate("() => [sessionFrom('2026-08-17 · No place'), sessionFrom(' 2026-08-16 ·  GARDEN '), sessionFrom('2026-08-17'), sessionFrom('2026-09-05-Laps'), sessionFrom('2026-09-30-new')]"),
+                         [bare, placed, "2026-08-17", "2026-09-05-Laps", "2026-09-30-new"])     # a plain day, and a name in another case, are what was typed
+        # two of one day and place are told apart, and each leads back to its own
+        self.assertEqual(page.evaluate("""() => { const all = SESSIONS; SESSIONS = all.concat([{session: '2026-08-16-s9999999999', place: 'garden'}]);
+          const r = ['2026-08-16-s0123456789', '2026-08-16-s9999999999'].map(k => [sessionSays(k), sessionFrom(sessionSays(k))]); SESSIONS = all; return r; }"""),
+                         [["2026-08-16 · garden", placed], ["2026-08-16 · garden (2)", "2026-08-16-s9999999999"]])
+        # whatever the places are called: every session has words of its own, and they lead back to it
+        self.assertEqual(page.evaluate("""() => { const all = SESSIONS, places = ['park', 'park', 'park (2)', 'Park', 'a b', 'a  b', 'no place', null];
+          SESSIONS = places.map((place, i) => ({session: `2026-07-01-s000000000${i}`, place}));
+          const wrong = SESSIONS.filter(x => sessionFrom(sessionSays(x.session)) !== x.session).map(x => x.place), one = new Set(SESSIONS.map(x => norm(sessionSays(x.session)))).size;
+          SESSIONS = all; return [wrong, one, sessionSays('2026-07-01-s0000000009')]; }"""), [[], 8, "2026-07-01"])
+        page.evaluate("() => { SESSIONS = ALL; }")
+        page.fill("#askInput", "2026-08-17 · no place")
+        page.click("#askOk")
+        page.wait_for_function("() => S.videos.length === 1 && !$('#askbox').classList.contains('open')")     # the clip left this session
+        self.assertEqual(len(self.api.load(bare)["videos"]), 2)
+        self.assertNotIn("2026-08-17", [s["session"] for s in self.api.sessions()])        # no session by the words typed
+        self.api.move_clip(bare, "2026-08-16_001.mp4", placed)
+
+    def test_the_questions_say_an_id_keyed_session_in_words(self):
+        """Moving a log, taking one out, renaming and merging: each says the day and the place, and takes them."""
+        a, b, c = "2026-07-11-s0000000001", "2026-07-11-s0000000002", "2026-07-12-s0000000003"
+        for s, place in ((a, "garden"), (b, "park"), (c, "")):
+            (self.data / "videos" / s).mkdir(parents=True)
+            self.api.refresh(s, probe_videos=False)
+            if place:
+                self.api.describe(s, place=place)
+        self.api.attach(a, self.LOG_A)
+        self.api.attach(a, self.LOG_B)
+        page = self.open_logs(a)
+        asked = []
+        page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+        page.click(f"[data-lmv='{self.LOG_A}']")
+        self.assertEqual(page.input_value("#askInput"), "2026-07-11 · garden")
+        page.fill("#askInput", "2026-07-11 · park")
+        page.click("#askOk")
+        page.wait_for_function("() => /moved to 2026-07-11 · park$/.test($('#status').textContent)")
+        self.assertEqual(self.api.load(b)["blackbox"], [self.LOG_A])
+        page.click(f"[data-lrm='{self.LOG_B}']")
+        page.wait_for_function("() => /taken out of 2026-07-11 · garden$/.test($('#status').textContent)")
+        self.assertIn("out of 2026-07-11 · garden?", asked[-1])
+
+        def rename(page, to):
+            page.evaluate("() => { renameSession(); }")
+            page.wait_for_function("() => $('#askbox').classList.contains('open')")
+            was = page.input_value("#askInput")
+            page.fill("#askInput", to)
+            page.click("#askOk")
+            return was
+        self.assertEqual(rename(page, "2026-07-11 · park"), "2026-07-11 · garden")
+        page.wait_for_function(f"() => S.session === '{b}'")
+        self.assertIn("2026-07-11 · park exists. Merge 2026-07-11 · garden into it?", asked[-1])
+        self.assertNotRegex(" ".join(asked), r"-s[0-9a-f]{10}")
+        page = self.open(c)
+        self.assertEqual(rename(page, "2026-07-12"), "2026-07-12 · no place")                 # to its plain day
+        page.wait_for_function("() => S.session === '2026-07-12'")
+        rename(page, "2026-07-12-mill")
+        page.wait_for_function("() => S.session === '2026-07-12-mill'")
+        rename(page, "2026-07-12-Mill")                                                       # only its case
+        page.wait_for_function("() => S.session === '2026-07-12-Mill'")
+
+    def test_the_picker_asks_again_when_it_opens(self):
+        """The list is the server's as of the press that opens the picker, not as of the page's load: what an ingest
+        or another tab changed since is there. A form already being filled in is not redrawn by that answer."""
+        s = "2026-09-27-edit"
+        self.addCleanup(lambda: self.api.describe(s, tags=[]))
+        page = self.open(s)
+        self.api.describe(s, tags=["late"])
+        page.click("#session")
+        page.wait_for_function("() => [...document.querySelectorAll(`.pk-row[data-s='2026-09-27-edit'] .pk-tag`)].some(t => t.textContent === 'late')")
+        page.keyboard.press("Escape")
+        self.api.describe(s, tags=["later"])
+        page.evaluate("() => { pkOpen(); PK.edit = PK.sel; pkRender(); $('#pkPlace').value = 'typed'; }")     # the form is open before the answer is here
+        page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').tags.includes('later')")
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value]"), ["typed", "late"])
+
+    def test_chips_filter_over_all_months(self):
+        """A place's chip (and a tag's) says how many sessions have it and narrows the list to them, whatever their
+        month, under a heading a month; the calendar keeps its month and dims the dots that do not fit."""
+        page = self.pick("2026-09-12-hall")
+        chips = lambda: page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#pkChips .pk-chip')].map(c =>
+            [(c.dataset.place !== undefined ? 'place:' : 'tag:') + (c.dataset.place ?? c.dataset.tag), [+c.querySelector('.n').textContent, c.getAttribute('aria-pressed')]]))""")
+        keys = lambda: [r["s"] for r in self.rows(page)]
+        month = keys()
+        c = chips()
+        self.assertEqual((c["place:park"], c["place:sports hall"], c["tag:race-practice"]), ([3, "false"], [1, "false"], [2, "false"]))
+        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#pkChips [data-place=park] .pdot')).backgroundColor"), self.color("park"))
+        page.click("#pkChips [data-place='park']")
+        self.assertEqual(chips()["place:park"], [3, "true"])
+        self.assertEqual(keys(), ["2026-09-20", "2026-09-05-laps", "2026-08-30-older"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkList .pk-h')].map(h => h.textContent)"),
+                         ["September 2026 · 2 sessions", "August 2026 · 1 session"])
+        self.assertEqual(page.inner_text("#pkMonth"), "September 2026")
+        dots = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#pkGrid button.pk-day')].map(d =>
+            [d.dataset.d.slice(8), [...d.querySelectorAll('.dots i')].map(i => getComputedStyle(i).opacity)]))""")
+        self.assertEqual((dots["05"], dots["12"], dots["20"]), (["0.25", "1"], ["0.25"], ["1"]))
+        page.click("#pkGrid button.pk-day[data-d='2026-09-05']")                       # a day under a filter: the session that fits
+        self.assertEqual([r["s"] for r in self.rows(page) if r["sel"]], ["2026-09-05-laps"])
+        page.click("#pkChips [data-tag='race-practice']")                                # both: at the park and race practice
+        self.assertEqual(keys(), ["2026-09-05-laps"])
+        page.click("#pkChips [data-place='park']")                                       # the place off again: the tag alone
+        self.assertEqual(keys(), ["2026-09-12-hall", "2026-09-05-laps"])
+        page.click("#pkChips [data-place='sports hall']")
+        page.click("#pkChips [data-tag='race-practice']")
+        page.click("#pkChips [data-tag='gear-test']")                                    # nothing in the hall was a gear test
+        self.assertEqual((keys(), page.inner_text("#pkList")), ([], "no session fits"))
+        page.click("#pkChips [data-tag='gear-test']")
+        page.click("#pkChips [data-place='sports hall']")
+        self.assertEqual(keys(), month)                                                   # no chip on: the month again
+        self.assertEqual(set(v[1] for v in chips().values()), {"false"})
+
+    def test_the_months_turn_and_the_year_jumps(self):
+        """‹ and › (and the arrow keys) turn the month, over a year's end too. The strip above is the year, a square
+        a day in its place's colour: a square turns to its month and marks its session, a month's letter turns to it."""
+        page = self.pick("2026-09-12-hall")
+        month = lambda: page.inner_text("#pkMonth")
+        page.click("#pkPrev")
+        self.assertEqual(month(), "August 2026")
+        self.assertIn("2026-08-30-older", [r["s"] for r in self.rows(page)])
+        page.click("#pkPrev")
+        self.assertEqual((month(), page.inner_text("#pkFacts"), page.inner_text("#pkList")), ("July 2026", "no sessions", "no session in this month"))
+        page.click("#pkNext")
+        page.keyboard.press("ArrowRight")
+        self.assertEqual(month(), "September 2026")
+        page.keyboard.press("ArrowLeft")
+        self.assertEqual(month(), "August 2026")
+        for _ in range(5):
+            page.click("#pkNext")
+        self.assertEqual((month(), page.evaluate("() => $('#pkYearHead').textContent")), ("January 2027", "2027no sessions"))
+        self.assertEqual(page.evaluate("() => document.querySelectorAll('#pkYear i.has').length"), 0)
+        page.click("#pkPrev")
+        self.assertEqual(month(), "December 2026")
+        all_ = self.api.sessions()
+        year = page.evaluate("""() => { const d = [...document.querySelectorAll('#pkYear i[data-d]')], y = $('#pkYear'), m = $('#pkYearMonths');
+            return {n: d.length, lead: document.querySelectorAll('#pkYear i.x').length, has: d.filter(i => i.classList.contains('has')).map(i => i.dataset.d),
+                    cur: d.filter(i => i.classList.contains('cur')).map(i => i.dataset.d.slice(5, 7)), hall: getComputedStyle(y.querySelector('[data-d="2026-09-12"]')).backgroundColor,
+                    side: getComputedStyle(y.querySelector('[data-d="2026-09-12"]')).width, w: [y.scrollWidth, y.clientWidth, m.scrollWidth, m.clientWidth],
+                    letters: [...m.children].map(s => s.textContent).join(''), lit: m.querySelector('.cur').dataset.m}; }""")
+        self.assertEqual((year["n"], year["lead"]), (365, 3))                            # 1 January 2026 is a Thursday
+        self.assertEqual(year["has"], sorted({s["date"] for s in all_ if s["date"].startswith("2026")}))
+        self.assertEqual((set(year["cur"]), len(year["cur"]), year["lit"]), ({"12"}, 31, "11"))    # the month on the calendar, lit
+        self.assertEqual(year["hall"], self.color("sports hall"))
+        self.assertGreaterEqual(float(year["side"][:-2]), 4, year)                       # a square one can see
+        self.assertTrue(year["w"][0] <= year["w"][1] and year["w"][2] <= year["w"][3], year)
+        self.assertEqual(year["letters"], "JFMAMJJASOND")
+        days = len({s["date"] for s in all_ if s["date"].startswith("2026")})
+        self.assertEqual(page.inner_text("#pkYearHead span"), f"{sum(s['date'].startswith('2026') for s in all_)} sessions on {days} days")
+        page.click("#pkYear i[data-d='2026-08-30']")
+        self.assertEqual((month(), [r["s"] for r in self.rows(page) if r["sel"]]), ("August 2026", ["2026-08-30-older"]))
+        page.click("#pkYear i[data-d='2026-03-10']")                                     # a day nothing was flown: its month all the same
+        self.assertEqual(month(), "March 2026")
+        page.click("#pkYearMonths span[data-m='9']")
+        self.assertEqual(month(), "October 2026")
+        # today is the pilot's day, not Greenwich's: half past midnight in Amsterdam is still the day before there
+        night = {**DESKTOP, "timezone_id": "Europe/Amsterdam"}
+        page = self.pick("2026-10-13-phone", night, datetime.datetime(2026, 10, 20, 22, 30, tzinfo=datetime.timezone.utc))
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('.pk-day.today')].map(d => d.textContent.trim())"), ["21"])
+
+    def test_a_press_between_the_years_squares_lands_on_a_day(self):
+        """The year's squares leave no dead ground between them: a press on the gap beside a square or under it is a
+        press on a day, at the desktop's size and at the phone's. The hand shows where a press does something: over a
+        day, not over the blank squares before the year's first."""
+        for size in (DESKTOP, PHONE):
+            with self.subTest(width=size["viewport"]["width"]):
+                page = self.pick("2026-09-12-hall", size)
+                got = page.evaluate("""() => {
+                    const sq = d => document.querySelector(`#pkYear i[data-d="${d}"]`), box = d => sq(d).getBoundingClientRect();
+                    const at = (x, y) => { const e = document.elementFromPoint(x, y); return e.dataset.d || e.id || e.tagName; };
+                    const a = box('2026-01-01'), z = box('2026-12-31'), mon = box('2026-03-09'), sun = box('2026-03-15'), l = box('2026-03-10'), r = box('2026-03-17');
+                    const row = [], col = [];
+                    for (let x = a.left + .25; x < z.right; x += .5) row.push(at(x, (a.top + a.bottom) / 2));          // along the Thursdays: a day in every week of 2026
+                    for (let y = mon.top + .25; y < sun.bottom; y += .5) col.push(at((mon.left + mon.right) / 2, y));  // down one week, Monday to Sunday
+                    return {row: [...new Set(row)], col: [...new Set(col)], gap: [r.left - l.right, (l.right + r.left) / 2, (l.top + l.bottom) / 2],
+                            hand: [getComputedStyle(sq('2026-03-10')).cursor, getComputedStyle(document.querySelector('#pkYear i.x')).cursor]}; }""")
+                thursdays = [(datetime.date(2026, 1, 1) + datetime.timedelta(weeks=w)).isoformat() for w in range(53)]
+                self.assertEqual(got["row"], thursdays)                                  # every point of the row is a day's, in order
+                self.assertEqual(got["col"], [f"2026-03-{d:02d}" for d in range(9, 16)])
+                self.assertGreater(got["gap"][0], 0.5, got)                              # there is a gap to press on
+                page.mouse.click(got["gap"][1], got["gap"][2])                           # between 10 and 17 March
+                self.assertEqual(page.inner_text("#pkMonth"), "March 2026")
+                self.assertEqual(got["hand"][0], "pointer")
+                self.assertNotEqual(got["hand"][1], "pointer")
+
+    def test_the_picker_closes_and_holds_the_players_keys(self):
+        """Escape, the button again and a press beside the picker close it, and nothing was opened. While it is
+        open the player's keys wait."""
+        page = self.pick("2026-09-12-hall")
+        sticks = lambda: page.evaluate("() => $('#sticksBtn').classList.contains('on')")
+        was = sticks()
+        page.keyboard.press("s")
+        self.assertEqual(sticks(), was)
+        page.keyboard.press("Escape")
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        page.keyboard.press("s")
+        self.assertEqual(sticks(), not was)                                               # and act again once it is closed
+        page.click("#session")
+        self.assertTrue(page.is_visible("#picker"))
+        page.click("#session")
+        self.assertTrue(page.is_hidden("#picker"))
+        page.click("#session")
+        page.mouse.click(1300, 700)                                                       # beside the picker
+        self.assertTrue(page.is_hidden("#picker") and page.is_hidden("#pkShade"))
+        self.assertEqual(page.evaluate("() => S.session"), "2026-09-12-hall")
+
+    def test_edit_a_session_in_the_picker(self):
+        """A row's ✎ turns it into a form: the place (the pilot's places to choose from, a new one by typing it), the
+        tags (typed, or the known ones pressed), the note and the date. Save stores them and the list, the chips and
+        the header follow; what the server refuses is said and nothing is stored; cancel leaves all as it was."""
+        s = "2026-09-27-edit"
+        def tidy():
+            self.api.describe(s, place=None, tags=[])
+            self.api.set_note(s, "")
+            if any(p["name"] == "field" for p in self.api.places()):
+                self.api.delete_place("field")
+        self.addCleanup(tidy)
+        page = self.pick(s)
+        edit = lambda: page.click(f".pk-row[data-s='{s}'] .pk-edit")
+        row = lambda: next(r for r in self.rows(page) if r["s"] == s)
+        edit()
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value, $('#pkNote').value, $('#pkDate').value, document.activeElement.id]"),
+                         ["", "", "", "2026-09-27", "pkPlace"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkPlaces option')].map(o => o.value)"), [p["name"] for p in self.api.places()])
+        self.assertEqual(page.evaluate("() => document.querySelectorAll('.pk-ed').length + document.querySelectorAll(`.pk-row[data-s='2026-09-27-edit']`).length"), 1)
+        page.fill("#pkPlace", "field, north")                                             # a comma: the server's rule, said here
+        page.click("#pkSave")
+        page.wait_for_function("() => $('#pkErr').textContent")
+        self.assertIn("without a comma", page.inner_text("#pkErr"))
+        self.assertNotIn("Error:", page.inner_text("#pkErr"))
+        self.assertIsNone(self.api.load(s)["place"])
+        self.assertEqual(page.input_value("#pkPlace"), "field, north")                    # what was typed is still there to mend
+        page.fill("#pkPlace", "field")
+        page.fill("#pkTags", "windy")
+        known = ".pk-ed .known [data-t='with-friends']"
+        page.click(known)
+        self.assertEqual((page.input_value("#pkTags"), page.evaluate(f"() => document.querySelector(\"{known}\").classList.contains('on')")), ("windy, with-friends", True))
+        page.click(known)
+        self.assertEqual((page.input_value("#pkTags"), page.evaluate(f"() => document.querySelector(\"{known}\").classList.contains('on')")), ("windy", False))
+        page.click(known)
+        page.fill("#pkNote", "first pack was the good one")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        got = self.api.load(s)
+        self.assertEqual((got["place"], got["tags"], got["note"]), ("field", ["windy", "with-friends"], "first pack was the good one"))
+        self.assertIn("field", [p["name"] for p in self.api.places()])                    # a place from now on
+        self.assertEqual((row()["place"], row()["tags"], row()["sel"]), ("field", ["windy", "with-friends"], True))
+        self.assertEqual(page.inner_text("#session .lbl"), "Sun 27 Sep · field · windy, with-friends")
+        self.assertEqual(page.evaluate("() => getComputedStyle($('#session .pdot')).backgroundColor"), self.color("field"))
+        self.assertEqual(page.evaluate("() => [$('#snote').textContent, S.place, S.note]"), ["first pack was the good one", "field", "first pack was the good one"])
+        self.assertEqual(page.evaluate("() => document.querySelector('#pkChips [data-place=field] .n').textContent"), "1")
+        edit()                                                                            # cancel: nothing of it is kept
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkTags').value, $('#pkNote').value]"), ["field", "windy, with-friends", "first pack was the good one"])
+        page.fill("#pkPlace", "park")
+        page.click("#pkCancel")
+        self.assertEqual((self.api.load(s)["place"], row()["place"]), ("field", "field"))
+        edit()                                                                            # emptied: it says nothing of itself again
+        page.fill("#pkPlace", "")
+        page.fill("#pkTags", "")
+        page.press("#pkTags", "Enter")                                                    # enter in a field saves
+        page.wait_for_function("() => !PK.edit")
+        got = self.api.load(s)
+        self.assertEqual((got["place"], got["tags"], got["note"], row()["place"]), (None, [], "first pack was the good one", "edit"))
+        # another session than the one on screen: stored, and the header stays with its own
+        page.click(".pk-row[data-s='2026-09-12-hall'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-12-hall'")
+        page.click("#session")
+        edit()
+        page.fill("#pkTags", "windy")
+        posts = []
+        page.on("request", lambda r: r.method == "POST" and r.url.endswith("/describe") and posts.append(r.url))
+        page.evaluate("() => { pkSave(); pkSave(); }")                                    # a second press while the first is on its way
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(len(posts), 1, posts)
+        self.assertEqual(self.api.load(s)["tags"], ["windy"])
+        self.assertEqual(page.evaluate("() => [S.session, S.tags, PK.open]"), ["2026-09-12-hall", ["race-practice", "with-friends"], True])
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 12 Sep · sports hall · race-practice, with-friends")
+
+    def test_a_new_date_moves_the_session(self):
+        """The date in the form is the session's day: another one renames it (its key begins with its date), the
+        picker turns to that month, and the session on screen is the same one under its new key."""
+        old, new = "2026-09-28-redate", "2026-08-29-redate"
+        self.addCleanup(lambda: new in [s["session"] for s in self.api.sessions()] and self.api.rename_session(new, old))
+        page = self.pick(old)
+        page.click(f".pk-row[data-s='{old}'] .pk-edit")
+        page.fill("#pkDate", "2026-08-29")
+        page.click("#pkSave")
+        page.wait_for_function(f"() => S.session === '{new}' && !PK.edit")
+        self.assertEqual(page.inner_text("#pkMonth"), "August 2026")
+        self.assertEqual([r["s"] for r in self.rows(page) if r["sel"]], [new])
+        names = [s["session"] for s in self.api.sessions()]
+        self.assertTrue(new in names and old not in names, names)
+        self.assertTrue((self.data / "videos" / new / "2026-09-28_001.mp4").exists())
+        self.assertEqual(page.inner_text("#session .lbl"), "Sat 29 Aug · redate")
+        self.assertEqual(page.get_attribute("#session", "data-session"), new)
+
+    def test_rename_from_the_picker_is_about_that_session(self):
+        """"rename or merge…" on a row that is not the session on screen opens that session first: the question and
+        what it changes are about the one whose ✎ was pressed."""
+        page = self.pick("2026-09-12-hall")
+        page.click(".pk-row[data-s='2026-09-21'] .pk-edit")
+        page.click("#pkRename")
+        page.wait_for_function("() => $('#askbox').classList.contains('open')")
+        self.assertEqual(page.evaluate("() => [S.session, $('#askInput').value, PK.open]"), ["2026-09-21", "2026-09-21", False])
+        page.keyboard.press("Escape")
+        self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
+
+    def test_the_form_on_the_phone(self):
+        """On the phone the form has the picker to itself, right under the header wherever its row was in the list:
+        the keyboard takes the lower half of the screen. Its fields and buttons fit the width; cancel brings the
+        calendar and the list back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s, PHONE)
+        page.tap(f".pk-row[data-s='{s}'] .pk-edit")
+        box = page.evaluate("""() => { const r = e => e.getBoundingClientRect().toJSON(), ed = document.querySelector('.pk-ed');
+            return {cal: getComputedStyle(document.querySelector('.pk-cal')).display, ed: r(ed), head: r(document.querySelector('header')),
+                    parts: [...ed.querySelectorAll('input, textarea, button')].map(e => ({id: e.id, ...r(e)})), w: [ed.scrollWidth, ed.clientWidth]}; }""")
+        self.assertEqual(box["cal"], "none", box)
+        self.assertLessEqual(box["ed"]["top"], box["head"]["bottom"] + 12, box)
+        self.assertLessEqual(box["ed"]["bottom"], 927 * 0.55, box)                       # above where a keyboard comes up
+        self.assertLessEqual(box["w"][0], box["w"][1], box)
+        for part in box["parts"]:
+            self.assertTrue(part["left"] >= box["ed"]["left"] and part["right"] <= box["ed"]["right"], part)
+        for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == field)["width"], 250, field)
+        for button in ("pkSave", "pkCancel", "pkRename"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
+        page.tap("#pkCancel")
+        self.assertTrue(page.is_visible(".pk-cal") and page.is_visible(f".pk-row[data-s='{s}']"))
+
+    def tidy_after(self, s):
+        """`s` says nothing of itself again after the test, and the places the test made are gone."""
+        places = {p["name"] for p in self.api.places()}
+        def tidy():
+            self.api.describe(s, place=None, tags=[], note="")
+            for p in self.api.places():
+                if p["name"] not in places:
+                    self.api.delete_place(p["name"])
+        self.addCleanup(tidy)
+
+    def edit(self, page, s):
+        page.click(f".pk-row[data-s='{s}'] .pk-edit")
+
+    def said(self, s):
+        d = self.api.load(s)
+        return d["place"], d["tags"], d["note"]
+
+    def test_the_form_refused_stores_nothing(self):
+        """A date another session has: said in the form, and none of the rest is stored. Cancelled, the row and the
+        store are as they were."""
+        s = "2026-09-20"                                                                  # at the park; 2026-09-21 is there
+        page = self.pick(s)
+        self.edit(page, s)
+        for field, text in (("#pkPlace", "wood"), ("#pkTags", "calm"), ("#pkNote", "new"), ("#pkDate", "2026-09-21")):
+            page.fill(field, text)
+        page.click("#pkSave")
+        page.wait_for_function("() => $('#pkErr').textContent")
+        self.assertEqual(page.inner_text("#pkErr"), "2026-09-21 exists")
+        self.assertEqual(self.said(s), ("park", [], ""))
+        self.assertNotIn("wood", [p["name"] for p in self.api.places()])
+        self.assertEqual(page.evaluate("() => [$('#pkPlace').value, $('#pkNote').value]"), ["wood", "new"])      # what was typed is there to mend
+        page.click("#pkCancel")
+        self.assertEqual([(r["place"], r["tags"]) for r in self.rows(page) if r["s"] == s], [("park", [])])
+
+    def test_the_form_sends_what_was_changed(self):
+        """Only the fields the pilot changed are sent: what another tab stored in the others since the form was drawn
+        stays, and a form saved as it was sends nothing."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, note="first line\nsecond")
+        page = self.pick(s)
+        page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').note")
+        posts = []
+        page.on("request", lambda r: r.method == "POST" and posts.append(r.post_data_json))
+        self.edit(page, s)
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(posts, [])
+        self.edit(page, s)
+        self.api.describe(s, tags=["elsewhere"], note="from elsewhere")
+        page.evaluate("() => loadList()")                                                 # and the list knows, while the form says what it said
+        page.fill("#pkPlace", "park")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(posts, [{"place": "park"}])
+        self.assertEqual(self.said(s), ("park", ["elsewhere"], "from elsewhere"))
+        self.assertEqual([(r["place"], r["tags"]) for r in self.rows(page) if r["s"] == s], [("park", ["elsewhere"])])
+
+    def test_a_late_list_does_not_undo_a_save(self):
+        """The list asked for when the picker opened, answered after an edit was saved: it is older than the edit,
+        and neither the rows nor the next form say what it says."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.open(s, now=self.NOW)
+        page.evaluate("""() => { const f = window.fetch; let first = true; window.fetch = (...a) => { const r = f(...a);
+            if (!first || !String(a[0]).endsWith('/api/sessions')) return r;
+            first = false; return r.then(x => new Promise(z => { window.letGo = () => z(x); })); }; }""")
+        page.click("#session")
+        page.wait_for_function("() => window.letGo")                                      # read by the server, not here yet
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        row = lambda: next(r["place"] for r in self.rows(page) if r["s"] == s)
+        self.assertEqual(row(), "park")
+        page.evaluate("async () => { letGo(); await new Promise(z => setTimeout(z, 200)); }")
+        self.assertEqual((row(), page.evaluate("() => SESSIONS.find(x => x.session === '2026-09-27-edit').place")), ("park", "park"))
+
+    def test_a_filter_goes_with_the_last_session_that_fits(self):
+        """The tag filtered on taken off the only session that had it: its chip is gone, so the filter is too."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="wood", tags=["once"])
+        for chip, field in (("[data-tag=once]", "#pkTags"), ("[data-place=wood]", "#pkPlace")):
+            page = self.pick("2026-09-12-hall")
+            page.click(f"#pkChips {chip}")
+            self.edit(page, s)
+            page.fill(field, "")
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.edit")
+            self.assertEqual(page.locator(f"#pkChips {chip}").count(), 0)
+            self.assertIn("2026-09-12-hall", [r["s"] for r in self.rows(page)], chip)      # the month again
+
+    def test_a_save_that_fails_says_so(self):
+        """No answer, or one that is not acroscope's (a login page, a proxy's error): said in the form, which can be
+        saved again."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        for answer in (lambda r: r.fulfill(status=502, content_type="text/html", body="<html>bad gateway</html>"), lambda r: r.abort()):
+            page.route("**/describe", answer)
+            page.click("#pkSave")
+            page.wait_for_function("() => $('#pkErr').textContent")
+            self.assertIn("may not be saved", page.inner_text("#pkErr"))
+            page.unroute("**/describe")
+            page.evaluate("() => { $('#pkErr').textContent = ''; }")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(s)[0], "park")
+
+    def test_a_save_on_its_way_keeps_to_its_own_form(self):
+        """While a save is on its way its form takes nothing else. The picker closed meanwhile, what was refused is
+        said all the same, and a form opened since on another session is left alone, by a refusal and by a success."""
+        s, other = "2026-09-27-edit", "2026-09-28-redate"
+        self.tidy_after(s)
+        for place, refused in (("a, b", True), ("park", False)):
+            with self.subTest(refused=refused):
+                page = self.pick(s)
+                said = []
+                page.on("dialog", lambda d: (said.append(d.message), d.accept()))
+                self.edit(page, s)
+                page.fill("#pkPlace", place)
+                page.evaluate("""() => { const f = window.fetch; window.fetch = (...a) => { const r = f(...a);
+                    return String(a[0]).endsWith('/describe') ? r.then(x => new Promise(z => { window.letGo = () => z(x); })) : r; }; }""")
+                page.click("#pkSave")
+                page.wait_for_function("() => window.letGo")
+                self.assertTrue(page.evaluate("() => document.querySelector('.pk-ed').inert"))
+                page.keyboard.press("Escape")
+                self.assertTrue(page.is_hidden("#picker"))
+                page.click("#session")
+                self.edit(page, other)
+                page.fill("#pkNote", "being typed")
+                page.evaluate("async () => { letGo(); await new Promise(z => setTimeout(z, 400)); }")
+                self.assertEqual(page.evaluate("() => [PK.edit, $('#pkNote').value, $('#pkErr').textContent]"), [other, "being typed", ""])
+                self.assertEqual(len(said), 1 if refused else 0, said)
+                if refused:
+                    self.assertIn("without a comma", said[0])
+                    self.assertIn(s, said[0])
+                self.assertEqual(self.said(s)[0], None if refused else "park")
+                self.assertEqual(self.said(other), (None, [], ""))
+
+    def test_a_list_that_fails_keeps_the_last_one(self):
+        """The sessions the page has are not gone because the server could not list them just now: they stay, and
+        the picker says the list is not fresh. The next answer takes that away."""
+        page = self.pick("2026-09-12-hall")
+        month = [r["s"] for r in self.rows(page)]
+        self.assertTrue(month)
+        page.keyboard.press("Escape")
+        for bad in (lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "disk trouble"}'), lambda r: r.abort()):
+            page.route("**/api/sessions", bad)
+            page.click("#session")
+            page.wait_for_selector("#pkList .pk-stale")
+            self.assertEqual([r["s"] for r in self.rows(page)], month)
+            self.assertNotEqual(page.inner_text("#pkFacts"), "no sessions")
+            page.keyboard.press("Escape")
+            page.unroute("**/api/sessions")
+            page.evaluate("() => loadList()")                                             # a good one between: the next complaint is the next one's
+            self.assertIsNone(page.evaluate("() => PK.stale"))
+        page.route("**/api/places", lambda r: r.abort())                                  # the places alone: the list is a fresh one
+        page.click("#session")
+        page.evaluate("() => loadList()")
+        self.assertEqual((page.evaluate("() => PK.stale"), page.evaluate("() => PLACES.length > 1")), (None, True))
+        self.assertEqual([r["s"] for r in self.rows(page)], month)
+
+    def test_an_open_form_keeps_what_was_typed(self):
+        """While a session is edited the calendar, the chips and the other rows wait, as they do on the phone, where
+        the form hides them: no press and no arrow key takes the form away with what is typed in it. Cancel gives
+        them back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s)
+        self.edit(page, s)
+        page.fill("#pkNote", "being typed")
+        page.evaluate("() => document.activeElement.blur()")
+        for key in ("ArrowLeft", "ArrowRight", "ArrowRight"):
+            page.keyboard.press(key)
+        for q in ("#pkPrev", "#pkNext", "#pkGrid button.pk-day[data-d='2026-09-12']", "#pkYear i[data-d='2026-03-10']", "#pkYearMonths span[data-m='2']",
+                  "#pkChips .pk-chip", ".pk-row[data-s='2026-09-28-redate'] .pk-open", ".pk-row[data-s='2026-09-28-redate'] .pk-edit"):
+            box = page.locator(q).first.bounding_box()
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            self.assertEqual(page.evaluate("() => [PK.open, PK.edit, $('#pkNote')?.value, $('#pkMonth').textContent, S.session]"),
+                             [True, s, "being typed", "September 2026", s], q)
+        page.click("#pkCancel")
+        page.click("#pkNext")
+        self.assertEqual(page.inner_text("#pkMonth"), "October 2026")
+        page.keyboard.press("ArrowLeft")
+        page.click(".pk-row[data-s='2026-09-28-redate'] .pk-edit")
+        self.assertEqual(page.evaluate("() => PK.edit"), "2026-09-28-redate")
+
+    def test_a_session_that_has_gone_leaves_the_page_alive(self):
+        """Another tab renamed the session since the list was read. Its row says so and the one on screen stays,
+        with the picker working; so does a reload of the session on screen (the poll while its logs decode). A page
+        that could open no session at all still has the picker."""
+        s = "2026-09-12-hall"
+        gone = lambda r: r.fulfill(status=404, content_type="application/json", body='{"error": "no such session"}')
+        page = self.pick(s)
+        page.route("**/api/session/2026-09-21", gone)
+        page.click(".pk-row[data-s='2026-09-21'] .pk-open")
+        page.wait_for_function("() => $('#status').textContent.includes('no such session')")
+        self.assertIn("2026-09-21", page.inner_text("#status"))
+        self.assertEqual(page.evaluate("() => [S.session, $('#session').dataset.session, localStorage.getItem('acro.session')]"), [s, s, s])
+        page.route(f"**/api/session/{s}", gone)
+        page.evaluate("() => refreshSession()")
+        self.assertEqual(page.evaluate("() => [S.session, S.videos.length]"), [s, 1])
+        page.click("#session")
+        self.assertTrue(page.is_visible("#picker"))
+        page.click(".pk-row[data-s='2026-09-20'] .pk-open")
+        page.wait_for_function("() => S.session === '2026-09-20'")
+        ctx = self.browser.new_context(**DESKTOP)                                         # the first one a page asks for: nothing on screen
+        self.addCleanup(ctx.close)
+        page, errors = ctx.new_page(), []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.clock.set_fixed_time(self.NOW)
+        page.route("**/api/session/*", gone)
+        page.goto(f"{self.url}/?session={s}&m=m01")
+        page.wait_for_function("() => $('#status').textContent.includes('no such session')")
+        page.unroute("**/api/session/*")
+        page.click("#session")
+        self.assertEqual(page.inner_text("#pkMonth"), "October 2026")                     # today's month
+        page.click(".pk-row[data-s='2026-10-16-two'] .pk-open")
+        page.wait_for_function("() => S && S.session === '2026-10-16-two'")
+        self.assertEqual(errors, [])
+
+    def test_the_picker_by_keyboard(self):
+        """The focus goes into the picker as it opens and back to the button as it closes; it stays on what was
+        pressed when a press redraws it, and after a form it is on the row's ✎. The known tags are buttons."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick("2026-09-12-hall")
+        at = lambda: page.evaluate("() => { const e = document.activeElement; return e.id || [e.classList[0], e.dataset.d || e.dataset.place || e.dataset.tag || '', e.closest('[data-s]')?.dataset.s || ''].join('|'); }")
+        self.assertEqual(at(), "picker")
+        page.keyboard.press("Tab")
+        self.assertTrue(page.evaluate("() => $('#picker').contains(document.activeElement) && document.activeElement.id !== 'picker'"))
+        for q, want in (("#pkGrid button.pk-day[data-d='2026-09-05']", "pk-day|2026-09-05|"), ("#pkChips [data-place='park']", "pk-chip|park|"), ("#pkChips [data-tag='race-practice']", "pk-chip|race-practice|")):
+            page.focus(q)
+            page.keyboard.press("Enter")
+            self.assertEqual(at(), want)
+        page.keyboard.press("Enter")
+        page.focus("#pkChips [data-place='park']")
+        page.keyboard.press("Enter")
+        page.focus("#pkGrid button.pk-day[data-d='2026-09-05']")
+        page.keyboard.press("ArrowLeft")                                                  # its day is not in August: still in the picker
+        self.assertEqual((page.inner_text("#pkMonth"), at()), ("August 2026", "picker"))
+        page.keyboard.press("ArrowRight")
+        for button in ("#pkCancel", "#pkSave"):
+            page.focus(f".pk-row[data-s='{s}'] .pk-edit")
+            page.keyboard.press("Enter")
+            self.assertEqual(at(), "pkPlace")
+            page.focus(".pk-ed .known [data-t='with-friends']")
+            page.keyboard.press("Enter")
+            self.assertEqual((page.input_value("#pkTags"), page.get_attribute(".pk-ed .known [data-t='with-friends']", "aria-pressed")), ("with-friends", "true"))
+            page.focus(button)
+            page.keyboard.press("Enter")
+            page.wait_for_function("() => !PK.edit && !PK.saving")
+            self.assertEqual(at(), f"small||{s}", button)
+        self.assertEqual(self.said(s)[1], ["with-friends"])
+        page.keyboard.press("Escape")
+        self.assertEqual((page.is_hidden("#picker"), at()), (True, "session"))
+
+    def test_odd_names_in_the_picker(self):
+        """A place and a tag are whatever the pilot types: markup is text, a word every object has counts like any
+        other, and forty of the widest letters stay inside the picker at both sizes."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="a/b <i>?&", tags=["constructor", "__proto__", "<b>x</b>"], note="<u>one</u>\ntwo")
+        page = self.pick(s)
+        row = next(r for r in self.rows(page) if r["s"] == s)
+        self.assertEqual((row["place"], row["tags"]), ("a/b <i>?&", ["constructor", "__proto__", "<b>x</b>"]))
+        self.assertEqual(page.inner_text(f".pk-row[data-s='{s}'] .pk-note"), "<u>one</u>")    # the note's first line
+        chips = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('.pk-chip')].map(c => [c.dataset.place || c.dataset.tag, c.querySelector('.n').textContent]).filter(c => c[0] !== '__proto__'))")
+        self.assertEqual((chips["a/b <i>?&"], chips["constructor"], chips["<b>x</b>"]), ("1", "1", "1"))
+        self.assertEqual(page.inner_text("#pkChips [data-tag='__proto__'] .n"), "1")
+        self.assertIn("a/b <i>?&", page.inner_text("#session .lbl"))
+        self.edit(page, s)
+        self.assertEqual(page.input_value("#pkPlace"), "a/b <i>?&")
+        self.api.describe(s, place="W" * 40, tags=["W" * 40, "M" * 40])
+        for size in (DESKTOP, PHONE):
+            page = self.pick(s, size)
+            page.wait_for_function("() => SESSIONS.find(x => x.session === '2026-09-27-edit').tags.length === 2")
+            w = page.evaluate("""() => { const inside = (q, box) => { const b = document.querySelector(box).getBoundingClientRect(); return [...document.querySelectorAll(q)].every(e => e.getBoundingClientRect().width <= b.width); };
+                return {list: [$('#pkList').scrollWidth, $('#pkList').clientWidth], cal: [document.querySelector('.pk-cal').scrollWidth, document.querySelector('.pk-cal').clientWidth],
+                        tags: inside('.pk-tag', '.pk-l1'), chips: inside('.pk-chip', '#pkChips')}; }""")
+            self.assertLessEqual(w["list"][0], w["list"][1], w)
+            self.assertLessEqual(w["cal"][0], w["cal"][1], w)
+            self.assertTrue(w["tags"] and w["chips"], w)
+
+    def test_the_pickers_chips_in_order(self):
+        """The places in the pilot's order, then the ones off the list; the tags by how many sessions have them. A
+        place off the list keeps its chip and its word, in grey. The picker opens without the filter it closed with."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="attic", tags=["zz", "with-friends"])
+        self.api.delete_place("attic")
+        page = self.pick(s)
+        page.wait_for_selector("#pkChips [data-place='attic']")
+        page.wait_for_function("() => !PLACES.some(p => p.name === 'attic')")
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-place]')].map(c => c.dataset.place)"), ["park", "sports hall", "garden", "attic"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-tag]')].map(c => c.dataset.tag)"), ["race-practice", "with-friends", "gear-test", "zz"])
+        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#pkChips [data-place=attic] .pdot')).backgroundColor"), self.color(None, page))
+        page.click("#pkChips [data-place='park']")
+        squares = lambda: page.evaluate("() => ['2026-09-05', '2026-09-12'].map(d => document.querySelector(`#pkYear i[data-d='${d}']`).classList.contains('off'))")
+        self.assertEqual(squares(), [False, True])                                       # the year dims what does not fit, like the month
+        page.keyboard.press("Escape")
+        page.click("#session")
+        self.assertEqual((page.locator("#pkChips .on").count(), squares()), (0, [False, False]))
+
+    def test_enter_saves_from_each_field_of_the_picker(self):
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        for n, field in enumerate(("#pkPlace", "#pkDate", "#pkTags")):
+            self.edit(page, s)
+            page.fill("#pkTags", f"t{n}")
+            page.press(field, "Enter")
+            page.wait_for_function("() => !PK.edit && !PK.saving")
+            self.assertEqual(self.said(s)[1], [f"t{n}"], field)
+
+    def test_the_pickers_times_and_a_leap_year(self):
+        page = self.pick("2026-09-12-hall")
+        self.assertEqual(page.evaluate("() => [0, 59, 59.6, 125, 3569, 3600, 7500].map(mins)"), ["0 s", "59 s", "1 min", "2 min", "59 min", "1 h 00", "2 h 05"])
+        self.assertEqual(page.evaluate("() => { PK.y = 2028; PK.m = 11; pkRender(); const d = [...document.querySelectorAll('#pkYear i[data-d]')]; return [d.length, d.at(-1).dataset.d]; }"),
+                         [366, "2028-12-31"])
+
+    def test_a_save_shows_when_the_list_fails_after_it(self):
+        """Stored, and then no list came: the row says what was saved, not what the last list said."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        page.wait_for_function("() => !PK.stale")
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        page.route("**/api/sessions", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "disk trouble"}'))
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(next(r["place"] for r in self.rows(page) if r["s"] == s), "park")
+        self.assertEqual(page.evaluate("() => S.place"), "park")
+
+    def test_a_save_whose_answer_is_lost(self):
+        """The server stored it and the answer never came: the list read after it holds what was sent, so it is a save
+        like any other, the session on screen under its new key in another month too."""
+        old, moved = "2026-09-28-redate", "2026-08-30-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and (self.api.describe(moved, note=""), self.api.rename_session(moved, old)))
+        page = self.pick(old)
+        page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        self.edit(page, old)
+        page.fill("#pkNote", "windy")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(old)[2], "windy")
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-08-30")
+        page.click("#pkSave")
+        page.wait_for_function("k => !PK.edit && S.session === k", arg=moved)
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
+
+    def test_a_save_nobody_can_vouch_for(self):
+        """No answer and no list after it: the form says it may not be saved, and what it tried is sent again, changed
+        back or not. The session gone from the list, moved by another, is not called saved."""
+        old, moved, away = "2026-09-28-redate", "2026-09-29-redate", "2026-09-28-elsewhere"
+        def tidy():
+            for s in (moved, away):
+                if s in [x["session"] for x in self.api.sessions()]:
+                    self.api.rename_session(s, old)
+            self.api.describe(old, note="")
+        self.addCleanup(tidy)
+        page = self.pick("2026-09-12-hall")
+        says = lambda: (page.wait_for_function("() => !PK.saving && $('#pkErr').textContent"), page.inner_text("#pkErr"))[1]
+        self.edit(page, old)
+        page.fill("#pkNote", "stored")
+        page.fill("#pkDate", "2026-09-29")
+        page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        page.route("**/api/sessions", lambda r: r.abort())
+        page.click("#pkSave")
+        self.assertIn("may not be saved", says())
+        page.fill("#pkNote", "")                                         # all as the old list still has it: that vouches for nothing
+        page.fill("#pkDate", "2026-09-28")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => PK.edit"), old)
+        page.fill("#pkDate", "2026-09-29")
+        page.unroute("**/api/sessions")
+        page.unroute("**/describe")
+        page.fill("#pkNote", "")                                         # as the form was drawn, not as it is stored
+        page.click("#pkSave")
+        self.assertIn("its key is 2026-09-29-redate now", says())        # its key is another one: the form is on that now
+        self.assertEqual(page.evaluate("() => PK.edit"), moved)
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(moved)[2], "")
+        self.api.rename_session(moved, old)
+        page.evaluate("async () => { await loadList(); pkRender(); }")
+        self.edit(page, old)
+        page.fill("#pkNote", "never sent")
+        page.route("**/describe", lambda r: r.abort())
+        self.api.rename_session(old, away)
+        page.click("#pkSave")
+        self.assertIn("may not be saved", says())
+        page.click("#pkCancel")
+        sent = []
+        page.on("request", lambda r: r.url.endswith("/describe") and sent.append(r.post_data_json))
+        self.edit(page, "2026-09-27-edit")                               # what was tried is that form's, not the next one's
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(sent, [])
+
+    def test_a_form_opened_again_while_its_save_is_on_its_way(self):
+        """Closed with the save on its way and opened again on the same session: the save's success leaves the new
+        form open with what is typed in it. Until then its own save says to wait; after that it is stored, under the
+        key the first save gave the session."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and (self.api.describe(moved, note=""), self.api.rename_session(moved, old)))
+        page = self.pick("2026-09-12-hall")
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
+        page.evaluate("""() => { const f = window.fetch; let first = true; window.fetch = (...a) => { const r = f(...a);
+            if (!first || !String(a[0]).endsWith('/describe')) return r;
+            first = false; return r.then(x => new Promise(z => { window.letGo = () => z(x); })); }; }""")
+        page.click("#pkSave")
+        page.wait_for_function("() => window.letGo")
+        page.route("**/api/sessions", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "not now"}'))   # the list still has the old key
+        page.keyboard.press("Escape")
+        page.click("#session")
+        self.edit(page, old)
+        page.fill("#pkNote", "typed since")
+        page.click("#pkSave")
+        self.assertIn("on its way", page.inner_text("#pkErr"))
+        page.unroute("**/api/sessions")
+        page.evaluate("() => letGo()")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => [PK.edit, $('#pkNote').value, $('#pkDate').value, $('#pkErr').textContent]"), [moved, "typed since", "2026-09-29", ""])
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(moved)[2], "typed since")
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
+
+    def test_the_decoding_poll_outlives_an_error(self):
+        """While logs decode the page asks again and again. An error or no answer on the way does not end that; the
+        session gone does."""
+        page = self.open("2026-09-12-hall")
+        asks = """async () => { S.arms_pending = ['x.bbl']; clearTimeout(window._poll); window._poll = null; await refreshSession(); const on = window._poll !== null; clearTimeout(window._poll); return on; }"""
+        for answer, goes_on in ((lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "database is locked"}'), True), (lambda r: r.abort(), True),
+                                (lambda r: r.fulfill(status=404, content_type="application/json", body='{"error": "2026-09-12-hall: no such session"}'), False)):
+            page.route("**/api/session/2026-09-12-hall", answer)
+            self.assertEqual(page.evaluate(asks), goes_on)
+            page.unroute("**/api/session/2026-09-12-hall")
+        self.assertEqual(page.evaluate("() => S.session"), "2026-09-12-hall")
+
+    def test_a_lost_save_is_not_taken_for_a_stored_one(self):
+        """No answer, and the list has the session as it was: another case or order is another tag and another note,
+        which the server keeps as typed. A tag typed twice is one, as the server stores it."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, tags=["Windy", "cold"], note="Lost it")
+        page = self.pick("2026-09-12-hall")
+        page.route("**/describe", lambda r: r.abort())
+        for field, text in (("#pkTags", "windy, cold"), ("#pkTags", "cold, Windy"), ("#pkNote", "lost it")):
+            self.edit(page, s)
+            page.fill(field, text)
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.saving")
+            self.assertEqual(page.evaluate("() => PK.edit"), s, text)
+            self.assertIn("may not be saved", page.inner_text("#pkErr"))
+            page.click("#pkCancel")
+        self.api.describe(s, place="attic")
+        self.api.delete_place("attic")                                    # the word stays, and is spelled as typed: another case is another word
+        page.evaluate("async () => { await loadList(); pkRender(); }")
+        self.edit(page, s)
+        page.fill("#pkPlace", "ATTIC")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => PK.edit"), s)
+        page.click("#pkCancel")
+        page.unroute("**/describe")
+        page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        self.edit(page, s)
+        page.fill("#pkPlace", "PARK")                                     # on the list: stored as the list spells it
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(s)[0], "park")
+        self.edit(page, s)
+        page.fill("#pkPlace", "")                                         # taken off: no list has that
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertIsNone(self.said(s)[0])
+        self.edit(page, s)
+        page.fill("#pkTags", "Windy, Windy")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(page.evaluate("() => ['2026-10-14-a', '2026-10-14', '2026-10-14_x', 'old'].map(n => pkMoved(n, '2026-10-20'))"),
+                         ["2026-10-20-a", "2026-10-20", "2026-10-20-2026-10-14_x", "2026-10-20-old"])          # as edits.set_date
+
+    def test_a_form_opened_again_over_a_lost_save(self):
+        """The first save's answer and the list after it are lost with its form closed. The form opened since takes
+        over what the first one tried, so its own save does not put the old words back."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick("2026-09-12-hall")
+        self.edit(page, s)
+        page.fill("#pkNote", "the first one")
+        page.evaluate("""() => { const f = window.fetch; let first = true; window.fetch = (...a) => { const r = f(...a);
+            if (!first || !String(a[0]).endsWith('/describe')) return r;
+            first = false; return r.then(() => new Promise((_, no) => { window.letGo = () => no(new TypeError('gone')); })); }; }""")
+        page.click("#pkSave")
+        page.wait_for_function("() => window.letGo")
+        page.route("**/api/sessions", lambda r: r.abort())
+        page.keyboard.press("Escape")
+        page.click("#session")
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        page.once("dialog", lambda d: d.accept())
+        page.evaluate("() => letGo()")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => [$('#pkNote').value, $('#pkPlace').value]"), ["the first one", "park"])
+        page.unroute("**/api/sessions")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual((self.said(s)[0], self.said(s)[2]), ("park", "the first one"))
+
+    def test_the_form_is_free_again_when_the_moved_session_does_not_load(self):
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        def back():
+            if moved in [s["session"] for s in self.api.sessions()]:
+                self.api.describe(moved, note="", date="2026-09-28")
+        self.addCleanup(back)
+        def moves_only(route):
+            self.api.describe(old, date="2026-09-29")
+            route.abort()
+        for lost in (f"**/api/session/{moved}", f"**/api/session/{moved}/series*"):           # the session, or only its clip's sticks
+            back()
+            page = self.pick(old)
+            self.edit(page, old)
+            page.fill("#pkDate", "2026-09-29")
+            page.fill("#pkNote", "typed")
+            page.route("**/describe", moves_only)
+            page.route(lost, lambda r: r.abort())
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
+            self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"], lost)
+            self.assertIn(f"{moved}: ", page.evaluate("() => $('#status').textContent"), lost)          # not "loading…" for good
+
+    def test_a_moved_session_that_does_not_load(self):
+        """The save went well and the session on screen does not load under its new key: the header says so."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and self.api.rename_session(moved, old))
+        page = self.pick(old)
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
+        page.route(f"**/api/session/{moved}", lambda r: r.abort())
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertIn(f"{moved}: no answer from acroscope", page.inner_text("#status"))
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""

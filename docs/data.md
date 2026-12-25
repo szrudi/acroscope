@@ -17,7 +17,7 @@ have several matches.
 | `inbox/<batch>/` | What arrives, until [ingest](ingest.md#a-batch) consumes it. |
 | `drop/<device>/<batch>/` | What a paired device has sent of a batch so far (see [The drop](drop.md)). Whole and committed, it becomes `inbox/<batch>/` in one step. |
 | `originals/<session>/<id>.mov` | The originals, kept 90 days after the compressed clip verified. |
-| `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. What a crashed ingest left there, the retry finishes. |
+| `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. Its logs (`logs/`), until each is in `blackbox/` and recorded. What a crashed ingest left there, the retry finishes. |
 | `originals/.bin/<run>/` | The encode of a clip being brought back out of the bin, until it is in place. One that a run that died left, housekeeping clears after a day. |
 | `trash/<date>/<session>/` | Deleted clips (the clip and its original); under `short/` the clips ingest found too short to keep, under `broken/` the ones it could not read. See [The Bin](bin.md). |
 | `state/acroscope-<date>.db` | Nightly copies of the database (seven kept). |
@@ -38,6 +38,46 @@ The server walks the data dir in the background: at start, every 5 minutes, and 
 
 The pre-database `videos/<session>/session.json` files are imported once by `acroscope import-json` (a server with
 an empty database does it at start) and not read afterwards.
+
+## What a session says of itself
+
+A session is described by fields, beside the key its folder is named by:
+
+| Field | How many | What it is |
+|---|---|---|
+| place | one, or none | Where it was flown: a name from the places (`home`, `park`). |
+| tags | any number | What the outing was (`race-practice`, `gear-test`). A moment's tags say what happened in it. |
+| note | one | Free text. |
+
+- **The places** are a list the pilot keeps, each with a colour, in the order they were first named. A place is
+  defined by being used: a name not in the list joins it with the next colour. A name in another case is the same place.
+- **A place dropped from the list** leaves its sessions their word for it, as a moment keeps a tag nobody defines.
+  Editing or merging those sessions does not bring it back. Named again, in any case, it has those sessions again.
+- **A place's and a tag's name** is one line of at most 40 characters, without a comma, and without a `.` or `..`
+  between slashes.
+- **The key** is `<date>-<name>` for a session a name made, and `<date>-<id>` for one a batch that says its place
+  made (`s` and ten hex digits). Either way its first ten characters are its date.
+- **A key of a date and an id** is not shown for a name: the player and the lists say the day and the place
+  (`2026-10-04 · park`, the second of one day and place `2026-10-04 · park (2)`). The key itself, which is the folder's
+  name, is in the head of the picker's form, in the tooltips and in the CLI.
+- **Which session a batch joins**, and what the session takes from it, is in
+  [The session a batch joins](ingest.md#the-session-a-batch-joins).
+- **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
+  other's tags to its own.
+- **A note both had** is there once after a merge. What both had, a tag or a note, is no longer a device's to take back
+  (see [The session a batch joins](ingest.md#the-session-a-batch-joins)).
+
+The session list shows more, counted and never stored:
+
+| In the list | What it is | From |
+|---|---|---|
+| `duration` | The seconds of its clips. | the database |
+| `flights` | The arms a clip of it covers. An arm matched in two clips is one flight. | the matches |
+| `air` | The seconds of those arms. `null` while none of them is decoded. | the decoded cache |
+| `crafts` | Their `Craft name`s. | the decoded cache |
+| `moment_tags` | How many of its moments carry each tag. | the moments |
+
+Nothing is decoded for the list: an arm not in the cache yet counts as a flight and adds no air time.
 
 ## A CLI on another machine
 

@@ -725,14 +725,82 @@ class ConfigPageTest(unittest.TestCase):
         page.wait_for_selector("[data-tn=hover]")
         t = self.api.tags()
         self.assertIn(("hover", "cruise"), [(x["name"], x["category"]) for x in t["tags"]])
-        page.locator("[data-tn=hover] [data-tcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
-        page.wait_for_function("() => document.querySelector('[data-tn=hover] [data-tcolor]').value === '#112233'")
+        with page.expect_response(lambda r: r.request.method == "POST"):
+            page.locator("[data-tn=hover] [data-tcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
         self.assertEqual(next(x["color"] for x in self.api.tags()["tags"] if x["name"] == "hover"), "#112233")
         page.click("[data-tn=hover] [data-tdel]")
         page.wait_for_function("() => !document.querySelector('[data-tn=hover]')")
         page.click("[data-cn=cruise] [data-cdel]")
         page.wait_for_function("() => !document.querySelector('[data-cn=cruise]')")
         self.assertNotIn("cruise", [c["name"] for c in self.api.tags()["categories"]])
+
+    def test_places_under_the_tags(self):
+        """#127: the pilot's places are listed under the tags, each with its colour (its dot on the player's calendar)
+        and the sessions that name it. A colour, a new name (its sessions follow), a new place and a removal (its
+        sessions keep the word) each reach the server; what the server refuses is said and the list stays true."""
+        def tidy():
+            self.api.describe(S, place=None)
+            for p in self.api.places():
+                self.api.delete_place(p["name"])
+        self.addCleanup(tidy)
+        self.api.describe(S, place="park")
+        park = lambda: next((p for p in self.api.places() if p["name"] == "park"), None)
+        for size, name in ((DESKTOP, "desktop"), (PHONE, "phone")):
+            with self.subTest(size=name):
+                page = self.open("/config#tags", size)
+                page.wait_for_selector("[data-pn=park]")
+                row = page.evaluate("""() => { const r = document.querySelector('[data-pn=park]'), b = r.getBoundingClientRect();
+                    return {name: r.querySelector('[data-pname]').value, color: r.querySelector('[data-pcolor]').value, n: r.querySelector('.n').textContent,
+                            fits: [...r.children].every(c => c.getBoundingClientRect().right <= b.right + 0.5 && c.getBoundingClientRect().left >= b.left - 0.5),
+                            right: b.right, inner: innerWidth}; }""")
+                self.assertEqual((row["name"], row["color"], row["n"]), ("park", park()["color"], "1 session"))
+                self.assertTrue(row["fits"] and row["right"] <= row["inner"], row)
+        colors = lambda: page.evaluate("() => PLACES.map(p => [p.name, p.color])")
+        page.locator("[data-pn=park] [data-pcolor]").evaluate("e => { e.value = '#112233'; e.dispatchEvent(new Event('change')); }")
+        page.wait_for_function("() => PLACES.find(p => p.name === 'park').color === '#112233'")
+        self.assertEqual(park()["color"], "#112233")
+        page.fill("#newPlace", "sports hall")                                            # a place nothing was flown at yet
+        page.click("#addPlace")
+        page.wait_for_selector("[data-pn='sports hall']")
+        self.assertEqual(page.inner_text("[data-pn='sports hall'] .n"), "no session yet")
+        self.assertEqual([p["name"] for p in self.api.places()], ["park", "sports hall"])
+        self.assertEqual(colors(), [[p["name"], p["color"]] for p in self.api.places()])
+        page.fill("[data-pn=park] [data-pname]", "sports hall")                          # a name another place has: said, nothing changed
+        page.press("[data-pn=park] [data-pname]", "Enter")
+        page.wait_for_function("() => $('#err').classList.contains('on')")
+        self.assertIn("sports hall exists", page.inner_text("#err"))
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["park", "sports hall"], "park"))
+        self.assertEqual(page.input_value("[data-pn=park] [data-pname]"), "park")         # the list says what is so
+        asked = []
+        page.on("request", lambda r: r.method == "POST" and asked.append(r.post_data))
+        for nothing in ("", "  ", " park "):                                             # no name, or its own: nothing asked, the box says the name
+            page.fill("[data-pn=park] [data-pname]", nothing)
+            page.press("[data-pn=park] [data-pname]", "Enter")
+            self.assertEqual(page.input_value("[data-pn=park] [data-pname]"), "park")
+        page.click("#addPlace")                                                           # an empty box adds nothing
+        page.wait_for_timeout(200)
+        self.assertEqual(asked, [])
+        page.fill("[data-pn=park] [data-pname]", "city park")                            # a new name: its session follows
+        page.press("[data-pn=park] [data-pname]", "Enter")
+        page.wait_for_selector("[data-pn='city park']")
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["city park", "sports hall"], "city park"))
+        self.assertFalse(page.evaluate("() => $('#err').classList.contains('on')"))       # and the complaint is gone
+        page.click("[data-pn='city park'] [data-pdel]")                                  # removed: the session keeps the word
+        page.wait_for_function("() => !document.querySelector(`[data-pn='city park']`)")
+        self.assertEqual(([p["name"] for p in self.api.places()], self.api.load(S)["place"]), (["sports hall"], "city park"))
+        odd = "a/b <i>?&%"                                                                # a name like any other, in the list and in a path
+        page.fill("#newPlace", odd)
+        page.click("#addPlace")
+        page.wait_for_function("() => PLACES.length === 2")
+        self.assertEqual([page.locator("[data-pn] [data-pname]").nth(1).input_value(), page.locator("#placesBox i").count()], [odd, 0])
+        page.locator("[data-pn] [data-pdel]").nth(1).click()
+        page.wait_for_function("() => PLACES.length === 1")
+        self.assertEqual([p["name"] for p in self.api.places()], ["sports hall"])
+        page.fill("#newPlace", "a, b")                                                    # not a name for a place
+        page.click("#addPlace")
+        page.wait_for_function("() => $('#err').classList.contains('on')")
+        self.assertIn("without a comma", page.inner_text("#err"))
+        self.assertEqual([p["name"] for p in self.api.places()], ["sports hall"])
 
 
     # ---- the shares tab (#57) -----------------------------------------------------------------------------------
@@ -765,6 +833,41 @@ class ConfigPageTest(unittest.TestCase):
         page.wait_for_function("() => [...document.querySelectorAll('.shrow .st')].map(e => e.textContent).sort().join() === 'expired,revoked'")
         self.assertEqual(db.share("u" * 24)["state"], "revoked")
         self.assertIsNone(page.query_selector(".shrow [data-down]"))
+
+    def test_a_key_of_a_date_and_an_id_is_said_in_words(self):
+        """#127: the lists that name sessions say one keyed by a date and an id by its day and its place."""
+        from acroscope.store.db import Db
+        root = Path(self.tmp.name)
+        db, keys = Db(root / "t.db"), ["2026-07-11-s0000000001", "2026-07-11-s0000000002", "2026-07-11-s0000000003"]
+        for k in keys:
+            (root / "data" / "videos" / k).mkdir(parents=True)
+            (root / "data" / "videos" / k / "2026-07-11_001.mp4").write_bytes(b"x")
+            self.api.refresh(k, probe_videos=False)
+            self.api.tag(k, "2026-07-11_001.mp4", 1, 2, "a roll", ["roll"])
+        for k in keys[:2]:
+            self.api.describe(k, place="mill")
+        self.addCleanup(lambda: [db.delete_session(k) for k in keys] + [shutil.rmtree(p) for p in (root / "data" / "trash").glob(f"*/{keys[0]}")])
+        self.addCleanup(lambda: db.delete_place("mill"))
+        said = ["2026-07-11 · mill", "2026-07-11 · mill (2)", "2026-07-11 · no place"]
+        db.add_share("k" * 24, keys[1], "2026-07-11_001.mp4", "m01", 1, 2, "x", "2099-01-01T00:00:00+00:00")
+        self.addCleanup(lambda: db.c.execute("DELETE FROM shares WHERE token = ?", ("k" * 24,)))
+        # the words are made alike in the player and here
+        cut = lambda f: (t := (Path(__file__).parent.parent / "acroscope" / "static" / f).read_text())[t.index("// The words for each session"):t.index("  return out;\n};\n", t.index("// The words for each session"))]
+        self.assertEqual(cut("index.html"), cut("config.html"))
+        page = self.open("/config#detection")
+        options = "els => els.filter(o => o.value.startsWith('2026-07-11')).map(o => [o.value, o.textContent.replace(/ \\(\\d+ moments\\)/, '')]).sort()"
+        self.assertEqual(page.eval_on_selector_all("#evalSession option", options), [list(x) for x in zip(keys, said)])
+        page.click("#tabs [data-tab=osd]")
+        page.wait_for_selector("#oDump")
+        page.evaluate("() => { osdNew(); renderOsd(); }")
+        self.assertEqual(page.eval_on_selector_all("#oSession option", options), [list(x) for x in zip(keys, said)])
+        page.click("#tabs [data-tab=shares]")
+        page.wait_for_selector(f".shrow[data-token={'k' * 24}]")
+        self.assertIn("2026-07-11 · mill (2) ›", page.inner_text(f".shrow[data-token={'k' * 24}]"))
+        self.api.delete_clip(keys[0], "001")
+        page.click("#tabs [data-tab=bin]")
+        page.wait_for_function("() => /→ 2026-07-11 · mill ·/.test($('#binList').textContent)")
+        self.assertNotRegex(page.inner_text("#binList"), r"-s[0-9a-f]{10}")
 
     # ---- devices --------------------------------------------------------------------------------------------------
 
