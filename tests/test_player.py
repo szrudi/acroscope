@@ -2222,6 +2222,11 @@ class PlayerTest(unittest.TestCase):
         page.wait_for_function("() => !PK.edit")
         self.assertEqual(self.said(s)[0], "park")
         self.edit(page, s)
+        page.fill("#pkPlace", "")                                         # taken off: no list has that
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertIsNone(self.said(s)[0])
+        self.edit(page, s)
         page.fill("#pkTags", "Windy, Windy")
         page.click("#pkSave")
         page.wait_for_function("() => !PK.edit")
