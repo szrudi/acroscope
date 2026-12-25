@@ -2,8 +2,10 @@ package org.acroscope.companion.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 @Serializable
 enum class Kind { CLIP, LOG }
@@ -29,8 +31,9 @@ data class Item(
 enum class Stage { PENDING, COMMITTED, DONE }
 
 /** What the server last said about a batch it was handed (`GET /drop/batches`): once done, as it stands now, so
- *  `session` is where most of its clips are (moved or merged since), and `gone` (deleted since) and `short` (too
- *  short to keep, in the server's trash) are clips by the names the phone sent. */
+ *  `session` is where most of its clips are (moved or merged since) and `place` that session's place when it has
+ *  one, and `gone` (deleted since) and `short` (too short to keep, in the server's trash) are clips by the names the
+ *  phone sent. */
 @Serializable
 data class ServerStatus(
     val status: String,
@@ -40,12 +43,18 @@ data class ServerStatus(
     val logs: List<String> = emptyList(),
     val gone: List<String> = emptyList(),
     val short: List<String> = emptyList(),
-)
+    val place: String? = null,
+) {
+    /** The session as the app says it: its day and its place when it has one, as the player says it; else its key,
+     *  unless that is a date and an id, which says nothing more than the day. */
+    val where: String? get() = session?.let { key -> place?.let { "${key.take(10)} · $it" } ?: if (Names.idKeyed(key)) key.take(10) else key }
+}
 
 @Serializable
 data class Batch(
     val id: String,
-    /** What the pilot called where they flew: the session's name after its date. */
+    /** What the pilot called where they flew: the session's place. (A server from before places made it the
+     *  session's name after its date, and called it the event.) */
     val event: String,
     /** The day it is filed under (YYYY-MM-DD): the day of the first collect unless changed. */
     val date: String,
@@ -57,14 +66,24 @@ data class Batch(
     /** Being handed in: nothing more is collected into it. Set before the commit is asked for and never lifted, since
      *  after a commit whose answer was lost the server may have it as it was then. */
     val closed: Boolean = false,
+    /** What the outing was: the session's tags. */
+    val tags: List<String> = emptyList(),
+    /** Free text for the session's note. */
+    val note: String = "",
 ) {
     val bytes: Long get() = items.sumOf { it.size }
-    val session: String get() = Names.session(date, event)
+    /** Where it is filed, as the app says it: its day and its place ([Names.planned]). */
+    val session: String get() = Names.planned(date, event)
 
-    /** `import.json` as ingest reads it: the date and the session always said, since the upload may be days later. */
+    /** `import.json` as ingest reads it: the date always said, since the upload may be days later; the place, the
+     *  tags and the note; and `session`, the place once more, for a server from before places and for a name that
+     *  could be no place's. */
     fun sidecar(host: String?): String = Json.encodeToString(buildJsonObject {
         put("date", date)
+        Names.label(event)?.let { put("place", it) }
         if (event.isNotBlank()) put("session", event)
+        tags.mapNotNull(Names::label).distinctBy(Names::labelKey).takeIf { it.isNotEmpty() }?.let { said -> putJsonArray("tags") { said.forEach { add(it) } } }
+        if (note.isNotBlank()) put("note", note.trim())
         put("imported_at", createdAt)
         if (!host.isNullOrBlank()) put("host", host)
     })
@@ -85,7 +104,7 @@ data class Settings(
     val token: String? = null,
     /** The name this device was paired under, as the server knows it. */
     val device: String? = null,
-    /** The event new collects go to. */
+    /** The place new collects go to. */
     val event: String = "",
     val recentEvents: List<String> = emptyList(),
     /** Event names taken off the ones offered, by their `Names.eventKey`: hidden when the server names them too, until
@@ -96,8 +115,21 @@ data class Settings(
     val autoErase: Boolean = false,
     /** The clips the server has deleted from the card by itself, at the end of a collect that read the card. */
     val autoFree: Boolean = false,
+    /** What the outing is, for the day's collects: its tags and a note, and the day they were said (`saidOn`). They
+     *  are that day's: the next day's flying starts with none. */
+    val tags: List<String> = emptyList(),
+    val note: String = "",
+    val saidOn: String = "",
+    val recentTags: List<String> = emptyList(),
 ) {
     val pairing: Pairing? get() = if (url != null && token != null) Pairing(url, token) else null
+
+    fun tagsOn(day: String): List<String> = if (saidOn == day) tags else emptyList()
+
+    fun noteOn(day: String): String = if (saidOn == day) note else ""
+
+    /** The outing's tags or its note said on `day`; what was said on another day goes with it. */
+    fun say(day: String, tags: List<String> = tagsOn(day), note: String = noteOn(day)): Settings = copy(tags = tags, note = note, saidOn = day)
 }
 
 @Serializable

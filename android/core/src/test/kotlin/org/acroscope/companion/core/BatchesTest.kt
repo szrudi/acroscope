@@ -26,7 +26,7 @@ class BatchesTest {
         given()
         batches.edit(id, "  whoop race ", "2026-12-11")
         assertEquals("whoop race" to "2026-12-11", store.now.batch(id)!!.let { it.event to it.date })
-        assertEquals("2026-12-11-whoop-race", store.now.batch(id)!!.session)
+        assertEquals("2026-12-11 · whoop race", store.now.batch(id)!!.session)
         assertEquals("2026-12-12T09:05:07+01:00", store.now.batch(id)!!.createdAt)            // when it was collected stays what it was
         for (bad in listOf("12-11-2026", "2026-13-01", "2026-02-30", "yesterday", "", "2026-12-11 ", "-2026-12-11", "+2026-12-11", "+12026-12-11")) {
             val e = assertFailsWith<IllegalArgumentException>(bad) { batches.edit(id, "park", bad) }
@@ -35,6 +35,22 @@ class BatchesTest {
         assertEquals("whoop race" to "2026-12-11", store.now.batch(id)!!.let { it.event to it.date })
         batches.edit(id, "", "2026-12-11")                                                   // no name: ingest files it as unsorted
         assertEquals("2026-12-11-unsorted", store.now.batch(id)!!.session)
+    }
+
+    @Test
+    fun `the tags and the note of a pending batch can be put right`() {
+        given()
+        batches.edit(id, "park", "2026-12-12", listOf(" race-practice ", "", "Race-Practice", "with friends"), " windy ")
+        assertEquals(listOf("race-practice", "with friends") to "windy", store.now.batch(id)!!.let { it.tags to it.note })   // each once, the blanks off
+        batches.edit(id, "home", "2026-12-12")                                               // not named: they stay
+        assertEquals(Triple("home", listOf("race-practice", "with friends"), "windy"), store.now.batch(id)!!.let { Triple(it.event, it.tags, it.note) })
+        for (bad in listOf("a\nb", "x".repeat(41))) {
+            val e = assertFailsWith<IllegalArgumentException>(bad) { batches.edit(id, "park", "2026-12-12", listOf("fine", bad), "calm") }
+            assertTrue("tag" in e.message!!, e.message)
+        }
+        assertEquals(Triple("home", listOf("race-practice", "with friends"), "windy"), store.now.batch(id)!!.let { Triple(it.event, it.tags, it.note) })   // refused whole
+        batches.edit(id, "home", "2026-12-12", emptyList(), "")
+        assertEquals(emptyList<String>() to "", store.now.batch(id)!!.let { it.tags to it.note })
     }
 
     @Test

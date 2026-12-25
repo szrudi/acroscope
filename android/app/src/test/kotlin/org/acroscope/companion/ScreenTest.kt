@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasTestTag
@@ -115,7 +116,7 @@ class ScreenTest {
         assertEquals("whoop race", w.store.now.settings.event)
         rule.onNodeWithTag("event-chosen").assertTextContains("whoop race", substring = true)
         assertFalse(seen("event"))                                              // the search closes once one is chosen
-        assertTrue("$today-whoop-race" in text("session"), text("session"))
+        assertTrue("$today · whoop race" in text("session"), text("session"))
         wait { seen("event-home") }                                             // the server's sessions, once it answered
         click("event-park")                                                     // and the ones used on this phone, a tap away
         assertEquals("park", w.store.now.settings.event)
@@ -233,6 +234,82 @@ class ScreenTest {
         wait { seen("start") && "1 new clip" in text("card") }
         click("start")
         tag("event").assertIsNotFocused()
+    }
+
+    @Test
+    fun `the day's tags are switched on from the known ones or typed`() {
+        w.paired()
+        w.drop.tags = listOf("race-practice", "Gear-Test")
+        w.store.update { it.copy(settings = it.settings.copy(recentTags = listOf("gear-test", "with friends"))) }
+        show()
+        wait { seen("tag-race-practice") }                                      // the server's, once it answered
+        assertTrue(seen("tag-gear-test") && seen("tag-with friends"))           // this phone's first
+        assertFalse(seen("tag-Gear-Test"))                                      // a tag is known once, in any case
+        click("tag-gear-test")
+        assertEquals(listOf("gear-test") to today, w.store.now.settings.let { it.tags to it.saidOn })
+        assertTrue(seen("tag-on-gear-test"))
+        assertFalse(seen("tag-gear-test"))                                      // lit: not offered again
+        assertFalse(seen("tag"))                                                // nothing is typed until asked for
+        click("tag-add")
+        tag("tag").assertIsFocused()
+        tag("tag").performTextInput("RACE")
+        assertTrue(seen("tag-race-practice"))                                   // narrowed as it is typed
+        assertFalse(seen("tag-with friends"))
+        rule.onNodeWithTag("tag-use").assertTextContains("Use \"RACE\"", substring = true)
+        tag("tag").performTextReplacement(" Gear-test ")
+        assertFalse(seen("tag-use"))                                            // switched on already: no new one by that name
+        tag("tag").performTextReplacement("night flight ")
+        click("tag-use")
+        assertEquals(listOf("gear-test", "night flight"), w.store.now.settings.tags)
+        assertFalse(seen("tag"))                                                // the field closes once one is taken
+        click("tag-add")
+        tag("tag").performTextInput("Race-Practice")
+        tag("tag").performImeAction()                                           // Done takes the known one by that name, as it is spelled
+        assertEquals(listOf("gear-test", "night flight", "race-practice"), w.store.now.settings.tags)
+        click("tag-on-night flight")                                            // a tap on a lit one takes it off
+        assertEquals(listOf("gear-test", "race-practice"), w.store.now.settings.tags)
+        click("tag-add")
+        tag("tag").performTextInput("a,b")                                      // no name for a tag
+        assertFalse(seen("tag-use"))
+        tag("tag").performImeAction()
+        assertFalse(seen("tag"))
+        assertEquals(listOf("gear-test", "race-practice"), w.store.now.settings.tags)
+    }
+
+    @Test
+    fun `yesterday's tags and note are not today's`() {
+        val yesterday = LocalDate.now().minusDays(1).toString()
+        w.store.update { it.copy(settings = it.settings.say(yesterday, listOf("race-practice"), "windy").copy(event = "park", recentTags = listOf("race-practice"))) }
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        assertFalse(seen("tag-on-race-practice"))
+        assertTrue(seen("tag-race-practice"))                                   // known, a tap away
+        assertEquals("", typed("day-note"))
+        rule.onNodeWithTag("event-chosen").assertTextContains("park", substring = true)    // the place stays
+        wait { seen("start") && "1 new clip" in text("card") }
+        click("start")
+        assertEquals(Triple("park", emptyList<String>(), ""), w.store.now.batches.single().let { Triple(it.event, it.tags, it.note) })
+    }
+
+    @Test
+    fun `a note for today is kept when its field is left, and start leaves it`() {
+        w.store.update { it.copy(settings = it.settings.copy(event = "park")) }
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        bring("day-note")
+        tag("day-note").performTextInput("windy, new props")
+        assertEquals("", w.store.now.settings.note)                             // not at every letter
+        tag("day-note").performImeAction()                                      // the keyboard's Done leaves the field
+        tag("day-note").assertIsNotFocused()
+        assertEquals("windy, new props" to today, w.store.now.settings.let { it.note to it.saidOn })
+        tag("day-note").performTextReplacement(" calm ")
+        assertEquals("windy, new props", w.store.now.settings.note)
+        wait { seen("start") && "1 new clip" in text("card") }
+        click("start")                                                          // a press elsewhere: what was typed is not lost
+        val b = w.store.now.batches.single()
+        assertEquals("calm", b.note)
+        assertEquals("calm", typed("day-note"))
+        assertTrue("calm" in text("said-${b.id}"), text("said-${b.id}"))
     }
 
     @Test
@@ -1227,7 +1304,7 @@ class ScreenTest {
         tag("edit-date").performTextInput("2026-12-11")
         tag("edit-event").performTextClearance()
         tag("edit-event").performTextInput("whoop race")
-        assertTrue("2026-12-11-whoop-race" in text("edit-session"))
+        assertTrue("2026-12-11 · whoop race" in text("edit-session"))
         click("edit-save")
         assertEquals("whoop race" to "2026-12-11", w.store.now.batch(id)!!.let { it.event to it.date })
         assertFalse(seen("edit-date"))
@@ -1236,6 +1313,34 @@ class ScreenTest {
         assertNull(w.store.now.batch(id))
         assertFalse(seen("batch-$id"))
         assertFalse(seen("upload"))                                             // nothing waits: nothing to upload
+    }
+
+    @Test
+    fun `a pending batch's tags and note are put right with its place`() {
+        val id = collected()
+        w.store.updateBatch(id) { it.copy(tags = listOf("race-practice"), note = "windy") }
+        show()
+        bring("batch-$id")
+        assertTrue("race-practice · windy" in text("said-$id"), text("said-$id"))
+        click("edit-$id")
+        assertEquals("race-practice" to "windy", typed("edit-tags") to typed("edit-note"))
+        tag("edit-tags").performTextReplacement("race-practice, " + "x".repeat(41))
+        click("edit-save")
+        assertTrue("a tag is one line" in w.session.note.value!!, w.session.note.value)
+        assertTrue(seen("edit-tags"))                                           // refused: the fields stay to be put right
+        assertEquals(listOf("race-practice"), w.store.now.batch(id)!!.tags)
+        tag("edit-tags").performTextReplacement(" With Friends ,, gear-test, with friends")
+        tag("edit-note").performTextReplacement("calm, new props")
+        click("edit-save")
+        assertEquals(listOf("With Friends", "gear-test") to "calm, new props", w.store.now.batch(id)!!.let { it.tags to it.note })   // each once, a comma between them
+        assertFalse(seen("edit-tags"))
+        assertTrue("With Friends · gear-test · calm, new props" in text("said-$id"), text("said-$id"))
+        click("edit-$id")
+        tag("edit-tags").performTextReplacement("")
+        tag("edit-note").performTextReplacement("")
+        click("edit-save")
+        assertEquals(emptyList<String>() to "", w.store.now.batch(id)!!.let { it.tags to it.note })
+        assertFalse(seen("said-$id"))                                           // nothing said of it: no line
     }
 
     @Test
@@ -1270,6 +1375,16 @@ class ScreenTest {
         assertFalse(seen("kept-$id"))                                           // its copy is gone: nothing is kept
         assertFalse("park" in text("status-$id"), text("status-$id"))           // the session is the line above it
         assertFalse(seen("retry-$id"))
+        rule.onNodeWithText("$today · park", useUnmergedTree = true).assertExists()        // its day and its place
+        // a session keyed by its date and an id is said by its place: the line above it again, whatever its case
+        val done = w.store.now.batch(id)!!.server!!
+        w.drop.statuses[id] = done.copy(session = "$today-s0123456789", place = "Park")
+        click("check")
+        wait { w.store.now.batch(id)!!.server?.place == "Park" }
+        assertEquals("done: 2 clips", text("status-$id").removeSurrounding("[", "]"))
+        w.drop.statuses[id] = done.copy(session = "$today-s0123456789", place = "field")                // placed elsewhere since: said
+        click("check")
+        wait { "done: 2 clips in $today · field" in text("status-$id") }
     }
 
     @Test
@@ -1893,7 +2008,7 @@ class ScreenTest {
         tag("edit-event").performTextInput("whoop race")
         settings()
         bring("free-ask")                                                       // the question still asked
-        assertTrue("whoop-race" in text("edit-session"), text("edit-session"))  // and what was typed still there
+        assertTrue("whoop race" in text("edit-session"), text("edit-session"))  // and what was typed still there
         assertFalse(up.deleted)
     }
 

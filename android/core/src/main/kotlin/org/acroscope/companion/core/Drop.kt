@@ -37,10 +37,14 @@ class DropStopped : IOException("stopped")
 /** Who the server takes this device for, and the room at the drop. */
 data class Device(val id: String, val name: String, val quota: Long, val staged: Long, val maxFile: Long)
 
+/** What the server offers for the next batch, the latest first: the names for where it was flown (the pilot's places,
+ *  then what the sessions without one are called) and the sessions' tags. */
+data class Labels(val places: List<String> = emptyList(), val tags: List<String> = emptyList())
+
 /** The server's upload door as the app uses it (the server's `docs/drop.md`). */
 interface Drop {
     fun device(): Device
-    fun events(): List<String>
+    fun labels(): Labels
     /** This device's batches as the server has them, by id. */
     fun batches(): Map<String, ServerStatus>
     /** A file of a batch, from wherever the server has it to its end. `progress` hears the bytes that are up. `stop`
@@ -141,7 +145,7 @@ class DropClient(
         val result = o["result"] as? JsonObject
         fun names(key: String) = (result?.get(key) as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList()
         ServerStatus(o["status"]!!.jsonPrimitive.content, o["session"]?.jsonPrimitive?.contentOrNull, o["error"]?.jsonPrimitive?.contentOrNull,
-            names("clips"), names("logs"), names("gone"), names("short"))
+            names("clips"), names("logs"), names("gone"), names("short"), o["place"]?.jsonPrimitive?.contentOrNull)
     }
 
     private fun path(batch: String) = "/drop/batches/$batch"
@@ -152,7 +156,13 @@ class DropClient(
         Device(it["id"]!!.jsonPrimitive.content, it["name"]!!.jsonPrimitive.content, it["quota"]!!.jsonPrimitive.long, it["staged"]!!.jsonPrimitive.long, it["max_file"]!!.jsonPrimitive.long)
     } }
 
-    override fun events(): List<String> = json("GET", "/drop/events").let { read("GET /drop/events") { it["events"]!!.jsonArray.map { e -> e.jsonPrimitive.content } } }
+    /** A server from before places says no `tags`, and its `events` are what its sessions were called. */
+    override fun labels(): Labels = json("GET", "/drop/events").let { o ->
+        read("GET /drop/events") {
+            fun names(key: String) = o[key]?.jsonArray?.map { e -> e.jsonPrimitive.content }
+            Labels(names("events")!!, names("tags") ?: emptyList())
+        }
+    }
 
     override fun batches(): Map<String, ServerStatus> = json("GET", "/drop/batches").let { o ->
         read("GET /drop/batches") { o["list"]!!.jsonArray.associate { it.jsonObject["id"]!!.jsonPrimitive.content to status("GET /drop/batches", it.jsonObject) } }

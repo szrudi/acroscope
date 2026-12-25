@@ -157,8 +157,17 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   against what the server then holds.
 - Sessions (#127): a session says a place, tags and the note; its name no longer has to. `sessions.place` and
   `sessions.tags` are columns, the `places` table holds the pilot's places with a colour and an order
-  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`, `place_from_name`). The key is
-  still `<date>[-name]`: every table's key and the folder's name, its date the first ten characters. Rules to keep,
+  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`). The key is every table's key
+  and the folder's name, its date the first ten characters: `<date>[-name]` for a session a name made, `<date>-<id>`
+  (`db.session_key`, `db.id_keyed`: `s` and ten hex digits of the day and the place) for one a batch that says its
+  `place` made. `Db.arrival` says which session a batch joins and `Db.arrive` what the session takes from it (the
+  place only when it has none, the tags added, the note added once); `docs/ingest.md` has the rule. The sidecar is
+  the device's: nothing it says may raise there, and what could not be a label is left out. An id is never shown
+  as a name (`placed`, `sessionSays`, `sessionFrom` in the player; `drop.labels` leaves ids out of `events`; a
+  batch's record carries its session's `place` for whoever lists it). The app's side: the field is still called
+  `event` in its state and it is the place; the sidecar says `place`, `tags`, `note` and `session` once more for a
+  server from before; the tags and the note are the day's (`Settings.say`, `tagsOn`, `noteOn`), the place stays;
+  `Names.label`, `planned`, `idKeyed` and `noted` mirror the server's rules. Rules to keep,
   each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
   (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
   and never makes a session; a place is defined by being used and removing one leaves its sessions the word; a

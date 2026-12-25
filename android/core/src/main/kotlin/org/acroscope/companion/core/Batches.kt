@@ -5,8 +5,8 @@ import java.time.LocalDate
 import java.time.format.DateTimeParseException
 
 /**
- * What the pilot may change about a batch before it goes up: its event and its date, a file out of it, the whole
- * of it. Once a batch is handed to the server it is the server's: its session is renamed and its clips are moved
+ * What the pilot may change about a batch before it goes up: its place and its date, its tags and its note, a file
+ * out of it, the whole of it. Once a batch is handed to the server it is the server's: its session is renamed and its clips are moved
  * or deleted there, in the player.
  */
 class Batches(private val store: Store) {
@@ -28,13 +28,16 @@ class Batches(private val store: Store) {
         return b
     }
 
-    fun edit(id: String, event: String, date: String) {
+    /** The place and the date; the tags and the note too when given. A tag is said once, whatever its case. */
+    fun edit(id: String, event: String, date: String, tags: List<String>? = null, note: String? = null) {
         // the plain form only: LocalDate also reads a sign and a year past 9999, which a session's name cannot carry
         val day = if (!Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(date)) null else try { LocalDate.parse(date) } catch (e: DateTimeParseException) { null }
+        val said = tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinctBy(Names::labelKey)
         store.update { s ->
-            open(s, id) ?: return@update s
+            val b = open(s, id) ?: return@update s
             require(day != null) { "the date is a day like 2026-12-12" }
-            s.copy(batches = s.batches.map { if (it.id == id) it.copy(event = event.trim(), date = date) else it })
+            said?.firstOrNull { Names.label(it) == null }?.let { throw IllegalArgumentException("a tag is one line of at most ${Names.LABEL_MAX} characters: $it") }
+            s.copy(batches = s.batches.map { if (it.id == id) it.copy(event = event.trim(), date = date, tags = said ?: b.tags, note = note?.trim() ?: b.note) else it })
         }
     }
 

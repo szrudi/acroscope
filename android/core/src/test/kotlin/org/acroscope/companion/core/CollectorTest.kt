@@ -291,6 +291,28 @@ class CollectorTest {
     }
 
     @Test
+    fun `a batch takes the day's tags and note, and a collect that joins it adds what was said since`() {
+        fun say(tags: List<String>, note: String) = store.update { it.copy(settings = it.settings.say(now.toLocalDate().toString(), tags, note)) }
+        event("park")
+        say(listOf("race-practice"), "windy")
+        collector.collect(card(Clip("VID00001.mov", movie(100))), free = Long.MAX_VALUE)
+        assertEquals(listOf("race-practice") to "windy", store.now.batches.single().let { it.tags to it.note })
+        say(listOf("Race-Practice", "with friends"), "new props")
+        collector.collect(card(Clip("VID00002.mov", movie(100))), free = Long.MAX_VALUE)        // the same batch: added to, a tag once
+        collector.addLog("BTFL_BLACKBOX_LOG_OTTO_20261212_084500_BETAFPVG473_V2.bbl", null) { ("H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + "x".repeat(50)).byteInputStream() }
+        assertEquals(Triple(3, listOf("race-practice", "with friends"), "windy\nnew props"), store.now.batches.single().let { Triple(it.items.size, it.tags, it.note) })
+        assertEquals(listOf("race-practice", "with friends"), store.now.settings.recentTags)  // remembered for the next outing, each once
+        now = now.plusDays(1)                                                                  // the next day: the place stays, what was said of yesterday does not
+        collector.collect(card(Clip("VID00003.mov", movie(100))), free = Long.MAX_VALUE)
+        assertEquals(Triple("park", emptyList<String>(), ""), store.now.batches.last().let { Triple(it.event, it.tags, it.note) })
+        assertEquals(2, store.now.batches.size)
+        say(listOf("gear-test", "With Friends"), "")
+        collector.collect(card(Clip("VID00004.mov", movie(100))), free = Long.MAX_VALUE)
+        assertEquals(listOf("gear-test", "With Friends") to "", store.now.batches.last().let { it.tags to it.note })
+        assertEquals(listOf("gear-test", "With Friends", "race-practice"), store.now.settings.recentTags)   // the latest first, each once in any case
+    }
+
+    @Test
     fun `only so many event names are remembered, and none for a collect without one`() {
         for (i in 1..14) {
             event("event $i")

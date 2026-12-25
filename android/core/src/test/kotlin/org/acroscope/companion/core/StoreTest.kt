@@ -1,6 +1,7 @@
 package org.acroscope.companion.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -74,14 +75,35 @@ class StoreTest {
     @Test
     fun `the sidecar is what ingest reads`() {
         val o = Json.parseToJsonElement(batch.sidecar("field phone")).jsonObject
-        assertEquals(setOf("date", "session", "imported_at", "host"), o.keys)
-        assertEquals(listOf("2026-12-12", "whoop race", "2026-12-12T09:05:07+01:00", "field phone"),
-            listOf("date", "session", "imported_at", "host").map { o[it]!!.jsonPrimitive.content })
-        assertEquals("2026-12-12-whoop-race", batch.session)
+        assertEquals(setOf("date", "place", "session", "imported_at", "host"), o.keys)     // the place, and once more as the name a server from before places reads
+        assertEquals(listOf("2026-12-12", "whoop race", "whoop race", "2026-12-12T09:05:07+01:00", "field phone"),
+            listOf("date", "place", "session", "imported_at", "host").map { o[it]!!.jsonPrimitive.content })
+        assertEquals("2026-12-12 · whoop race", batch.session)
         val bare = Json.parseToJsonElement(batch.copy(event = " ").sidecar(null)).jsonObject
-        assertEquals(setOf("date", "imported_at"), bare.keys)                   // no name given: ingest files it as unsorted
+        assertEquals(setOf("date", "imported_at"), bare.keys)                   // no place given: ingest files it as unsorted
         assertEquals("2026-12-12-unsorted", batch.copy(event = " ").session)
+        // the outing's tags and note; a tag once, and none that could be no tag's name
+        val said = Json.parseToJsonElement(batch.copy(event = " whoop race ", tags = listOf("race-practice", " Race-Practice ", "a,b", "with friends"), note = " windy\nnew props ").sidecar(null)).jsonObject
+        assertEquals(setOf("date", "place", "session", "tags", "note", "imported_at"), said.keys)
+        assertEquals(listOf("whoop race", " whoop race ", "windy\nnew props"), listOf("place", "session", "note").map { said[it]!!.jsonPrimitive.content })
+        assertEquals(listOf("race-practice", "with friends"), said["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val odd = Json.parseToJsonElement(batch.copy(event = "hall, the big one", tags = listOf(","), note = " ").sidecar(null)).jsonObject
+        assertEquals(setOf("date", "session", "imported_at"), odd.keys)         // no name for a place: only the name, as before
+        assertEquals("2026-12-12-hall-the-big-one", batch.copy(event = "hall, the big one").session)
         assertEquals(15, batch.copy(items = listOf(Item("a.bbl", 5, Kind.LOG, ""), Item("VID1.mov", 10, Kind.CLIP, ""))).bytes)
+    }
+
+    @Test
+    fun `the outing's tags and note are the day's`() {
+        val s = Settings(event = "park").say("2026-12-12", tags = listOf("race-practice"))
+        assertEquals(listOf("race-practice") to "", s.tagsOn("2026-12-12") to s.noteOn("2026-12-12"))
+        val noted = s.say("2026-12-12", note = "windy")                        // the note said later the same day: the tags stay
+        assertEquals(listOf("race-practice") to "windy", noted.tagsOn("2026-12-12") to noted.noteOn("2026-12-12"))
+        assertEquals(emptyList<String>() to "", noted.tagsOn("2026-12-13") to noted.noteOn("2026-12-13"))     // the next day starts with none
+        val next = noted.say("2026-12-13", tags = listOf("gear-test"))         // and what is said then leaves yesterday's note behind
+        assertEquals(listOf("gear-test") to "", next.tagsOn("2026-12-13") to next.noteOn("2026-12-13"))
+        assertEquals("park", next.event)                                       // the place stays: it is flown at again
+        assertEquals("", noted.say("2026-12-13", note = "calm").tags.joinToString())
     }
 
     @Test

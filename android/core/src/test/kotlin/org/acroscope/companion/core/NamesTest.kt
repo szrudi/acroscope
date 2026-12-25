@@ -39,6 +39,41 @@ class NamesTest {
     }
 
     @Test
+    fun `a place's or a tag's name is one line of at most forty characters without a comma`() {
+        for ((said, name) in listOf("park" to "park", "  City Park " to "City Park", "fő tér" to "fő tér", "x".repeat(40) to "x".repeat(40), "🛩".repeat(40) to "🛩".repeat(40), "?!" to "?!"))
+            assertEquals(name, Names.label(said), said)                          // forty characters, however many units each takes
+        for (bad in listOf("", "   ", "x".repeat(41), "a,b", "park, ", "a\nb", "a\tb", "a\u007fb"))
+            assertEquals(null, Names.label(bad), bad)
+        assertEquals("city park", Names.labelKey(" City Park "))
+    }
+
+    @Test
+    fun `a batch on its way is said by its day and its place`() {
+        assertEquals("2026-12-12 · whoop race", Names.planned("2026-12-12", " whoop race "))
+        assertEquals("2026-12-12-unsorted", Names.planned("2026-12-12", " "))         // no place: the key ingest makes
+        assertEquals("2026-12-12-a-b", Names.planned("2026-12-12", "a,b"))            // no name for a place: the key its name makes
+        assertEquals("2026-12-12-" + "x".repeat(41), Names.planned("2026-12-12", "x".repeat(41)))
+    }
+
+    @Test
+    fun `a key of a date and an id is told from a name`() {
+        assertTrue(Names.idKeyed("2026-12-12-s0123456789"))
+        assertTrue(Names.idKeyed("2026-12-12-sabcdef0123"))
+        for (name in listOf("2026-12-12-sports-hall", "2026-12-12-s012345678", "2026-12-12-s01234567890", "2026-12-12-S0123456789", "2026-12-12-s012345678g", "2026-12-12", "x2026-12-12-s0123456789"))
+            assertFalse(Names.idKeyed(name), name)
+    }
+
+    @Test
+    fun `a note is added on a line of its own, once`() {
+        assertEquals("windy", Names.noted("", " windy "))
+        assertEquals("windy\nnew props", Names.noted("windy", "new props"))
+        assertEquals("windy\nnew props", Names.noted("windy\nnew props", "new props"))      // a line of it says so already
+        assertEquals("windy\nnew props", Names.noted("windy\nnew props", "windy"))
+        assertEquals("very windy\nwindy", Names.noted("very windy", "windy"))                 // part of a line is not that line
+        assertEquals("windy", Names.noted("windy", "  "))
+    }
+
+    @Test
     fun `an event as ingest cleans it, empty when nothing is left`() {
         assertEquals("whoop-race", Names.event(" whoop race! "))
         assertEquals("Test-Flight", Names.event("Test Flight"))               // the case is kept

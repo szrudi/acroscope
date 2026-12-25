@@ -8,11 +8,18 @@ over USB, 0.3 the upload by itself; the patch number counts fixes after that.
 
 What it does now (0.3):
 
-- **Pick the event** (home, park, whoop race…). It becomes the session's name after the date. The one chosen stands
+- **Pick the place** (home, park, sports hall…). It is the session's place: a batch joins the day's session at that
+  place, and makes one when there is none (#127). The one chosen stands
   on its own, with the three newest names used before under it (this phone's first, then the server's). The search
   icon beside it opens a field that only looks: every name, narrowed as it is typed, and a new one goes in with
   **Use** or the keyboard's Done. A name is offered once, as ingest cleans it and in any case. A name held down
   goes off the list, on this phone (the server's too), until it is typed again.
+- **Say what the outing was**, under the place, both optional and both the day's (the next day starts with none;
+  the place stays):
+  - **Tags**: chips to switch on, the ones used before a tap away (this phone's first, then the server's), a new
+    one typed after **+ tag**. They are added to the session's tags.
+  - **A note**: a field in the screen itself, kept when it is left (Start leaves it). It is added to the session's
+    note on a line of its own.
 - **Opens on the plug.** Plugged in, the card's reader and the quad both bring up Android's "Choose an app for
   the USB device" with this app on it; chosen with **Always**, it opens by itself from then on.
 - **Collect from the card.** The goggles' card in a USB-C reader is allowed once, then **Start** copies what is new
@@ -57,8 +64,10 @@ What it does now (0.3):
   app not on the screen nothing is read and nothing sounds, and the quad's line is free for another app.
 - **Add a saved log**: a `.bbl` saved by the Betaflight app's "save flash to file", for when the quad is not at
   hand. It keeps a name in the Configurator's pattern; under another name it is named from its own header.
-- **Change it before it goes up**: the event, the date (it defaults to the day of the first collect), a file out,
-  the whole batch away.
+- **Change it before it goes up**: the place, the date (it defaults to the day of the first collect), the tags (a
+  comma between them) and the note, a file out, the whole batch away.
+- **A batch's line** says its day and its place (`2026-12-12 · park`), before it goes up and after. The session's
+  key is the server's to choose, and one made of a date and an id is never shown.
 - **Upload**: every pending batch, oldest first, resumable from the last byte the server has. Collecting goes on
   meanwhile: a file that joins a batch before its last file is up goes with it; once a batch is closed for handing
   in, what comes after starts another batch, which the same run sends next. A batch whose commit the server took
@@ -71,9 +80,9 @@ What it does now (0.3):
   there since or were too short to keep (under 8.5 s: the server binned them).
 - **The server knows a batch before its first byte**: a run first says what the batch is called (its sidecar) and
   declares every file it holds with its length, then sends them. A server that lists what is arriving shows the
-  batch with its whole size and its event; a drop with no room for the batch says so then, not an hour into the
-  upload. A file that joins the batch later is declared when its turn comes. The sidecar goes again last: an event
-  or a date changed meanwhile is what the server files the batch under. A run that is told to stop declares no
+  batch with its whole size, its day and its place; a drop with no room for the batch says so then, not an hour into the
+  upload. A file that joins the batch later is declared when its turn comes. The sidecar goes again last: a place,
+  a date, a tag or the note changed meanwhile is what the server files the batch under. A run that is told to stop declares no
   further file.
 - **What the screen says stays true**: a finished job's line (collected, log saved, flash erased, uploaded) goes
   when the card or quad it was about is another one or gone, when a new collect starts, and when you leave the
