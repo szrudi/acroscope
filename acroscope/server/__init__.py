@@ -182,8 +182,8 @@ class Handler(BaseHTTPRequestHandler):
     def _failed(self, e: BaseException, said: str, code: int):
         """An edit that failed: `said`, and what it noted (a folder it could not put back), which the log keeps too."""
         notes = getattr(e, "__notes__", [])
-        for n in notes:
-            self.log_error("%s: %s", type(e).__name__, n)
+        for line in [said, *notes] if notes else []:                     # a line each: a long one is cut short
+            self.log_error("%s", line)
         return self._json({"error": "; ".join([said, *notes])}, code)
 
     def _text(self, text: str, filename: str | None = None, code=200):

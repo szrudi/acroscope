@@ -471,6 +471,7 @@ class DescribeTest(_Scratch):
             e.exception.close()
             self.assertEqual((e.exception.code, error.split("disk full")[1]), (code, "; " + left))
             self.assertIn(left, log.getvalue())
+            self.assertIn("disk full", log.getvalue())                     # and what it came from
             self.assertNotIn(str(edits.DATA_DIR), error + log.getvalue())
             (sessions.VIDEOS_DIR / self.A).rmdir()
             (sessions.VIDEOS_DIR / "2026-10-20-a").rename(sessions.VIDEOS_DIR / self.A)

@@ -2262,20 +2262,38 @@ class PlayerTest(unittest.TestCase):
 
     def test_the_form_is_free_again_when_the_moved_session_does_not_load(self):
         old, moved = "2026-09-28-redate", "2026-09-29-redate"
-        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and (self.api.describe(moved, note=""), self.api.rename_session(moved, old)))
-        page = self.pick(old)
-        self.edit(page, old)
-        page.fill("#pkDate", "2026-09-29")
-        page.fill("#pkNote", "typed")
+        def back():
+            if moved in [s["session"] for s in self.api.sessions()]:
+                self.api.describe(moved, note="", date="2026-09-28")
+        self.addCleanup(back)
         def moves_only(route):
             self.api.describe(old, date="2026-09-29")
             route.abort()
-        page.route("**/describe", moves_only)
+        for lost in (f"**/api/session/{moved}", f"**/api/session/{moved}/series*"):           # the session, or only its clip's sticks
+            back()
+            page = self.pick(old)
+            self.edit(page, old)
+            page.fill("#pkDate", "2026-09-29")
+            page.fill("#pkNote", "typed")
+            page.route("**/describe", moves_only)
+            page.route(lost, lambda r: r.abort())
+            page.click("#pkSave")
+            page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
+            self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"], lost)
+            self.assertIn(f"{moved}: ", page.evaluate("() => $('#status').textContent"), lost)          # not "loading…" for good
+
+    def test_a_moved_session_that_does_not_load(self):
+        """The save went well and the session on screen does not load under its new key: the header says so."""
+        old, moved = "2026-09-28-redate", "2026-09-29-redate"
+        self.addCleanup(lambda: moved in [s["session"] for s in self.api.sessions()] and self.api.rename_session(moved, old))
+        page = self.pick(old)
+        self.edit(page, old)
+        page.fill("#pkDate", "2026-09-29")
         page.route(f"**/api/session/{moved}", lambda r: r.abort())
         page.click("#pkSave")
-        page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
-        self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"])
-        self.assertIn(f"{moved}: ", page.evaluate("() => $('#status').textContent"))          # not "loading…" for good
+        page.wait_for_function("() => !PK.saving")
+        self.assertIn(f"{moved}: no answer from acroscope", page.inner_text("#status"))
+        self.assertIn(moved, [r["s"] for r in self.rows(page)])
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""

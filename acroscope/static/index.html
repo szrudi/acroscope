@@ -359,7 +359,7 @@ async function copyLink(id) {
 
 async function loadSession(name, wantClip) {
   $('#status').textContent = 'loading…';
-  const got = await api('/api/session/' + encodeURIComponent(name));
+  const got = await api('/api/session/' + encodeURIComponent(name)).catch(e => ({error: 'no answer from acroscope: ' + e.message}));
   if (got.error) { $('#status').textContent = `${name}: ${got.error}`; return; }     // renamed or merged since the list was read: the one on screen stays
   S = got;
   localStorage.setItem('acro.session', name);
