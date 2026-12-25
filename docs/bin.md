@@ -16,6 +16,8 @@ The list is the newest first. Each clip also has its size, the session it comes 
 On disk it is `trash/<date>/<session>/`: a deleted clip and its original, under `short/` the clips too short to keep
 and under `broken/` the unreadable ones, both by the names they came in under. A day's folder goes after 7 days, its
 `broken/` after 90: the phone frees the card once a batch is done, so that can be the only copy.
+Only a folder named by a real day, written `YYYY-MM-DD`, is one of the bin's days; anything else in `trash/` is left
+alone.
 
 A clip is named by an id made from its place in `trash/`, never by a path.
 
