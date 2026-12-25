@@ -584,12 +584,18 @@ function pkRender() {
   $('#picker').classList.toggle('editing', !!PK.edit);
 }
 async function pkSave() {
-  const name = PK.edit;
+  const name = PK.edit, form = document.querySelector('.pk-ed'), at = document.activeElement;
   if (!name || PK.saving) return;
-  PK.saving = true;
-  try { await pkStore(name); } finally { PK.saving = false; }
+  PK.saving = true; form.inert = true;
+  try {
+    const bad = await pkStore(name);
+    if (!bad) return;
+    form.inert = false;
+    if (PK.edit === name && form.isConnected) { $('#pkErr').textContent = bad; at.focus(); }
+    else alert(`${name} is not saved: ${bad}`);                                                 // its form is gone, the pilot is not
+  } finally { PK.saving = false; }
 }
-async function pkStore(name) {
+async function pkStore(name) {                                                             // what is wrong with it, or nothing
   // the fields that say something else than they were drawn with, in one request: stored all of them or none, and what
   // changed in the others meanwhile stays
   const was = PK.base, what = {}, place = $('#pkPlace').value.trim(), tags = $('#pkTags').value.split(',').map(t => t.trim()).filter(Boolean), note = $('#pkNote').value, date = $('#pkDate').value;
@@ -599,18 +605,21 @@ async function pkStore(name) {
   if (date && date !== sDay(was)) what.date = date;
   let now = null;
   if (Object.keys(what).length) {
-    now = await api(`/api/session/${encodeURIComponent(name)}/describe`, {method: 'POST', body: JSON.stringify(what)});
-    if (now.error) { $('#pkErr').textContent = now.error.replace(/^\w+Error: /, ''); return; }
+    now = await api(`/api/session/${encodeURIComponent(name)}/describe`, {method: 'POST', body: JSON.stringify(what)}).catch(e => ({error: 'not saved, no answer from acroscope: ' + e.message}));
+    if (now.error) return now.error.replace(/^\w+Error: /, '');
     SESSIONS = SESSIONS.map(x => x.session === name ? {...x, ...now} : x);
   }
   const key = now ? now.session : name, open = S.session === name;                             // another date is another key
   await loadList();
-  PK.edit = null; PK.sel = key;
   const row = SESSIONS.find(x => x.session === key), d = row && dayOf(sDay(row));
-  if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
-  if (open && key === name && row) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
-  pkRender(); pkShow(key);
-  if (open && key !== name) { await loadSession(key, clip); if (PK.open) pkRender(); }   // the session on screen under its new key
+  if (open && key === name && row && S.session === name) { Object.assign(S, {place: row.place, tags: row.tags, note: row.note}); setHead(); $('#snote').textContent = S.note || ''; }
+  if (PK.edit === name) PK.edit = null;
+  if (!PK.edit) {                                                                             // a form opened on another one since stays as it is
+    PK.sel = key;
+    if (d && !isNaN(d)) { PK.y = d.getUTCFullYear(); PK.m = d.getUTCMonth(); }
+    pkRender(); pkShow(key);
+  }
+  if (open && key !== name && S.session === name) { await loadSession(key, clip); if (PK.open && !PK.edit) pkRender(); }   // the session on screen under its new key
 }
 async function pkPick(name) { pkClose(); if (name !== S.session) await loadSession(name); }
 $('#session').onclick = () => PK.open ? pkClose() : pkOpen();

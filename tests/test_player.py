@@ -1834,6 +1834,56 @@ class PlayerTest(unittest.TestCase):
             self.assertEqual(page.locator(f"#pkChips {chip}").count(), 0)
             self.assertIn("2026-09-12-hall", [r["s"] for r in self.rows(page)], chip)      # the month again
 
+    def test_a_save_that_fails_says_so(self):
+        """No answer, or one that is not acroscope's (a login page, a proxy's error): said in the form, which can be
+        saved again."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        for answer in (lambda r: r.fulfill(status=502, content_type="text/html", body="<html>bad gateway</html>"), lambda r: r.abort()):
+            page.route("**/describe", answer)
+            page.click("#pkSave")
+            page.wait_for_function("() => $('#pkErr').textContent")
+            self.assertIn("not saved", page.inner_text("#pkErr"))
+            page.unroute("**/describe")
+            page.evaluate("() => { $('#pkErr').textContent = ''; }")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(s)[0], "park")
+
+    def test_a_save_on_its_way_keeps_to_its_own_form(self):
+        """While a save is on its way its form takes nothing else. The picker closed meanwhile, what was refused is
+        said all the same, and a form opened since on another session is left alone, by a refusal and by a success."""
+        s, other = "2026-09-27-edit", "2026-09-28-redate"
+        self.tidy_after(s)
+        for place, refused in (("a, b", True), ("park", False)):
+            with self.subTest(refused=refused):
+                page = self.pick(s)
+                said = []
+                page.on("dialog", lambda d: (said.append(d.message), d.accept()))
+                self.edit(page, s)
+                page.fill("#pkPlace", place)
+                page.evaluate("""() => { const f = window.fetch; window.fetch = (...a) => { const r = f(...a);
+                    return String(a[0]).endsWith('/describe') ? r.then(x => new Promise(z => { window.letGo = () => z(x); })) : r; }; }""")
+                page.click("#pkSave")
+                page.wait_for_function("() => window.letGo")
+                self.assertTrue(page.evaluate("() => document.querySelector('.pk-ed').inert"))
+                page.keyboard.press("Escape")
+                self.assertTrue(page.is_hidden("#picker"))
+                page.click("#session")
+                self.edit(page, other)
+                page.fill("#pkNote", "being typed")
+                page.evaluate("async () => { letGo(); await new Promise(z => setTimeout(z, 400)); }")
+                self.assertEqual(page.evaluate("() => [PK.edit, $('#pkNote').value, $('#pkErr').textContent]"), [other, "being typed", ""])
+                self.assertEqual(len(said), 1 if refused else 0, said)
+                if refused:
+                    self.assertIn("without a comma", said[0])
+                    self.assertIn(s, said[0])
+                self.assertEqual(self.said(s)[0], None if refused else "park")
+                self.assertEqual(self.said(other), (None, [], ""))
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
