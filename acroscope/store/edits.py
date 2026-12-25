@@ -72,7 +72,7 @@ def rename_session(session: str, new: str, **what) -> dict:
     else is stored of the session (`Db.describe`'s fields) is stored with it. When the rows cannot be written the
     folders go back to where the rows say they are."""
     if sessions.remote():
-        return sessions.store().rename_session(session, new, **what)
+        return sessions.store().rename_session(session, new, **what)      # it takes no `what`: `describe` goes there whole, before this
     sessions._check_name(session)
     _mounted()
     check_session(new)

@@ -256,10 +256,10 @@ def process_batch(batch: str, log=print) -> dict:
         date = session[:10]                                              # a session's name begins with its date
 
         def into() -> None:
-            """The session and its folders come with the first clip kept, just before its files go into place (a
-            log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
-            retry with nothing left."""
-            db.ensure_session(session)                                # dated by its name, as a log's note dates it
+            """The session's folders come with the first clip kept, just before its files go into place; the session
+            came with that clip's record, or a log's, unless it was deleted since. A batch of short clips makes none,
+            nor does one whose clip failed, nor a retry with nothing left."""
+            db.ensure_session(session)
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 
