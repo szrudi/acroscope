@@ -666,6 +666,16 @@ class ApiTest(unittest.TestCase):
             self.assertTrue(json.loads(e.exception.read())["error"])
         self.assertEqual([(p["name"], p["color"]) for p in r.places()], [("shape", "#010203")])
 
+    def test_the_session_list_through_the_server(self):
+        """The list where there is no data is the server's as it comes, its counts from the cache included."""
+        from unittest import mock
+        from acroscope.store import sessions
+        self.r.refresh("2026-10-06-places", probe_videos=False)
+        with mock.patch.object(sessions, "SERVER_URL", self.url), mock.patch.object(sessions, "_store", None):
+            rows = sessions.listing()
+        self.assertEqual(rows, self.r.sessions())
+        self.assertIn("air", rows[0])
+
     def test_a_moments_tags_are_words(self):
         r, S = self.r, "2026-10-06-places"
         r.refresh(S, probe_videos=False)

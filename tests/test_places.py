@@ -2,6 +2,7 @@
 file, then the store's functions and the CLI on a scratch data dir."""
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -84,7 +85,7 @@ class PlacesDbTest(unittest.TestCase):
                 self.db.describe(S, tags=bad)
         self.assertEqual(self.db.load(S)["place"], None)
         self.assertEqual(self.db.describe(S, tags=[" gear-test ", "gear-test", "race-practice"])["tags"], ["gear-test", "race-practice"])
-        self.assertEqual(self.db.describe(S, place="x" * 40)["place"], "x" * 40)
+        self.assertEqual(self.db.describe(S, place="  " + "x" * 40 + " ")["place"], "x" * 40)      # counted as it is stored
 
     def test_a_name_a_file_cannot_hold_is_refused(self):
         """JSON may carry half a character, which no database holds, and a line can end in more ways than a newline."""
@@ -125,6 +126,17 @@ class PlacesDbTest(unittest.TestCase):
         for bad in ("red", "#12345", "#1234567", "javascript:x"):
             with self.assertRaises(ValueError):
                 self.db.set_place("park", bad)
+
+    def test_a_new_place_comes_after_the_last(self):
+        """After one was dropped too: no spot is given twice. The ninth has the palette's first colour again. A place
+        is dropped by its name in any case."""
+        for n in "abc":
+            self.db.set_place(n)
+        self.assertTrue(self.db.delete_place("A"))
+        self.assertEqual(self.db.set_place("d")["pos"], 3)
+        for n in "efgh":
+            self.db.set_place(n)
+        self.assertEqual(self.db.set_place("i")["color"], dbmod.PLACE_COLORS[0])
 
     def test_a_place_renamed_takes_its_sessions(self):
         self.db.describe(S, place="park")
@@ -212,6 +224,8 @@ class PlacesDbTest(unittest.TestCase):
         for name in ("gear-test", "", None):
             self.assertIsNone(self.db.place_from_name("2026-10-05-x", name))        # no place by that name: none made
         self.assertEqual([p["name"] for p in self.db.places()], ["city park", "home"])
+        self.db.set_place("★")                                                       # nothing of it is left in a key
+        self.assertIsNone(self.db.place_from_name("2026-10-05-x", "!!"))
 
 
 class OldDatabaseTest(unittest.TestCase):
@@ -269,12 +283,20 @@ class ListingTest(_Scratch):
         self.assertEqual((rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["air"], rows["2026-10-05-x"]["crafts"]), (0, None, []))
         self.assertFalse(config.CACHE_DIR.exists())                             # and asking made no folder for it
 
+    def test_an_arm_without_a_length_adds_none(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        self.index("x", [(1, None, "WHOOP65"), (2, 50.5, None)])
+        sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
+        sessions.store().set_match(S, f, "x.bbl", 2, 10.0)
+        self.assertEqual((sessions.listing()[0]["air"], sessions.listing()[0]["crafts"]), (50.5, ["WHOOP65"]))
+
     def test_an_index_decoded_again_is_read_again(self):
         f = self.session_with_clip(S, "2026-10-04_001.mp4")
         sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
         self.index("x", [(1, 100.0, "WHOOP65")])
         self.assertEqual(sessions.listing()[0]["air"], 100.0)
         self.index("x", [(1, 120.5, "WHOOP65")])
+        os.utime(config.CACHE_DIR / "arms" / "x" / "arms.json", ns=(1, 1))      # as long as the first and its time told apart on any disk
         self.assertEqual(sessions.listing()[0]["air"], 120.5)
 
     def test_an_index_by_an_older_decoder_says_nothing(self):
@@ -318,6 +340,13 @@ class ResolveTest(_Scratch):
         self.assertIn("2 sessions match", str(e.exception))
         with self.assertRaises(FileNotFoundError):
             sessions.resolve_session("10-15 home")                             # every word has to fit one session
+
+    def test_a_place_with_capitals_and_a_folder_not_in_the_database(self):
+        sessions.store().describe("2026-10-14-b", place="City Hall", tags=["Gear Test"])
+        (sessions.VIDEOS_DIR / "2026-10-17-new").mkdir()
+        self.assertEqual(sessions.resolve_session("10-14 hall"), "2026-10-14-b")
+        self.assertEqual(sessions.resolve_session("GEAR"), "2026-10-14-b")
+        self.assertEqual(sessions.resolve_session("NEW"), "2026-10-17-new")
 
     def test_a_fragment_only_one_key_has_is_that_session(self):
         """What resolved before still does: two sessions are at the park, one key says park."""
@@ -430,6 +459,9 @@ class CliTest(_Scratch):
         line = next(l for l in out.splitlines() if l.startswith(S))
         self.assertIn("park", line)
         self.assertIn("race-practice, gear-test", line)
+        with mock.patch.object(sessions, "listing", lambda: [{**r, "duration": 60.0, "air": 125.0} for r in sessions.store().sessions()]):
+            line = next(l for l in self.run_cli("sessions")[0].splitlines() if l.startswith(S))
+        self.assertIn("2:05.0", line)                                              # the time in the air, not the clips' own
         out, _, _ = self.run_cli("sessions", "10-04")
         self.assertIn("park · race-practice, gear-test", out.splitlines()[0])
 

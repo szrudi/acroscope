@@ -2024,6 +2024,57 @@ class PlayerTest(unittest.TestCase):
             self.assertLessEqual(w["cal"][0], w["cal"][1], w)
             self.assertTrue(w["tags"] and w["chips"], w)
 
+    def test_the_pickers_chips_in_order(self):
+        """The places in the pilot's order, then the ones off the list; the tags by how many sessions have them. A
+        place off the list keeps its chip and its word, in grey. The picker opens without the filter it closed with."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        self.api.describe(s, place="attic", tags=["zz", "with-friends"])
+        self.api.delete_place("attic")
+        page = self.pick(s)
+        page.wait_for_selector("#pkChips [data-place='attic']")
+        page.wait_for_function("() => !PLACES.some(p => p.name === 'attic')")
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-place]')].map(c => c.dataset.place)"), ["park", "sports hall", "attic"])
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#pkChips [data-tag]')].map(c => c.dataset.tag)"), ["race-practice", "with-friends", "gear-test", "zz"])
+        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#pkChips [data-place=attic] .pdot')).backgroundColor"), self.color(None, page))
+        page.click("#pkChips [data-place='park']")
+        squares = lambda: page.evaluate("() => ['2026-09-05', '2026-09-12'].map(d => document.querySelector(`#pkYear i[data-d='${d}']`).classList.contains('off'))")
+        self.assertEqual(squares(), [False, True])                                       # the year dims what does not fit, like the month
+        page.keyboard.press("Escape")
+        page.click("#session")
+        self.assertEqual((page.locator("#pkChips .on").count(), squares()), (0, [False, False]))
+
+    def test_enter_saves_from_each_field_of_the_picker(self):
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        for n, field in enumerate(("#pkPlace", "#pkDate", "#pkTags")):
+            self.edit(page, s)
+            page.fill("#pkTags", f"t{n}")
+            page.press(field, "Enter")
+            page.wait_for_function("() => !PK.edit && !PK.saving")
+            self.assertEqual(self.said(s)[1], [f"t{n}"], field)
+
+    def test_the_pickers_times_and_a_leap_year(self):
+        page = self.pick("2026-09-12-hall")
+        self.assertEqual(page.evaluate("() => [0, 59, 59.6, 125, 3569, 3600, 7500].map(mins)"), ["0 s", "59 s", "1 min", "2 min", "59 min", "1 h 00", "2 h 05"])
+        self.assertEqual(page.evaluate("() => { PK.y = 2028; PK.m = 11; pkRender(); const d = [...document.querySelectorAll('#pkYear i[data-d]')]; return [d.length, d.at(-1).dataset.d]; }"),
+                         [366, "2028-12-31"])
+
+    def test_a_save_shows_when_the_list_fails_after_it(self):
+        """Stored, and then no list came: the row says what was saved, not what the last list said."""
+        s = "2026-09-27-edit"
+        self.tidy_after(s)
+        page = self.pick(s)
+        page.wait_for_function("() => !PK.stale")
+        self.edit(page, s)
+        page.fill("#pkPlace", "park")
+        page.route("**/api/sessions", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "disk trouble"}'))
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(next(r["place"] for r in self.rows(page) if r["s"] == s), "park")
+        self.assertEqual(page.evaluate("() => S.place"), "park")
+
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""
         page = self.open("2026-10-12-del")
