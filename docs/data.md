@@ -39,6 +39,37 @@ The server walks the data dir in the background: at start, every 5 minutes, and 
 The pre-database `videos/<session>/session.json` files are imported once by `acroscope import-json` (a server with
 an empty database does it at start) and not read afterwards.
 
+## What a session says of itself
+
+A session is described by fields, beside the key its folder is named by (`<date>-<name>`):
+
+| Field | How many | What it is |
+|---|---|---|
+| place | one, or none | Where it was flown: a name from the places (`home`, `park`). |
+| tags | any number | What the outing was (`race-practice`, `gear-test`). A moment's tags say what happened in it. |
+| note | one | Free text. |
+
+- **The places** are a list the pilot keeps, each with a colour, in the order they were first named. A place is
+  defined by being used: a name not in the list joins it with the next colour. A name in another case is the same place.
+- **A place dropped from the list** leaves its sessions their word for it, as a moment keeps a tag nobody defines.
+- **A place's and a tag's name** is one line of at most 40 characters, without a comma.
+- **A batch that says only a name** (the companion app's event, the laptop's script) makes `<date>-<name>` as before.
+  When the name is one of the places, as ingest cleans it and in any case, the new session is there.
+- **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
+  other's tags to its own.
+
+The session list shows more, counted and never stored:
+
+| In the list | What it is | From |
+|---|---|---|
+| `duration` | The seconds of its clips. | the database |
+| `flights` | The arms a clip of it covers. An arm matched in two clips is one flight. | the matches |
+| `air` | The seconds of those arms. `null` while none of them is decoded. | the decoded cache |
+| `crafts` | Their `Craft name`s. | the decoded cache |
+| `moment_tags` | How many of its moments carry each tag. | the moments |
+
+Nothing is decoded for the list: an arm not in the cache yet counts as a flight and adds no air time.
+
 ## A CLI on another machine
 
 A CLI on another machine does not open the database. Set `ACROSCOPE_URL=http://<server>:8070`, or put the URL in

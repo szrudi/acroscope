@@ -20,7 +20,8 @@ class DbTest(unittest.TestCase):
 
     def test_empty_shape(self):
         s = self.db.load("2026-10-07-x")
-        self.assertEqual(s, {"session": "2026-10-07-x", "date": "2026-10-07", "note": "", "videos": [], "blackbox": [], "matches": [], "moments": []})
+        self.assertEqual(s, {"session": "2026-10-07-x", "date": "2026-10-07", "note": "", "place": None, "tags": [],
+                             "videos": [], "blackbox": [], "matches": [], "moments": []})
         self.assertFalse(self.db.exists("2026-10-07-x"))
 
     def test_settings(self):

@@ -1,0 +1,341 @@
+"""What a session says of itself (#127): a place, tags, and what the list shows beside them. The database on a temp
+file, then the store's functions and the CLI on a scratch data dir."""
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from acroscope import cli, config
+from acroscope.sources import blackbox
+from acroscope.store import db as dbmod, edits, sessions
+from acroscope.store.db import Db
+
+try:
+    from tests.test_sessions import _Scratch
+except ImportError:
+    from test_sessions import _Scratch
+
+S = "2026-10-04-motor-jitter-testing"
+
+
+class PlacesDbTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Db(Path(self.tmp.name) / "t.db")
+        self.db.ensure_session(S)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_session_starts_with_neither(self):
+        s = self.db.load(S)
+        self.assertEqual((s["place"], s["tags"]), (None, []))
+        row = self.db.sessions()[0]
+        self.assertEqual((row["place"], row["tags"]), (None, []))
+        self.assertEqual(self.db.places(), [])
+
+    def test_a_place_and_tags(self):
+        self.assertEqual(self.db.describe(S, place="park", tags=["race-practice", "gear-test"]),
+                         {"place": "park", "tags": ["race-practice", "gear-test"]})
+        s = self.db.load(S)
+        self.assertEqual((s["place"], s["tags"]), ("park", ["race-practice", "gear-test"]))
+        row = self.db.sessions()[0]
+        self.assertEqual((row["place"], row["tags"]), ("park", ["race-practice", "gear-test"]))
+
+    def test_what_is_not_named_stays(self):
+        self.db.describe(S, place="park", tags=["race-practice"])
+        self.db.describe(S, tags=["gear-test"])
+        self.assertEqual(self.db.load(S)["place"], "park")
+        self.db.describe(S, place="home")
+        self.assertEqual(self.db.load(S)["tags"], ["gear-test"])
+
+    def test_a_place_is_defined_by_being_used(self):
+        self.db.describe(S, place="park")
+        self.db.ensure_session("2026-10-05-x")
+        self.db.describe("2026-10-05-x", place="home")
+        self.db.ensure_session("2026-10-06-x")
+        self.db.describe("2026-10-06-x", place="park")
+        ps = self.db.places()
+        self.assertEqual([(p["name"], p["sessions"]) for p in ps], [("park", 2), ("home", 1)])
+        self.assertEqual([p["color"] for p in ps], list(dbmod.PLACE_COLORS[:2]))      # each its own colour, in the palette's order
+
+    def test_a_place_in_another_case_is_the_same_place(self):
+        self.db.describe(S, place="park")
+        self.assertEqual(self.db.describe(S, place="Park ")["place"], "park")
+        self.assertEqual(len(self.db.places()), 1)
+
+    def test_a_place_cleared(self):
+        self.db.describe(S, place="park")
+        for nothing in ("", None, "  "):
+            self.db.describe(S, place="park")
+            self.assertIsNone(self.db.describe(S, place=nothing)["place"])
+        self.assertEqual([(p["name"], p["sessions"]) for p in self.db.places()], [("park", 0)])   # the list keeps it
+
+    def test_names_are_one_short_line(self):
+        for bad in ("a\nb", "x" * 41, "a\tb", 7, ["park"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.describe(S, place=bad)
+        for bad in ("race-practice", [7], ["a\nb"], ["a,b"], ["x" * 41], [""]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.db.describe(S, tags=bad)
+        self.assertEqual(self.db.load(S)["place"], None)
+        self.assertEqual(self.db.describe(S, tags=[" gear-test ", "gear-test", "race-practice"])["tags"], ["gear-test", "race-practice"])
+        self.assertEqual(self.db.describe(S, place="x" * 40)["place"], "x" * 40)
+
+    def test_a_session_that_is_not_there_is_not_made(self):
+        with self.assertRaises(FileNotFoundError):
+            self.db.describe("2026-10-09-nothing", place="park")
+        self.assertFalse(self.db.exists("2026-10-09-nothing"))
+        self.assertEqual(self.db.places(), [])
+
+    def test_a_place_recoloured(self):
+        self.db.describe(S, place="park")
+        self.assertEqual(self.db.set_place("park", "#010203")["color"], "#010203")
+        self.assertEqual(self.db.set_place("park")["color"], "#010203")                # no colour named: kept
+        self.assertEqual(self.db.set_place("hall", "#0a0b0c"), {"name": "hall", "color": "#0a0b0c", "pos": 1})
+        for bad in ("red", "#12345", "#1234567", "javascript:x"):
+            with self.assertRaises(ValueError):
+                self.db.set_place("park", bad)
+
+    def test_a_place_renamed_takes_its_sessions(self):
+        self.db.describe(S, place="park")
+        self.db.set_place("home")
+        self.assertEqual(self.db.rename_place("park", "city park")["name"], "city park")
+        self.assertEqual(self.db.load(S)["place"], "city park")
+        self.assertEqual([p["name"] for p in self.db.places()], ["city park", "home"])   # its spot and its colour kept
+        self.assertEqual(self.db.places()[0]["color"], dbmod.PLACE_COLORS[0])
+        with self.assertRaises(ValueError):
+            self.db.rename_place("city park", "Home")                                # another place's name, in any case
+        with self.assertRaises(ValueError):
+            self.db.rename_place("nowhere", "x")
+        self.assertEqual(self.db.rename_place("city park", "City Park")["name"], "City Park")   # its own, in another case
+        self.assertEqual(self.db.load(S)["place"], "City Park")
+
+    def test_a_place_deleted_leaves_its_sessions_their_word(self):
+        self.db.describe(S, place="park")
+        self.assertTrue(self.db.delete_place("park"))
+        self.assertFalse(self.db.delete_place("park"))
+        self.assertEqual(self.db.places(), [])
+        self.assertEqual(self.db.load(S)["place"], "park")
+
+    def test_a_rename_keeps_them(self):
+        self.db.describe(S, place="park", tags=["gear-test"])
+        self.db.rename_session(S, "2026-10-04-x")
+        s = self.db.load("2026-10-04-x")
+        self.assertEqual((s["place"], s["tags"]), ("park", ["gear-test"]))
+
+    def test_the_list_counts_what_was_flown(self):
+        self.db.upsert_video(S, "a.mp4", 60.0, "h264")
+        self.db.upsert_video(S, "b.mp4", 30.5, "h264")
+        self.db.upsert_video(S, "c.mp4")                                       # not probed yet
+        self.db.set_blackbox(S, ["x.bbl", "y.bbl"])
+        self.db.set_match(S, "a.mp4", "x.bbl", 1, 0.0)
+        self.db.set_match(S, "a.mp4", "x.bbl", 2, 40.0)
+        self.db.set_match(S, "b.mp4", "x.bbl", 2, -20.0)                       # arm 2 runs over two clips: one flight
+        self.db.set_match(S, "b.mp4", "y.bbl", 2, 5.0)                         # another log's arm 2: another flight
+        self.db.tag(S, "a.mp4", 1, 2, "", ["roll", "crash"])
+        self.db.tag(S, "a.mp4", 3, 4, "", ["roll"])
+        self.db.ensure_session("2026-10-05-x")
+        rows = {r["session"]: r for r in self.db.sessions()}
+        self.assertEqual((rows[S]["duration"], rows[S]["flights"], rows[S]["moment_tags"]), (90.5, 3, {"roll": 2, "crash": 1}))
+        self.assertEqual((rows["2026-10-05-x"]["duration"], rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["moment_tags"]), (0, 0, {}))
+        self.assertEqual(self.db.flown(), {S: [("x.bbl", 1), ("x.bbl", 2), ("y.bbl", 2)]})
+
+    def test_a_batchs_name_sets_the_place_when_it_is_one(self):
+        self.db.set_place("city park")
+        self.assertEqual(self.db.place_from_name(S, "City-Park"), "city park")       # as ingest cleaned the name, in any case
+        self.assertEqual(self.db.load(S)["place"], "city park")
+        self.db.set_place("home")
+        self.assertEqual(self.db.place_from_name(S, "home"), "city park")            # the one it has stays
+        self.db.ensure_session("2026-10-05-x")
+        for name in ("gear-test", "", None):
+            self.assertIsNone(self.db.place_from_name("2026-10-05-x", name))        # no place by that name: none made
+        self.assertEqual([p["name"] for p in self.db.places()], ["city park", "home"])
+
+
+class OldDatabaseTest(unittest.TestCase):
+    def test_a_database_from_before_gains_the_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.db"
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE sessions (name TEXT PRIMARY KEY, date TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT)")
+            c.execute("INSERT INTO sessions (name, date, note) VALUES (?, '2026-10-04', 'kept')", (S,))
+            c.commit(); c.close()
+            db = Db(path)
+            s = db.load(S)
+            self.assertEqual((s["note"], s["place"], s["tags"]), ("kept", None, []))
+            self.assertEqual(db.describe(S, place="park", tags=["gear-test"]), {"place": "park", "tags": ["gear-test"]})
+
+
+class ListingTest(_Scratch):
+    """The list as the server gives it: the database's rows plus what the cache knows of the arms flown."""
+    def setUp(self):
+        super().setUp()
+        self.cache = mock.patch.object(config, "CACHE_DIR", Path(self.tmp.name) / "cache")
+        self.cache.start()
+        blackbox.BLACKBOX_DIR.mkdir()
+
+    def tearDown(self):
+        self.cache.stop()
+        super().tearDown()
+
+    def index(self, stem, arms):
+        (blackbox.BLACKBOX_DIR / f"{stem}.bbl").write_bytes(b"x")
+        d = config.CACHE_DIR / "arms" / stem
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "arms.json").write_text(json.dumps({"v": blackbox.INDEX_VERSION, "file": f"{stem}.bbl", "stem": stem, "date": None, "boots": [],
+                                                 "arms": [{"index": i, "length": n, "headers": {"Craft name": craft}} for i, n, craft in arms]}))
+
+    def test_air_time_and_crafts_come_from_the_arms_a_clip_covers(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        self.index("x", [(1, 100.0, "WHOOP65"), (2, 50.5, "WHOOP65"), (3, 999.0, "OTHER")])
+        self.index("y", [(1, 20.0, "WHOOP75")])
+        db = sessions.store()
+        db.set_blackbox(S, ["x.bbl", "y.bbl", "z.bbl"])
+        db.set_match(S, f, "x.bbl", 1, 0.0)
+        db.set_match(S, f, "x.bbl", 2, 110.0)
+        db.set_match(S, f, "y.bbl", 1, 170.0)
+        db.set_match(S, f, "z.bbl", 4, 200.0)                                   # a log that was never decoded
+        row = next(r for r in sessions.listing() if r["session"] == S)
+        self.assertEqual((row["flights"], row["air"], row["crafts"]), (4, 170.5, ["WHOOP65", "WHOOP75"]))
+
+    def test_a_session_with_no_decoded_arm_has_no_air_time(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().set_match(S, f, "z.bbl", 1, 0.0)
+        self.session_with_clip("2026-10-05-x", "2026-10-05_001.mp4")
+        rows = {r["session"]: r for r in sessions.listing()}
+        self.assertEqual((rows[S]["flights"], rows[S]["air"], rows[S]["crafts"]), (1, None, []))
+        self.assertEqual((rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["air"], rows["2026-10-05-x"]["crafts"]), (0, None, []))
+
+    def test_an_index_decoded_again_is_read_again(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
+        self.index("x", [(1, 100.0, "WHOOP65")])
+        self.assertEqual(sessions.listing()[0]["air"], 100.0)
+        self.index("x", [(1, 120.5, "WHOOP65")])
+        self.assertEqual(sessions.listing()[0]["air"], 120.5)
+
+    def test_an_index_by_an_older_decoder_says_nothing(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
+        self.index("x", [(1, 100.0, "WHOOP65")])
+        p = config.CACHE_DIR / "arms" / "x" / "arms.json"
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), v=blackbox.INDEX_VERSION - 1)))
+        row = sessions.listing()[0]
+        self.assertEqual((row["air"], row["crafts"]), (None, []))
+
+    def test_nothing_is_decoded_for_the_list(self):
+        f = self.session_with_clip(S, "2026-10-04_001.mp4")
+        (blackbox.BLACKBOX_DIR / "x.bbl").write_bytes(b"H Product:Blackbox flight data recorder by Nicholas Sherlock\n")
+        sessions.store().set_match(S, f, "x.bbl", 1, 0.0)
+        with mock.patch.object(blackbox, "_decode", side_effect=AssertionError("decoded for a list")):
+            self.assertIsNone(sessions.listing()[0]["air"])
+
+
+class ResolveTest(_Scratch):
+    def setUp(self):
+        super().setUp()
+        db = sessions.store()
+        for name, place, tags in (("2026-10-14-a", "park", ["race-practice"]), ("2026-10-14-b", "home", []), ("2026-10-15-a", "park", [])):
+            db.ensure_session(name)
+            db.describe(name, place=place, tags=tags)
+
+    def test_a_key_or_its_fragment_as_before(self):
+        self.assertEqual(sessions.resolve_session("2026-10-14-a"), "2026-10-14-a")
+        self.assertEqual(sessions.resolve_session("10-15"), "2026-10-15-a")
+        with self.assertRaises(FileNotFoundError):
+            sessions.resolve_session("10-14")                                  # two that day
+
+    def test_a_day_and_its_place_or_tag(self):
+        self.assertEqual(sessions.resolve_session("10-14 home"), "2026-10-14-b")
+        self.assertEqual(sessions.resolve_session("10-14 Park"), "2026-10-14-a")
+        self.assertEqual(sessions.resolve_session("race-practice"), "2026-10-14-a")
+        self.assertEqual(sessions.resolve_session("10-14  race"), "2026-10-14-a")
+        with self.assertRaises(FileNotFoundError) as e:
+            sessions.resolve_session("park")                                   # two at the park
+        self.assertIn("2 sessions match", str(e.exception))
+        with self.assertRaises(FileNotFoundError):
+            sessions.resolve_session("10-15 home")                             # every word has to fit one session
+
+    def test_a_fragment_only_one_key_has_is_that_session(self):
+        """What resolved before still does: two sessions are at the park, one key says park."""
+        db = sessions.store()
+        db.ensure_session("2026-10-16-park-run")
+        db.describe("2026-10-16-park-run", place="home")
+        self.assertEqual(sessions.resolve_session("park"), "2026-10-16-park-run")
+
+
+class MergeTest(_Scratch):
+    def test_the_one_merged_into_keeps_its_place_and_gains_the_tags(self):
+        a, b = "2026-10-14-a", "2026-10-14-b"
+        self.session_with_clip(a, "2026-10-14_001.mp4")
+        self.session_with_clip(b, "2026-10-14_002.mp4")
+        db = sessions.store()
+        db.describe(a, place="park", tags=["gear-test", "race-practice"])
+        db.describe(b, place="home", tags=["race-practice", "with-friends"])
+        s = edits.merge_sessions(a, b)
+        self.assertEqual((s["place"], s["tags"]), ("home", ["race-practice", "with-friends", "gear-test"]))
+
+    def test_one_without_a_place_takes_the_merged_ones(self):
+        a, b = "2026-10-14-a", "2026-10-14-b"
+        self.session_with_clip(a, "2026-10-14_001.mp4")
+        self.session_with_clip(b, "2026-10-14_002.mp4")
+        sessions.store().describe(a, place="park")
+        self.assertEqual(edits.merge_sessions(a, b)["place"], "park")
+
+
+class CliTest(_Scratch):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sessions, "SERVER_URL", ""), redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(args))
+            except SystemExit as e:
+                return out.getvalue(), err.getvalue(), e.code
+        return out.getvalue(), err.getvalue(), 0
+
+    def test_describe_sets_and_says(self):
+        self.session_with_clip(S, "2026-10-04_001.mp4")
+        out, _, code = self.run_cli("describe", "10-04", "--place", "park", "--tags", "race-practice, gear-test")
+        self.assertEqual((code, json.loads(out)), (0, {"session": S, "place": "park", "tags": ["race-practice", "gear-test"], "note": ""}))
+        out, _, _ = self.run_cli("describe", "10-04")                           # nothing named: what it says now
+        self.assertEqual(json.loads(out)["place"], "park")
+        out, _, _ = self.run_cli("describe", "10-04", "--place", "", "--tags", "")
+        self.assertEqual((json.loads(out)["place"], json.loads(out)["tags"]), (None, []))
+        _, err, code = self.run_cli("describe", "10-04", "--place", "x" * 41)
+        self.assertEqual(code, 1)
+        self.assertIn("place", err)
+
+    def test_the_list_says_the_place_and_the_tags(self):
+        self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().describe(S, place="park", tags=["race-practice", "gear-test"])
+        out, _, _ = self.run_cli("sessions")
+        line = next(l for l in out.splitlines() if l.startswith(S))
+        self.assertIn("park", line)
+        self.assertIn("race-practice, gear-test", line)
+        out, _, _ = self.run_cli("sessions", "10-04")
+        self.assertIn("park · race-practice, gear-test", out.splitlines()[0])
+
+    def test_places(self):
+        self.session_with_clip(S, "2026-10-04_001.mp4")
+        sessions.store().describe(S, place="park")
+        out, _, _ = self.run_cli("place", "hall", "--color", "#0a0b0c")
+        self.assertEqual(json.loads(out), {"name": "hall", "color": "#0a0b0c", "pos": 1})
+        out, _, _ = self.run_cli("places")
+        self.assertEqual([l.split()[0] for l in out.splitlines()], ["park", "hall"])
+        self.assertIn("1 session", out.splitlines()[0])
+        out, _, _ = self.run_cli("place", "park", "--rename", "city park")
+        self.assertEqual(json.loads(out)["name"], "city park")
+        self.assertEqual(sessions.load(S)["place"], "city park")
+        out, _, _ = self.run_cli("place", "hall", "--rm")
+        self.assertEqual(json.loads(out), {"removed": True})
+        out, _, _ = self.run_cli("places", "--json")
+        self.assertEqual([(p["name"], p["sessions"]) for p in json.loads(out)], [("city park", 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()

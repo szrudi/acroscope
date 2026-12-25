@@ -260,6 +260,7 @@ def process_batch(batch: str, log=print) -> dict:
             log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
             retry with nothing left."""
             db.ensure_session(session)                                # dated by its name, as a log's note dates it
+            db.place_from_name(session, sc.get("session"))            # the batch's name, when it is one of the places
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 

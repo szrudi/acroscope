@@ -381,6 +381,7 @@ class IngestTest(_Scratch):
         (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
         r = self.cli("inbox")
         self.assertIn("pending", r.stdout)
+        self.assertEqual(self.cli("place", "test flight").returncode, 0)           # a place the pilot has: the batch's name is it
         r = self.cli("ingest", "b1")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
@@ -388,6 +389,7 @@ class IngestTest(_Scratch):
         self.assertEqual(len(res["clips"]), 2)
         db = Db(self.root / "t.db")
         s = db.load("2026-10-11-Test-Flight")
+        self.assertEqual(s["place"], "test flight")                                # #127: until a batch says its place itself
         self.assertEqual([v["name"] for v in s["videos"]], ["2026-10-11_001", "2026-10-11_002"])   # card order, numbered
         v = s["videos"][0]
         self.assertTrue(v["file"].startswith("c") and v["file"].endswith(".mp4"))

@@ -189,6 +189,9 @@ def merge_sessions(session: str, into: str) -> dict:
     if s.get("note"):
         t = sessions.load(into).get("note", "")
         sessions.store().set_note(into, (t + "\n" + s["note"]).strip())
+    if sessions.store().exists(into):
+        t = sessions.load(into)                         # its own place and tags first; the merged one's fill in
+        sessions.store().describe(into, place=t.get("place") or s.get("place"), tags=[*t.get("tags", []), *s.get("tags", [])])
     sessions.store().rehome_batches(session, into)
     sessions.store().rehome_bin(session, into)
     sessions.store().delete_session(session)

@@ -306,6 +306,33 @@ def index_bbl(name: str, force: bool = False, progress=None, cached_only: bool =
     return idx
 
 
+_facts: dict[str, tuple] = {}     # arm_facts' answers by index file: (the file's time and size then, the answer)
+
+
+def arm_facts(name: str) -> dict[int, dict] | None:
+    """{arm: {length, craft}} of a log as the cache has it, for a list over many sessions: nothing is decoded here and
+    the .bbl need not be there. None while the cache has no index by this decoder. An answer is kept until the index
+    file changes."""
+    p = cache("arms", Path(name).stem, "arms.json")
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _facts.get(str(p))
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        idx = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    facts = None
+    if idx.get("v") == INDEX_VERSION:
+        facts = {a["index"]: {"length": a.get("length"), "craft": (a.get("headers") or {}).get("Craft name")} for a in idx.get("arms", [])}
+    _facts[str(p)] = (key, facts)
+    return facts
+
+
 def segments(name: str) -> list[dict]:
     """Every log segment in a .bbl as orangebox finds them (by the header's first line): [{index, start, size}] in
     bytes, so a pack missing from the flash can be told from one there but unreadable (#21). [] for an empty file."""
