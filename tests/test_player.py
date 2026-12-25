@@ -1815,6 +1815,97 @@ class PlayerTest(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
 
+    def test_delete_a_session_in_the_picker(self):
+        """The form's "delete…" (#23) asks, naming what goes with the session. Cancelled, nothing happens. Confirmed,
+        the session leaves the picker's list and waits in the bin: its folder is gone and the bin has its entry; the
+        picker stays open and the session on screen stays. What the server refuses is said in the form, and the
+        session stays. An answer that never comes is said too, unless the list shows the session went all the same.
+        Deleting the session on screen opens another; when it was the last one, the page starts over as it does
+        with none."""
+        from acroscope.store.db import Db
+        J, K, L, M, LOG = "2026-07-04-junk", "2026-07-05-kept", "2026-07-06-last", "2026-07-07-lost", "junk_20260704_120000.bbl"
+        db = Db(self.root / "t.db")
+
+        def tidy():
+            db.forget_bin([r["path"] for r in db.c.execute("SELECT path FROM bin WHERE session IN (?, ?, ?, ?)", (J, K, L, M))])
+            db.c.execute("DELETE FROM batches WHERE id = 'b-running'")
+            for s in (J, K, L, M):
+                db.delete_session(s)
+                shutil.rmtree(self.data / "videos" / s, ignore_errors=True)
+                for t in (self.data / "trash").glob(f"*/{s}"):
+                    shutil.rmtree(t)
+            (self.data / "blackbox" / LOG).unlink(missing_ok=True)
+            db.c.close()
+        self.addCleanup(tidy)
+        for s, clips in ((J, ["2026-07-04_001.mp4", "2026-07-04_002.mp4"]), (K, ["2026-07-05_001.mp4"]), (L, ["2026-07-06_001.mp4"]), (M, ["2026-07-07_001.mp4"])):
+            (self.data / "videos" / s).mkdir()
+            for c in clips:
+                (self.data / "videos" / s / c).write_bytes(b"")
+            self.api.refresh(s, probe_videos=False)
+        (self.data / "blackbox" / LOG).write_bytes(b"a log")
+        self.api.attach(J, LOG)
+        self.api.set_match(J, "2026-07-04_002.mp4", LOG, 1, 0.5)
+        self.api.tag(J, "2026-07-04_002.mp4", 1, 2, "static", [])
+        names = lambda: [s["session"] for s in self.api.sessions()]
+        page = self.pick(K)
+        page.click(f".pk-row[data-s='{J}'] .pk-edit")
+        ends = page.evaluate("() => ['#pkDelete', '.pk-ed .row', '#pkRename'].map(q => document.querySelector(q).getBoundingClientRect().right)")
+        self.assertTrue(abs(ends[0] - ends[1]) < 1 and ends[0] - ends[2] > 150, ends)      # apart from save, at the row's far end
+        said = []
+        page.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        page.click("#pkDelete")
+        page.wait_for_timeout(300)
+        self.assertEqual(said, ["Delete Sat 4 Jul · junk?\n\nWhat goes with it: 2 clips, 1 log, 1 moment and 1 match.\n\n"
+                                "It waits in the bin for 7 days (⚙, bin), and comes back from there whole."])
+        self.assertIn(J, names())
+        page.once("dialog", lambda d: d.accept())
+        page.click("#pkDelete")
+        page.wait_for_function(f"() => !document.querySelector(\".pk-row[data-s='{J}'], .pk-ed[data-s='{J}']\")")
+        self.assertEqual(page.evaluate("() => [PK.open, PK.edit, S.session]"), [True, None, K])
+        self.assertEqual(page.text_content("#status"), "Sat 4 Jul · junk deleted: it waits in the bin for 7 days")
+        self.assertNotIn(J, names())
+        self.assertFalse((self.data / "videos" / J).exists() or (self.data / "blackbox" / LOG).exists())
+        held = json.loads(urllib.request.urlopen(self.url + "/api/bin").read())
+        self.assertEqual([(it["kind"], it["clips"], it["logs"]) for it in held if it["name"] == J], [("session", 2, 1)])
+        done = []
+        def lost(route):                                                    # no answer comes, with the delete done or not
+            if route.request.method == "DELETE" and done:
+                self.api.delete_session(M)
+            route.abort() if route.request.method == "DELETE" else route.continue_()
+        page.route(f"**/api/session/{M}", lost)
+        page.click(f".pk-row[data-s='{M}'] .pk-edit")
+        page.once("dialog", lambda d: d.accept())
+        page.click("#pkDelete")
+        page.wait_for_function("() => $('#pkErr') && $('#pkErr').textContent.startsWith('no answer from acroscope')")
+        self.assertEqual((M in names(), page.evaluate("() => [PK.edit, document.querySelector('.pk-ed').inert]")), (True, [M, False]))
+        done.append(True)
+        page.once("dialog", lambda d: d.accept())
+        page.click("#pkDelete")
+        page.wait_for_function(f"() => !document.querySelector(\".pk-row[data-s='{M}'], .pk-ed[data-s='{M}']\")")
+        self.assertEqual((M in names(), page.text_content("#status")), (False, "Tue 7 Jul · lost deleted: it waits in the bin for 7 days"))
+        page.unroute(f"**/api/session/{M}")
+        db.set_batch("b-running", status="running", session=K)              # a batch on its way into it: the server refuses
+        page.click(f".pk-row[data-s='{K}'] .pk-edit")
+        page.once("dialog", lambda d: d.accept())
+        page.click("#pkDelete")
+        page.wait_for_function("() => $('#pkErr') && $('#pkErr').textContent.includes('a batch is being brought into it')")
+        self.assertEqual((K in names(), page.evaluate("() => [PK.open, PK.edit, S.session]")), (True, [True, K, K]))
+        db.set_batch("b-running", status="done")
+        page.once("dialog", lambda d: d.accept())
+        page.click("#pkDelete")
+        page.wait_for_function(f"() => S.session !== {K!r}")
+        self.assertEqual(page.evaluate("() => [PK.open, $('#session').dataset.session === S.session]"), [False, True])
+        self.assertIn(page.evaluate("() => S.session"), names())
+        self.assertNotIn(K, names())
+        self.assertNotIn("session=", page.url.replace(f"session={page.evaluate('() => S.session')}", ""))
+        last = self.pick(L)
+        last.click(f".pk-row[data-s='{L}'] .pk-edit")
+        last.route("**/api/sessions", lambda route: route.fulfill(json=[]))    # as if it were the only one
+        last.once("dialog", lambda d: d.accept())
+        last.click("#pkDelete")
+        last.wait_for_function("() => !S && $('#status').textContent.startsWith('no sessions yet')")
+        self.assertEqual((L in names(), last.locator(".clip").count(), last.url), (False, 0, self.url + "/"))
+
     def test_the_form_on_the_phone(self):
         """On the phone the form has the picker to itself, right under the header wherever its row was in the list:
         the keyboard takes the lower half of the screen. Its fields and buttons fit the width; cancel brings the
@@ -1833,8 +1924,10 @@ class PlayerTest(unittest.TestCase):
             self.assertTrue(part["left"] >= box["ed"]["left"] and part["right"] <= box["ed"]["right"], part)
         for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
             self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == field)["width"], 250, field)
-        for button in ("pkSave", "pkCancel", "pkRename"):
+        for button in ("pkSave", "pkCancel", "pkRename", "pkDelete"):
             self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
+        save, delete = (next(p for p in box["parts"] if p["id"] == b) for b in ("pkSave", "pkDelete"))
+        self.assertTrue(delete["top"] >= save["bottom"] and delete["right"] > box["ed"]["right"] - 20, (save, delete))   # not under the thumb that saves
         page.tap("#pkCancel")
         self.assertTrue(page.is_visible(".pk-cal") and page.is_visible(f".pk-row[data-s='{s}']"))
 

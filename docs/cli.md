@@ -28,6 +28,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `session move <session> <clip> <to-session>` | Moves a clip to another session. |
 | `session merge <session> <into-session>` | Merges one session into another. |
 | `session delete <session> <clip>` | Deletes a clip: the file into `trash/<date>/` for 7 days, its rows kept by [the bin](bin.md). |
+| `session delete-session <session> [--yes]` | Deletes a session whole: its clips, its own logs and its rows into [the bin](bin.md#a-deleted-session) for 7 days. `--yes` when moments or matches go with it. |
 | `transcode <session> [clips...] [--replace]` | H.264 proxies in the cache, or with `--replace` the clips replaced in place. |
 | `import-json [session]` | One-off: the pre-database `session.json` files. |
 
@@ -38,8 +39,9 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `inbox` | The batches in `inbox/` and their status, and what became of them since. A batch a device is still uploading is listed as `uploading`, with what has arrived of it. |
 | `ingest [batch...]` | Consumes batches now (the server does it on its own). See [Ingest](ingest.md). |
 | `recut <session> <clip>` | Compresses a clip again from its kept original (a cut that took real footage, or a mis-stamped frame rate). Moments and matches move with it; a match across an old cut or on a changed clock is listed under `check`. |
-| `bin` | The clips in `trash/` (deleted, too short, unreadable): their size, why, where they go back and the days left. |
+| `bin` | The clips in `trash/` (deleted, too short, unreadable): their size, why, where they go back and the days left. A session deleted whole is one line, its clips indented under it. |
 | `bin restore <id> [--to <session>]` | Asks one back, and the server brings it in on its next turn. `--now`: here and now, what that turn runs. See [The Bin](bin.md). |
+| `bin restore <session's id> [--to <session>]` | Asks a deleted session back whole. `--to`: under another name, or into a session there is. |
 | `devices` | The devices that may upload through [the drop](drop.md). |
 | `devices add <name>` | Pairs one, and prints its token, once. |
 | `devices revoke <id>` | Stops a device's token; what it had staged goes. |

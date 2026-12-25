@@ -130,6 +130,9 @@ def cmd_import_json(a):
 
 
 def cmd_session(a):
+    if (a.arg is None) != (a.action == "delete-session"):
+        sys.exit("acroscope: session delete-session <session> takes the session alone (delete <session> <clip> deletes one clip)"
+                 if a.action == "delete-session" else f"acroscope: session {a.action} <session> needs what it is about (see --help)")
     s = _session(a.session)
     if a.action == "rename":
         r = edits.rename_session(s, a.arg)
@@ -141,6 +144,13 @@ def cmd_session(a):
         r = edits.merge_sessions(s, a.arg)
     elif a.action == "delete":
         return out(edits.delete_clip(s, a.arg))
+    elif a.action == "delete-session":
+        d = sessions.load(s)
+        if not a.yes and (d["moments"] or d["matches"]):      # tagging and matching work: not thrown away in passing
+            n, m = len(d["moments"]), len(d["matches"])
+            sys.exit(f"acroscope: {s}: its {n} moment{'' if n == 1 else 's'} and {m} match{'' if m == 1 else 'es'} go with it "
+                     f"(the bin keeps them for {upkeep.TRASH_DAYS} days): add --yes")
+        return out(edits.delete_session(s))
     out({"session": r["session"], "videos": len(r["videos"]), "matches": len(r["matches"]), "moments": len(r["moments"])})
 
 
@@ -178,8 +188,10 @@ def add(sp) -> None:
     p.set_defaults(f=cmd_purge)
     p = sp.add_parser("import-json", help="one-off: import the pre-database videos/<session>/session.json files")
     p.add_argument("session", nargs="?"); p.set_defaults(f=cmd_import_json)
-    p = sp.add_parser("session", help="edit a session: rename <new>, date <YYYY-MM-DD>, move <clip> <to-session>, merge <into-session>, delete <clip> (into trash/ for 7 days)")
-    p.add_argument("action", choices=["rename", "date", "move", "merge", "delete"]); p.add_argument("session"); p.add_argument("arg")
-    p.add_argument("to", nargs="?", help="for move: the session the clip goes to"); p.set_defaults(f=cmd_session)
+    p = sp.add_parser("session", help="edit a session: rename <new>, date <YYYY-MM-DD>, move <clip> <to-session>, merge <into-session>, delete <clip> (into trash/ for 7 days), "
+                                      "delete-session (the session whole into trash/ for 7 days, no clip named; `bin restore` brings it back)")
+    p.add_argument("action", choices=["rename", "date", "move", "merge", "delete", "delete-session"]); p.add_argument("session"); p.add_argument("arg", nargs="?")
+    p.add_argument("to", nargs="?", help="for move: the session the clip goes to")
+    p.add_argument("--yes", action="store_true", help="for delete-session: also when the session has moments or matches"); p.set_defaults(f=cmd_session)
     p = sp.add_parser("housekeeping", help="delete originals past their retention, drop what a device staged and never finished, back the database up into the data dir")
     p.set_defaults(f=cmd_housekeeping)

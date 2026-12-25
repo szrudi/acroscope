@@ -20,6 +20,7 @@ have several matches.
 | `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. Its logs (`logs/`), until each is in `blackbox/` and recorded. What a crashed ingest left there, the retry finishes. |
 | `originals/.bin/<run>/` | The encode of a clip being brought back out of the bin, until it is in place. One that a run that died left, housekeeping clears after a day. |
 | `trash/<date>/<session>/` | Deleted clips (the clip and its original); under `short/` the clips ingest found too short to keep, under `broken/` the ones it could not read. See [The Bin](bin.md). |
+| `trash/<date>/<session>/blackbox/`, `rest/` | Of a session deleted whole: its own logs, and what else its folders held. See [A deleted session](bin.md#a-deleted-session). |
 | `state/acroscope-<date>.db` | Nightly copies of the database (seven kept). |
 | `shares/<token>/` | A moment published on a secret link (`index.html`, `clip.mp4`; see [Sharing a trick](sharing.md)). A static web server serves this folder on a domain of its own, never acroscope itself. |
 

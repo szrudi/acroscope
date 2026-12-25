@@ -125,11 +125,15 @@ def cmd_bin(a):
             why = f"too short ({length} s), batch {it['batch']}"
         elif it["kind"] == "broken":
             why = f"unreadable ({it['why'] or '?'}), batch {it['batch']}"
+        elif it["kind"] == "session":
+            n = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"
+            why = f"session deleted, {n(it['clips'], 'clip')} and {n(it['logs'], 'log')}, with {it['moments']} moments and {it['matches']} matches"
         else:
             why = f"deleted, with {it['moments']} moments and {it['matches']} matches"
         left = "last day" if not it["left"] else f"{it['left']} day{'' if it['left'] == 1 else 's'} left"
         state = f"  ERROR {it['error']}" if it.get("error") else "  (asked back)" if it.get("asked") else ""
-        print(f"  {it['id']}  {it['name']} ({_size(it['size'])}) {why} -> {it['session']}  {left}{state}")
+        place = f" ({it['place']})" if it.get("place") else ""             # the place: a session's key may say nothing of it
+        print(f"{'    ' if it.get('of') else ''}  {it['id']}  {it['name']} ({_size(it['size'])}) {why} -> {it['session']}{place}  {left}{state}")
 
 
 def cmd_recut(a):

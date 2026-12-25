@@ -41,7 +41,8 @@ A flying day comes in as a batch: from the phone through the drop, or from the l
    numbered and compressed with the no-signal stretches cut, an unfinished recording rebuilt, a mis-stamped clock
    re-timed, each clip matched to its arms.
 4. **[The Bin](docs/bin.md)** is every clip in `trash/`: deleted, too short to keep, or unreadable. A deleted or a
-   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90.
+   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90. A session deleted
+   whole waits there too, and comes back with its logs, matches and moments.
 
 ## Run it
 

@@ -8,6 +8,11 @@ moments and shares while it is in the Bin (`bin` table), and the session it goes
 merge. A clip too short to keep comes back the way its batch would have brought it: compressed, numbered next in its
 day, its original kept, the batch's clip from then on.
 
+A session deleted whole (`session delete-session`, the picker's delete) is one entry with its clips under it: they
+are in trash/<day>/<session>/ like any deleted clip, its own logs in blackbox/ there, what else its folders held in
+rest/, and the Bin's row of it (`bin.whole`) keeps what is no clip's. It comes back whole, as it went or into the
+session by its name that there is by then; a clip of it can come back alone, into a session there is.
+
 A clip is asked back (`ask_back`: the configuration page, `acroscope bin restore`), and the server brings it in on
 its own turn (`jobs.bring_back_asked`: `bin restore --now` in a child, one clip at a time), the turn that runs the
 batches: a batch picks its numbers when it starts and records them as it goes, so a clip numbered beside it could
@@ -29,7 +34,7 @@ from . import clock, encode
 from .. import ingest
 from ..sources import osd, video
 from ..store import edits, sessions, upkeep
-from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
+from ..config import BLACKBOX_DIR, CACHE_DIR, DATA_DIR, VIDEOS_DIR
 
 
 class NoSession(ValueError):
@@ -78,7 +83,10 @@ def items() -> list[dict]:
     """Every clip in the Bin, the newest first: {id, path, kind, file, size (bytes), name, session (where it comes
     back to), day, left (days before housekeeping empties it; 0 = its last), and for a deleted clip `matches` and `moments` (what
     comes back with it), for one too short to keep `batch` and `length`, for one that cannot be read `batch` and
-    `why` (what ffprobe said); `asked` and `error` once asked back}."""
+    `why` (what ffprobe said); `asked` and `error` once asked back}. A session deleted whole is an entry too (kind
+    "session": `clips`, `logs`, `matches` and `moments` are what comes back with it, `size` all the trash holds of
+    it, `place` where it was flown, for a list to say beside a key that says nothing), right before its clips, each
+    of which names it (`of`)."""
     db = sessions.store()
     rows = db.bin_rows()
     today = ingest.now().date()
@@ -108,7 +116,36 @@ def items() -> list[dict]:
         if row.get("error"):
             it["error"] = row["error"]
         out.append(it)
-    return sorted(out, key=lambda it: (it["day"], it["path"]), reverse=True)
+    under: dict[str, list[dict]] = {}
+    here = {c["path"]: c for c in out if c["kind"] == "deleted"}
+    for path, row in db.bin_sessions().items():
+        doc, day = row["whole"], Path(path).parts[1]
+        mine = sorted((here[p] for p in doc["clips"] if p in here), key=lambda c: c["name"])
+        kept = [k for k in [(rows.get(c["path"]) or {}).get("clip") for c in mine] + doc["gone"] if k]
+        held = [b["trash"] for b in doc["blackbox"] if b["trash"]] + doc["rest"] + [k["original"] for k in kept if k.get("original")]
+        it = {"id": _id(path), "path": path, "kind": "session", "name": doc["row"]["name"], "place": doc["row"].get("place"),
+              "session": row["session"], "day": day,
+              "left": max(0, upkeep.TRASH_DAYS - (today - date.fromisoformat(day)).days), "clips": len(mine) + len(doc["gone"]),
+              "logs": len(doc["blackbox"]), "size": sum(c["size"] for c in mine) + sum(_bytes(DATA_DIR / p) for p in held),
+              **{k: sum(c[k] for c in mine) + sum(len(g[k]) for g in doc["gone"]) for k in ("matches", "moments")}}
+        for c in mine:
+            c["of"] = it["id"]
+        if row.get("asked_at"):
+            it["asked"] = row["asked_at"]
+        if row.get("error"):
+            it["error"] = row["error"]
+        under[it["id"]] = mine
+        out.append(it)
+    top = sorted((it for it in out if "of" not in it), key=lambda it: (it["day"], it["path"]), reverse=True)
+    return [x for it in top for x in (it, *under.get(it["id"], []))]
+
+
+def _bytes(p: Path) -> int:
+    """What a file, or a folder's files, take; nothing for what is not there."""
+    try:
+        return p.stat().st_size if p.is_file() else sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+    except OSError:
+        return 0
 
 
 def find(item: str) -> dict:
@@ -145,7 +182,7 @@ def bring_back(item: str, to: str | None = None, log=print) -> dict:
     try:
         if to:
             _check(to)
-        return _deleted(it, to) if it["kind"] == "deleted" else _short(it, to, log)
+        return _session(it, to) if it["kind"] == "session" else _deleted(it, to) if it["kind"] == "deleted" else _short(it, to, log)
     except Exception as e:
         sessions.store().bin_failed(it["path"], _said(e), asked=it.get("asked"))      # asked again meanwhile: that asking stands
         raise
@@ -191,6 +228,63 @@ def _name(session: str, want: str | None) -> str:
 
 def _numbered(name: str) -> bool:
     return len(name) == 14 and sessions.day(name[:10]) is not None and name[10] == "_" and name.isascii() and name[11:].isdigit()
+
+
+def _session(it: dict, to: str | None) -> dict:
+    """A session deleted whole back as `to`, else under the name its row says: its logs into blackbox/, its clips
+    and their originals and what else its folders held into its folders, then the rows (`Db.unbin_session`). A clip
+    of it brought back alone meanwhile is not its any more. Every move is checked before one is made: nothing is
+    written over, and a failure on the way puts back what moved."""
+    db = sessions.store()
+    doc = db.bin_sessions()[it["path"]]["whole"]
+    session = to or it["session"]
+    rows, here = db.bin_rows(), {str(f.relative_to(DATA_DIR)) for f, kind in _files() if kind == "deleted"}
+    clips = [{"path": p, "file": Path(p).name, "keep": (rows.get(p) or {}).get("clip") or {}} for p in doc["clips"] if p in here]
+    clips += [{"path": None, "file": k["row"]["file"], "keep": k} for k in doc["gone"]]
+    moves = [(DATA_DIR / b["trash"], BLACKBOX_DIR / b["file"], f"blackbox/ has a {b['file']} already")
+             for b in doc["blackbox"] if b["trash"] and (DATA_DIR / b["trash"]).is_file()]
+    for c in clips:
+        if c["path"]:
+            moves.append((DATA_DIR / c["path"], VIDEOS_DIR / session / c["file"], f"{session}: has a clip {c['file']} already"))
+        was = DATA_DIR / c["keep"]["original"] if c["keep"].get("original") else None
+        if was and was.is_file():
+            c["original"] = ingest.ORIGINALS_DIR / session / was.name
+            moves.append((was, c["original"], f"{session}: has an original {was.name} already"))
+    for p in doc["rest"]:
+        if (DATA_DIR / p).exists():
+            root = VIDEOS_DIR if Path(p).parts[-2] == "videos" else ingest.ORIGINALS_DIR
+            moves.append((DATA_DIR / p, root / session / Path(p).name, f"{session}: has a {Path(p).name} already"))
+    for _, dst, said in moves:                             # a rename onto a file replaces it without a word
+        if dst.exists():
+            raise ValueError(said)
+    # a name its day still has free stays the clip's; the others are numbered after the day's last and after those
+    given, late = set(), []
+    for c in clips:
+        want = c["keep"].get("row", {}).get("name") or Path(c["file"]).stem
+        if _numbered(want) and want not in db.names_on(want[:10]):
+            c["name"] = want
+            given.add(want)
+        else:
+            late.append(c)
+    first = max([int(ingest.next_numbers(session[:10], 1)[0][-3:])] + [int(n[-3:]) + 1 for n in given if n[:10] == session[:10]])
+    for i, c in enumerate(late):
+        c["name"] = f"{session[:10]}_{first + i:03d}"
+    made = [d for d in dict.fromkeys([VIDEOS_DIR / session, *(dst.parent for _, dst, _ in moves)]) if not d.exists()]
+    undo = []
+    try:
+        for d in made:
+            d.mkdir(parents=True, exist_ok=True)
+        for src, dst, _ in moves:
+            os.rename(src, dst)
+            undo.append(lambda src=src, dst=dst: os.rename(dst, src))
+        out = db.unbin_session(it["path"], session, [
+            {"path": c["path"], "file": c["file"], "name": c["name"],
+             "original": str(c["original"].relative_to(DATA_DIR)) if c.get("original") else None,
+             "original_until": c["keep"]["row"].get("original_until") if c["keep"] else None} for c in clips])
+    except BaseException:
+        _undo(undo, made)                                  # all or nothing: the files back in the Bin
+        raise
+    return out
 
 
 def _deleted(it: dict, to: str | None) -> dict:
@@ -308,6 +402,8 @@ def preview(it: dict) -> Path:
     """A file the browser plays: the clip when it is H.264 already, else an H.264 copy in the cache (made once)."""
     if it["kind"] == "broken":
         raise NothingToPlay(f"{it['name']} cannot be read: there is nothing to play")
+    if it["kind"] == "session":
+        raise NothingToPlay(f"{it['name']} is a session: its clips are played, each by itself")
     src = DATA_DIR / it["path"]
     try:
         if (video.probe(src) or {}).get("codec") == "h264":
@@ -334,6 +430,8 @@ def tidy(log=print) -> list[str]:
     rows = sessions.store().bin_rows()
     have = {str(f.relative_to(DATA_DIR)) for f, _ in _files()}
     gone = [p for p in rows if p not in have]
+    today = ingest.now().date()                            # a session's entry goes by its day: it may have had no file at all
+    gone += [p for p in sessions.store().bin_sessions() if (today - date.fromisoformat(Path(p).parts[1])).days > upkeep.TRASH_DAYS]
     sessions.store().forget_bin(gone)
     keep = set()
     for p in have:

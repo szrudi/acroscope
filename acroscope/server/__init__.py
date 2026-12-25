@@ -621,6 +621,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] == ["api", "session"] and len(parts) == 4 and parts[3] == "clip":
                 with _lock:
                     return self._json(edits.delete_clip(parts[2], q["video"]))
+            if parts[:2] == ["api", "session"] and len(parts) == 3:    # the session whole, into the bin
+                with _lock:
+                    return self._json(edits.delete_session(parts[2]))
             if parts[:2] == ["api", "session"] and len(parts) == 4 and parts[3] == "match":
                 with _lock:
                     n = manual.unmatch(parts[2], q["video"], int(q["arm"]) if q.get("arm") else None)
