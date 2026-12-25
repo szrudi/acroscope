@@ -90,7 +90,8 @@ def rename_session(session: str, new: str, **what) -> dict:
             try:
                 _move_dir(root / new, root / session)
             except (OSError, ValueError) as stuck:
-                e.add_note(f"{root / new} is still there, its rows are {session}'s: {stuck}")
+                why = getattr(stuck, "strerror", None) or (f"{session} is there too" if (root / session).exists() else type(stuck).__name__)
+                e.add_note(f"{root.name}/{new} is still there, while the database has it as {session}: {why}")    # no path: the API answers with it
         raise
     _carry_cache(session, new)
     return sessions.load(new)
