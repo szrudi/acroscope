@@ -2205,8 +2205,22 @@ class PlayerTest(unittest.TestCase):
             self.assertEqual(page.evaluate("() => PK.edit"), s, text)
             self.assertIn("may not be saved", page.inner_text("#pkErr"))
             page.click("#pkCancel")
+        self.api.describe(s, place="attic")
+        self.api.delete_place("attic")                                    # the word stays, and is spelled as typed: another case is another word
+        page.evaluate("async () => { await loadList(); pkRender(); }")
+        self.edit(page, s)
+        page.fill("#pkPlace", "ATTIC")
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.saving")
+        self.assertEqual(page.evaluate("() => PK.edit"), s)
+        page.click("#pkCancel")
         page.unroute("**/describe")
         page.route("**/describe", lambda r: (r.fetch(), r.abort()))
+        self.edit(page, s)
+        page.fill("#pkPlace", "PARK")                                     # on the list: stored as the list spells it
+        page.click("#pkSave")
+        page.wait_for_function("() => !PK.edit")
+        self.assertEqual(self.said(s)[0], "park")
         self.edit(page, s)
         page.fill("#pkTags", "Windy, Windy")
         page.click("#pkSave")
@@ -2256,6 +2270,7 @@ class PlayerTest(unittest.TestCase):
         page.click("#pkSave")
         page.wait_for_function("() => !PK.saving && $('#pkErr').textContent")
         self.assertEqual(page.evaluate("() => [document.querySelector('.pk-ed').inert, PK.edit, $('#pkNote').value]"), [False, moved, "typed"])
+        self.assertIn(f"{moved}: ", page.evaluate("() => $('#status').textContent"))          # not "loading…" for good
 
     def test_delete_a_clip(self):
         """🗑 asks; cancelled nothing happens, confirmed the clip leaves the list and its file goes to trash/."""

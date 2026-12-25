@@ -613,9 +613,9 @@ const pkTyped = () => Object.fromEntries(Object.entries(PKF).map(([k, id]) => [k
 const pkDrawn = s => ({place: s.place || '', tags: (s.tags || []).join(', '), note: (s.note || '').replace(/\r\n?/g, '\n'), date: sDay(s)});   // a textarea's line ends
 const pkList = tags => [...new Set(tags.split(',').map(t => t.trim()).filter(Boolean))];
 const pkMoved = (name, date) => date + (/^\d{4}-\d{2}-\d{2}(-[A-Za-z0-9_-]+)?$/.test(name) ? name.slice(10) : '-' + name);         // its key with another date, as the server makes it
-const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // a place's case is the places list's; the rest is stored as typed
+const pkHolds = (row, what) => Object.entries(what).every(([k, v]) => {                      // as the server stores it: a place as the list spells it, when it is there, all else as typed
   const is = pkDrawn(row)[k];
-  return k === 'place' ? is.toLowerCase() === v.toLowerCase() : k === 'tags' ? pkList(is).join() === v.join() : is === v;
+  return k === 'place' ? is === (PLACES.find(p => p.name.toLowerCase() === v.toLowerCase())?.name ?? v) : k === 'tags' ? pkList(is).join() === v.join() : is === v;
 });
 const pkFill = (drawn, is) => { const typed = pkTyped(); for (const k in is) if (typed[k] === drawn[k]) $(PKF[k]).value = is[k]; };   // the fields nobody touched since they were drawn
 async function pkSave() {
@@ -653,7 +653,7 @@ async function pkStore(name, form) {                                            
         if (now.lost && mine) PK.tried = [...new Set([...PK.tried, ...Object.keys(what)])];
         if (!row || row.session === name) return now.lost ? now.error + '; it may not be saved, so save it again' : now.error.replace(/^\w+Error: /, '');
         if (mine) PK.edit = row.session;                                                      // it did move
-        if (S && S.session === name) await loadSession(row.session, clip).catch(() => {});       // the form's own word is the one to say
+        if (S && S.session === name) await loadSession(row.session, clip).catch(e => { $('#status').textContent = `${row.session}: ${e.message}`; });   // the form goes on
         return `its key is ${row.session} now, and it does not say all of this yet: save it again`;
       }
     }
