@@ -318,6 +318,65 @@ class ApiTest(unittest.TestCase):
         with self.assertRaises(RemoteError):
             r.delete_clip(S, "002")                                  # gone already
 
+    def test_delete_a_session(self):
+        """A session goes whole through the API (#23): its folder, its own log and its rows away, one entry in the bin
+        with its clips under it. A session is not played. Asked back, nothing moves until the server's turn, which
+        brings it back with its log, its match and its moment. A session that is not there is a 404, a name that is
+        none a 400. The CLI on another machine deletes the same way, and wants --yes when moments or matches go."""
+        root, r = Path(self.tmp.name), self.r
+        S, LOG = "2026-10-22-junk", "junk_20261022_120000.bbl"
+        (root / "data" / "videos" / S).mkdir()
+        for c in ("2026-10-22_001.mp4", "2026-10-22_002.mp4"):
+            (root / "data" / "videos" / S / c).write_bytes(b"x")
+        (root / "data" / "blackbox" / LOG).write_bytes(b"a log")
+        r.refresh(S, probe_videos=False)
+        r.attach(S, LOG)
+        r.set_match(S, "2026-10-22_002.mp4", LOG, 1, 0.5)
+        r.tag(S, "2026-10-22_002.mp4", 1, 2, "static", [])
+        cli = lambda *a: subprocess.run([sys.executable, "-m", "acroscope.cli", *a], env=dict(self.env, ACROSCOPE_URL=self.url),
+                                        capture_output=True, text=True)
+        delete = lambda name: urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/session/{name}", method="DELETE"))
+        for name, code in (("2026-10-22-nowhere", 404), ("..%2Fvideos", 404), (f"x%2F{S}", 400), (f"x%5C{S}", 400)):
+            with self.subTest(name):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    delete(name)
+                self.assertEqual(e.exception.code, code)
+        got = cli("session", "delete-session", S)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("its 1 moment and 1 match go with it", got.stderr)
+        self.assertTrue((root / "data" / "videos" / S / "2026-10-22_002.mp4").is_file())
+        d = r.delete_session(S)
+        self.assertEqual({k: d[k] for k in ("session", "clips", "logs", "matches", "moments")}, {"session": S, "clips": 2, "logs": 1, "matches": 1, "moments": 1})
+        self.assertRegex(d["trash"], rf"^trash/\d{{4}}-\d{{2}}-\d{{2}}/{S}$")
+        self.assertFalse((root / "data" / "videos" / S).exists() or (root / "data" / "blackbox" / LOG).exists())
+        self.assertNotIn(S, [s["session"] for s in r.sessions()])
+        with self.assertRaises(RemoteError):
+            r.delete_session(S)                                      # gone already
+        listed = lambda: json.loads(urllib.request.urlopen(self.url + "/api/bin").read())
+        whole = next(it for it in listed() if it["kind"] == "session" and it["name"] == S)
+        self.assertEqual((whole["clips"], whole["logs"], whole["moments"], whole["matches"], whole["session"]), (2, 1, 1, 1, S))
+        self.assertEqual([it["name"] for it in listed() if it.get("of") == whole["id"]], ["2026-10-22_001", "2026-10-22_002"])
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(f"{self.url}/api/bin/{whole['id']}/play")
+        self.assertEqual((e.exception.code, json.loads(e.exception.read())["error"]), (409, f"{S} is a session: its clips are played, each by itself"))
+        post = lambda body: urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/bin/{whole['id']}/restore", data=json.dumps(body).encode(), method="POST"))
+        with post({}) as f:
+            self.assertEqual(json.loads(f.read())["asked"], True)
+        self.assertFalse((root / "data" / "videos" / S).exists())    # asked: the turn moves it, not the request
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True, check=True)
+        turn()
+        s = r.load(S)
+        self.assertEqual(([v["file"] for v in s["videos"]], s["blackbox"], [(m["video"], m["bbl"]) for m in s["matches"]], [m["title"] for m in s["moments"]]),
+                         (["2026-10-22_001.mp4", "2026-10-22_002.mp4"], [LOG], [("2026-10-22_002.mp4", LOG)], ["static"]))
+        self.assertEqual((root / "data" / "blackbox" / LOG).read_bytes(), b"a log")
+        self.assertFalse([it for it in listed() if it["name"] == S or it.get("of") == whole["id"]])
+        got = cli("session", "delete-session", S, "--yes")           # a client's CLI: through the server
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual((json.loads(got.stdout)["session"], S in [s["session"] for s in r.sessions()]), (S, False))
+        got = cli("bin")
+        self.assertRegex(got.stdout, rf"(?m)^  {whole['id']}  {S} \(1 kB\) session deleted, 2 clips and 1 log, with 1 moments and 1 matches")
+
     def test_the_bin(self):
         """The clips in trash/ by id, each played (one too short to keep, MJPEG as the DVR wrote it, as an H.264 copy,
         made again once another clip lands at its place; a deleted one as it is) and asked back, both kinds: nothing

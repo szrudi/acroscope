@@ -74,6 +74,8 @@ A row says, of its session:
   stored. What another tab changed in the other fields meanwhile stays.
 - **cancel** leaves the session as it was.
 - **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
+- **delete…** asks, saying what goes with the session, and puts it whole into the configuration page's **bin** for 7
+  days (see [A deleted session](bin.md#a-deleted-session)). Deleting the session on screen opens another.
 - The calendar, the chips and the other rows wait while the form is open. On a phone the form has the picker to
   itself.
 
@@ -139,7 +141,7 @@ has six tabs:
 | **detection** | the tricks and the parameters that judge them | below, and [Tricks](tricks.md) |
 | **osd** | the OSD profiles, checked on a frame of a clip | [OSD profiles](osd-profiles.md) |
 | **devices** | what may upload through the drop: pair one and read its code, once; revoke one | [The drop](drop.md) |
-| **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back | [The Bin](bin.md) |
+| **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back; a deleted session is one line, its clips folded under it | [The Bin](bin.md) |
 
 ### The tags tab
 

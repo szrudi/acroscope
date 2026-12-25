@@ -1084,6 +1084,119 @@ class ConfigPageTest(unittest.TestCase):
         self.assertNotIn(str(root), page.inner_text("#binList"))
         self.assertEqual(page.locator(f"{row('VID0003.mov')} [data-back]").count(), 1)
 
+    def test_bin_tab_a_deleted_session(self):
+        """A session deleted whole (#23) is one line in the bin: when it went, what comes back with it, where to, its
+        days and all the trash holds of it. Its clips are folded under it until ▸ shows them, each played and brought
+        back by itself, and a redraw leaves them as they were. "bring back" on the session's line asks it back whole:
+        its clips have no button of their own while it is coming, and once the server's turn has it the page says so.
+        A session keyed by an id is said by its day and its place, as everywhere, though no list has it any more.
+        On the phone the lines fit the screen."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        root, today = Path(self.tmp.name), datetime.now(timezone.utc).date().isoformat()
+        from acroscope.store.db import session_key
+        J, E, LOG = "2026-10-18-junk", "2026-10-19-empty", "junk_20261018_120000.bbl"
+        I, I2 = session_key("2026-10-20", "hall"), session_key("2026-10-20", "field")     # as a batch that says its place makes one
+
+        def tidy():
+            db = Db(root / "t.db")
+            db.forget_bin([r["path"] for r in db.c.execute("SELECT path FROM bin WHERE session IN (?, ?, ?, ?)", (J, E, I, I2))])
+            for s in (J, E, I, I2):
+                db.delete_session(s)
+                for d in (root / "data" / "videos" / s, root / "data" / "trash" / today / s):
+                    shutil.rmtree(d, ignore_errors=True)
+            for place in ("hall", "field"):                                  # the places the two keyed sessions made
+                db.delete_place(place)
+            db.c.close()
+            (root / "data" / "blackbox" / LOG).unlink(missing_ok=True)
+        self.addCleanup(tidy)
+        (root / "data" / "videos" / J).mkdir(parents=True)
+        for c in ("2026-10-18_001.mp4", "2026-10-18_002.mp4"):
+            (root / "data" / "videos" / J / c).write_bytes(b"x" * 1_200_000)
+        (root / "data" / "blackbox" / LOG).write_bytes(b"l" * 100_000)
+        self.api.refresh(J, probe_videos=False)
+        self.api.attach(J, LOG)
+        self.api.set_match(J, "2026-10-18_002.mp4", LOG, 1, 0.5)
+        self.api.tag(J, "2026-10-18_002.mp4", 1, 2, "a roll", ["roll"])
+        self.api.delete_session(J)
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"], env=self.env,
+                                      capture_output=True, text=True, check=True)
+        row = lambda name: f"#binList [data-bin]:has(b:text-is('{name}'))"
+        one, two = row("2026-10-18_001"), row("2026-10-18_002")
+        page = self.open("/config#bin")
+        page.wait_for_selector(row(J))
+        text = page.inner_text(row(J))
+        self.assertIn(f"session deleted {today}: 2 clips and 1 log, with 1 moment and 1 match", text)
+        self.assertIn(f"→ {J} · 7 days left · 2.5 MB", text)
+        self.assertEqual((page.is_visible(one), page.is_visible(two), page.locator(f"{row(J)} [data-play]").count()), (False, False, 0))
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.is_visible(one), page.is_visible(two), page.get_attribute(f"{row(J)} [data-fold]", "aria-expanded")), (True, True, "true"))
+        self.assertIn("with 1 moment and 1 match", page.inner_text(two))
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#binList [data-bin]')].map(e => e.querySelector('b').textContent)"
+                                       ".filter(n => n.startsWith('2026-10-18'))"), [J, "2026-10-18_001", "2026-10-18_002"])      # right under it
+        page.click(f"{two} [data-play]")
+        self.assertRegex(page.get_attribute(f"{two} video", "src"), r"^/api/bin/[0-9a-f]{10}/play$")
+        page.click(f"{row(J)} [data-fold]")                                  # folded away: nothing plays out of sight
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.locator("#binList video").count(), page.is_visible(two)), (0, True))
+        before = page.evaluate("() => renders")
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => renders > {before}")
+        self.assertTrue(page.is_visible(one))                               # drawn again: still shown
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.is_visible(one), page.get_attribute(f"{row(J)} [data-fold]", "aria-expanded")), (False, "false"))
+        page.click(f"{row(J)} [data-fold]")
+        page.click(f"{row(J)} [data-back]")
+        page.wait_for_selector(f"{row(J)} .st.coming")
+        self.assertEqual(page.text_content("#status"), f"{J} comes back on the server's next turn")
+        self.assertEqual(page.locator(f"{row(J)} [data-back], {one} [data-back], {two} [data-back]").count(), 0)
+        self.assertEqual(page.locator(f"{two} [data-play]").count(), 1)
+        self.assertFalse((root / "data" / "videos" / J).exists())           # asked: nothing moves until the turn
+        turn()
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => document.getElementById('status').textContent === '{J} is back'")
+        self.assertEqual(page.locator(f"{row(J)}, {one}, {two}").count(), 0)
+        s = self.api.load(J)
+        self.assertEqual((len(s["videos"]), s["blackbox"], [m["title"] for m in s["moments"]], len(s["matches"])), (2, [LOG], ["a roll"], 1))
+        self.api.delete_session(J)
+        (root / "data" / "videos" / E).mkdir()                               # a session with no clip: nothing to unfold
+        self.api.refresh(E, probe_videos=False)
+        self.api.delete_session(E)
+        (root / "data" / "videos" / I).mkdir()
+        (root / "data" / "videos" / I / "2026-10-20_001.mp4").write_bytes(b"x")
+        self.api.refresh(I, probe_videos=False)
+        self.api.describe(I, place="hall")
+        self.api.delete_session(I)
+        phone = self.open("/config#bin", PHONE)
+        phone.wait_for_selector(row(J))
+        keyed = phone.inner_text(row("2026-10-20 · hall"))
+        self.assertIn("→ 2026-10-20 · hall · 7 days left", keyed)
+        self.assertNotIn(I[11:], phone.inner_text("#binList"))               # an id is no name
+        phone.tap(f"{row('2026-10-20 · hall')} [data-fold]")
+        self.assertIn("→ 2026-10-20 · hall · 7 days left", phone.inner_text(row("2026-10-20_001")))
+        phone.tap(f"{row('2026-10-20 · hall')} [data-back]")
+        phone.wait_for_selector(f"{row('2026-10-20 · hall')} .st.coming")
+        self.assertEqual(phone.text_content("#status"), "2026-10-20 · hall comes back on the server's next turn")
+        (root / "data" / "videos" / I2).mkdir()                              # asked into a session there is: that one's words
+        self.api.refresh(I2, probe_videos=False)
+        self.api.describe(I2, place="field")
+        whole = next(it for it in json.loads(urllib.request.urlopen(self.url + "/api/bin").read()) if it["name"] == I)
+        self.assertEqual((whole["place"], whole["kind"]), ("hall", "session"))
+        self.api._call("POST", f"/api/bin/{whole['id']}/restore", {"to": I2})
+        phone.evaluate("loadBin()")
+        phone.wait_for_selector(f"{row('2026-10-20 · hall')} .dim:has-text('→ 2026-10-20 · field · 7 days left')")
+        self.assertIn("session deleted", phone.inner_text(row(E)))
+        self.assertEqual([phone.locator(f"{row(s)} {q}").count() for s in (J, E) for q in ("[data-fold]", "[data-back]")], [1, 1, 0, 1])
+        phone.tap(f"{row(J)} [data-fold]")
+        boxes = phone.evaluate("""() => [...document.querySelectorAll('#binList .binit')].filter(e => !e.hidden).map(e => {
+            const r = e.querySelector('.shrow'), b = [...e.querySelectorAll('button')].map(x => x.getBoundingClientRect());
+            return {name: e.querySelector('b').textContent, w: [r.scrollWidth, r.clientWidth], right: Math.max(...b.map(x => x.right)),
+                    left: Math.min(...b.map(x => x.left)), inner: innerWidth}; })""")
+        self.assertEqual([b["name"] for b in boxes if b["name"].startswith("2026-10-18")], [J, "2026-10-18_001", "2026-10-18_002"])
+        for b in boxes:
+            self.assertLessEqual(b["w"][0], b["w"][1], b)
+            self.assertTrue(0 <= b["left"] and b["right"] <= b["inner"], b)
+
     def test_the_six_tabs_on_the_phone(self):
         """Each label inside its tab, none off the screen, and a gap to the next; the bin's rows stay on the screen."""
         page = self.open("/config#bin", size=PHONE)
