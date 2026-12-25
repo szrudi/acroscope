@@ -127,7 +127,7 @@ def batch_plan(db, d: Path, sc: dict) -> dict:
     new one; for a sidecar that says only a name, the key `batch_date_session` gives."""
     date = batch_date_session(d, sc)[0]
     return {"date": date, **db.arrival(date, place=sc.get("place"), name=sc.get("session")), "tags": sc.get("tags"), "note": sc.get("note"),
-            "made": (sc.get("imported_at") or "")[:10] if sessions.day((sc.get("imported_at") or "")[:10]) else None,
+            "made": (sc.get("imported_at") or "")[:10],
             "day": {"tags": sc.get("day_tags", sc.get("tags")), "note": sc.get("day_note", sc.get("note"))}}
 
 

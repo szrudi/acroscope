@@ -402,6 +402,13 @@ class ArrivalTest(unittest.TestCase):
         self.db.set_note(key, "calm\n" + "y" * (dbmod.NOTE_MAX + 50))                       # the pilot wrote on, past the cap
         self.assertEqual(self.batch("b4", key, note="sun")[2], "sun\n" + "y" * (dbmod.NOTE_MAX + 50))
 
+    def test_new_lines_that_do_not_fit_are_left_out(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, note="windy")
+        own = "x" * (dbmod.NOTE_MAX - 5)
+        self.db.set_note(key, own)
+        self.assertEqual(self.batch("b2", key, note="new props\nwindy")[2], own)
+
     def test_a_word_of_another_day_replaces_nothing(self):
         """A batch collected the day after and dated back says that day's words, or none: it adds, it takes nothing."""
         key = self.made("2026-10-04-s0123456789")

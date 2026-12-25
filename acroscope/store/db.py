@@ -510,7 +510,7 @@ class Db:
         new = renote(own, was, wrote, put)
         if len(new) > most:                                             # only as much of its end as there is room for
             put = note[:max(0, len(note) - (len(new) - most))].rstrip()
-            new = renote(own, was, wrote, put) if put else own
+            new = renote(own, was, wrote, put)
             new = new if len(new) <= most else own
         if new != own:
             self.set_note(session, new)
