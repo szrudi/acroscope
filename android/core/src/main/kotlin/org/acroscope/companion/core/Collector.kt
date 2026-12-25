@@ -123,7 +123,7 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
         if (plan.clips.isEmpty()) return Outcome(emptyList(), null)
         if (plan.bytes + MARGIN > free)
             return Outcome(emptyList(), "not enough room on the phone: ${plan.clips.size} clips need ${plan.bytes shr 20} MB, ${free shr 20} MB are free")
-        val said = said()
+        val event = store.now.settings.event
         val items = mutableListOf<Item>()
         var done = 0L
         for ((i, clip) in plan.clips.withIndex()) {
@@ -136,7 +136,7 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 if (copied != clip.size) throw IOException("${copied} of ${clip.size} bytes came off the card")
                 val item = Item(clip.name, clip.size, Kind.CLIP, stamp(), unfinalised = hasIndex(part, clip.name) == Mp4.Index.MISSING,
                     modified = clip.modified, fingerprint = Fingerprint.of(copied) { part.inputStream() })
-                place(part) { s -> batchFor(s, said, clip.name).let { b -> Triple(b, item, Seen(clip.name, clip.size, clip.modified)) } }
+                place(part) { s -> batchFor(s, event, clip.name).let { b -> Triple(b, item, Seen(clip.name, clip.size, clip.modified)) } }
                 items += item
             } catch (e: IOException) {
                 return Outcome(items, "${clip.name}: ${e.message}")
@@ -154,7 +154,7 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
      */
     fun addLog(name: String, modified: Long?, open: () -> InputStream): Item {
         require(Names.isLog(name)) { "$name: not a blackbox log (.bbl)" }
-        val said = said()
+        val event = store.now.settings.event
         val part = part()
         try {
             copy(open(), part) {}
@@ -166,7 +166,7 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
             }
             val length = part.length()
             return place(part) { s ->
-                val batch = batchFor(s, said, null)
+                val batch = batchFor(s, event, null)
                 val known = s.batch(batch.id)?.items.orEmpty()
                 known.firstOrNull { it.name == wanted && it.size == length }?.let { return@place Triple(batch, it, null) }   // already there: nothing moves
                 val final = generateSequence(1) { it + 1 }.map { if (it == 1) wanted else wanted.removeSuffix(".bbl") + "_$it.bbl" }.first { n -> known.none { it.name == n } }
@@ -210,7 +210,7 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 val recent = if (batch.event.isBlank()) s.settings.recentEvents else (listOf(batch.event) + s.settings.recentEvents).distinct().take(RECENT)
                 val recentTags = (batch.tags + s.settings.recentTags).distinctBy(Names::labelKey).take(RECENT)
                 val batches = if (s.batch(batch.id) == null) s.batches + batch else s.batches
-                s.copy(batches = batches.map { if (it.id == batch.id) it.copy(items = it.items + item, tags = batch.tags, note = batch.note) else it },
+                s.copy(batches = batches.map { if (it.id == batch.id) batch.copy(items = it.items + item) else it },
                     seen = if (seen == null) s.seen else s.seen + seen,
                     prints = if (seen == null || item.fingerprint == null) s.prints else s.prints + Print(seen, item.fingerprint),
                     settings = s.settings.copy(recentEvents = recent, recentTags = recentTags))
@@ -222,28 +222,18 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
         return placed!!
     }
 
-    /** What the pilot has said of the flying a collect brings in, read once as it starts: the place, and the day's
-     *  tags and note. */
-    private data class Said(val event: String, val tags: List<String>, val note: String)
-
-    private fun said(): Said {
-        val s = store.now.settings
-        val today = clock().toLocalDate().toString()
-        return Said(s.event, s.tagsOn(today), s.noteOn(today))
-    }
-
     /** The pending batch a file goes to, chosen from `s`: the newest of the chosen place started today when it is
      *  not being handed in and, for a clip, when the clip sorts after every clip in it; else a new one. A clip that
      *  does not sort after them is another recording (the card was formatted in between): it starts a batch of its
-     *  own, later than the first, so the day's clips stay in the order they were flown. A batch joined takes the
-     *  tags and the note said since it was started, added to its own. */
-    private fun batchFor(s: State, said: Said, clip: String?): Batch {
+     *  own, later than the first, so the day's clips stay in the order they were flown. A batch takes the
+     *  day's tags and note as they are when its file is put in; one joined, what changed in them since ([Batch.say]). */
+    private fun batchFor(s: State, event: String, clip: String?): Batch {
         val now = clock()
         val today = now.toLocalDate().toString()
-        val newest = s.pending.lastOrNull { it.event == said.event && it.createdAt.take(10) == today }
+        val newest = s.pending.lastOrNull { it.event == event && it.createdAt.take(10) == today }
         if (newest != null && !newest.closed && (clip == null || newest.items.none { it.kind == Kind.CLIP && it.name >= clip }))
-            return newest.copy(tags = (newest.tags + said.tags).distinctBy(Names::labelKey), note = Names.noted(newest.note, said.note))
-        return Batch(Names.batchId(now.toLocalDateTime(), random), said.event, today, stamp(), tags = said.tags, note = said.note.trim())
+            return newest.say(s.settings.tagsOn(today), s.settings.noteOn(today))
+        return Batch(Names.batchId(now.toLocalDateTime(), random), event, today, stamp()).say(s.settings.tagsOn(today), s.settings.noteOn(today))
     }
 
     private fun stamp(): String = clock().format(STAMP)

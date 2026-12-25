@@ -353,27 +353,31 @@ class Session(private val g: Graph) {
         return done
     }
 
-    /** The day's tags for new collects, as the picker hands them over: names a tag can have, each once. */
-    fun setTags(tags: List<String>) {
-        g.store.update { it.copy(settings = it.settings.say(g.clock().toLocalDate().toString(), tags = tags)) }
+    /** One of the day's tags on or off, for what is collected and for what waits to go up ([State.say]). Each once. */
+    fun setTag(tag: String, on: Boolean) {
+        val day = g.clock().toLocalDate().toString()
+        g.store.update { s ->
+            val others = s.settings.tagsOn(day)
+            s.say(day, tags = if (!on) others.filter { Names.labelKey(it) != Names.labelKey(tag) } else if (others.any { Names.labelKey(it) == Names.labelKey(tag) }) others else others + tag)
+        }
     }
 
-    /** The day's note for new collects. */
+    /** The day's note, likewise. */
     fun setNote(note: String) {
-        g.store.update { it.copy(settings = it.settings.say(g.clock().toLocalDate().toString(), note = note.trim())) }
+        g.store.update { it.say(g.clock().toLocalDate().toString(), note = note) }
     }
 
     /** The place new collects go to; a name taken off the list comes back when it is picked or typed again. */
     fun setEvent(name: String) {
-        g.store.update { it.copy(settings = it.settings.copy(event = name, hiddenEvents = it.settings.hiddenEvents - Names.eventKey(name))) }
+        g.store.update { it.copy(settings = it.settings.copy(event = name, hiddenEvents = it.settings.hiddenEvents - Names.placeKey(name))) }
     }
 
     /** A name off the ones offered for the event, on this phone: off its own list, and hidden when the server names
      *  it, until it is picked or typed again. */
     fun hideEvent(name: String) {
-        val key = Names.eventKey(name)
+        val key = Names.placeKey(name)
         g.store.update { s ->
-            s.copy(settings = s.settings.copy(recentEvents = s.settings.recentEvents.filter { Names.eventKey(it) != key },
+            s.copy(settings = s.settings.copy(recentEvents = s.settings.recentEvents.filter { Names.placeKey(it) != key },
                 hiddenEvents = (s.settings.hiddenEvents + key).distinct()))
         }
         note.value = "$name: off the list; type it to bring it back"

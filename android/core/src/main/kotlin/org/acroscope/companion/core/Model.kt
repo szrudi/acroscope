@@ -70,10 +70,18 @@ data class Batch(
     val tags: List<String> = emptyList(),
     /** Free text for the session's note. */
     val note: String = "",
+    /** The day's tags and note as this batch last took them ([say]): what changes in them after that is carried over,
+     *  and what the pilot put right in the batch itself stays. */
+    val dayTags: List<String> = emptyList(),
+    val dayNote: String = "",
 ) {
     val bytes: Long get() = items.sumOf { it.size }
     /** Where it is filed, as the app says it: its day and its place ([Names.planned]). */
     val session: String get() = Names.planned(date, event)
+
+    /** The batch with the day's tags and note as they are now: only what changed in them since it last took them. */
+    fun say(tags: List<String>, note: String): Batch =
+        copy(tags = Names.retagged(this.tags, dayTags, tags), note = Names.renoted(this.note, dayNote, note), dayTags = tags, dayNote = note)
 
     /** `import.json` as ingest reads it: the date always said, since the upload may be days later; the place, the
      *  tags and the note; and `session`, the place once more, for a server from before places and for a name that
@@ -107,7 +115,7 @@ data class Settings(
     /** The place new collects go to. */
     val event: String = "",
     val recentEvents: List<String> = emptyList(),
-    /** Event names taken off the ones offered, by their `Names.eventKey`: hidden when the server names them too, until
+    /** Place names taken off the ones offered, by their `Names.placeKey`: hidden when the server names them too, until
      *  they are picked or typed again. */
     val hiddenEvents: List<String> = emptyList(),
     val autoUpload: Boolean = false,
@@ -140,4 +148,10 @@ data class State(
     val prints: List<Print> = emptyList(),
 ) {
     fun batch(id: String): Batch? = batches.firstOrNull { it.id == id }
+
+    /** The day's tags or its note said, and every batch of `day` and the chosen place that still waits to go up with
+     *  them: said after Start, they are for what Start collected too. A batch being handed in stays as it is. */
+    fun say(day: String, tags: List<String> = settings.tagsOn(day), note: String = settings.noteOn(day)): State = copy(
+        settings = settings.say(day, tags, note.trim()),
+        batches = batches.map { if (it.stage == Stage.PENDING && !it.closed && it.event == settings.event && it.createdAt.take(10) == day) it.say(tags, note.trim()) else it })
     val pending: List<Batch> get() = batches.filter { it.stage == Stage.PENDING }.sortedBy { it.id }}

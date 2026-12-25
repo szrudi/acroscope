@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.acroscope.companion.core.Batch
 import kotlinx.coroutines.delay
@@ -110,6 +111,17 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
     val events by g.session.events.collectAsStateWithLifecycle()
     val tags by g.session.tags.collectAsStateWithLifecycle()
     val linked by g.session.pairRequest.collectAsStateWithLifecycle()
+    var today by remember { mutableStateOf(g.clock().toLocalDate().toString()) }          // the tags and the note are a day's: a screen left open turns over with it
+    LaunchedEffect(Unit) {
+        while (true) {
+            today = g.clock().toLocalDate().toString()
+            delay(DAY_EVERY_MS)
+        }
+    }
+    LifecycleResumeEffect(Unit) {
+        today = g.clock().toLocalDate().toString()
+        onPauseOrDispose { }
+    }
     var pairing by rememberSaveable(state.settings.token) { mutableStateOf(false) }     // a new pairing closes the field, a link's too
     var settings by rememberSaveable { mutableStateOf(false) }
     var allSent by rememberSaveable { mutableStateOf(false) }
@@ -152,10 +164,9 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                 note?.let { item(key = "note") { Notice(it, Modifier.testTag("note")) { g.session.note.value = null } } }
                 item(key = "event") {
                     Section("Where are you flying?") {
-                        val today = g.clock().toLocalDate().toString()
                         EventPicker(state.settings.event, state.settings.recentEvents + events, state.settings.hiddenEvents, g.session::setEvent, g.session::hideEvent)
-                        TagPicker(state.settings.tagsOn(today), state.settings.recentTags + tags, g.session::setTags)
-                        DayNote(state.settings.noteOn(today), g.session::setNote)
+                        TagPicker(state.settings.tagsOn(today), state.settings.recentTags + tags, g.session::setTag)
+                        DayNote(today, state.settings.noteOn(today), g.session::setNote)
                         Dim("today's flying is filed under ${Names.planned(today, state.settings.event)}", Modifier.testTag("session"))
                     }
                 }
@@ -203,7 +214,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         }
                         Progress(free, Modifier.testTag("free-status"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(pickLogs, Modifier.testTag("add-log")) { Text("Add a saved log") }
+                            OutlinedButton({ focus.clearFocus(); pickLogs() }, Modifier.testTag("add-log")) { Text("Add a saved log") }
                             if (quad is QuadView.Saved)
                                 OutlinedButton({ g.session.eraseQuad() }, Modifier.testTag("erase"), enabled = erase !is Work.Running) { Text("Erase the quad's flash") }
                         }
@@ -257,6 +268,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
 }
 
 const val ALARM_EVERY_MS = 2000L
+/** How often an open screen looks at the day. */
+const val DAY_EVERY_MS = 20_000L
 /** Batches with the server shown before "show more": the newest (and older ones the server has not finished). */
 const val SENT_SHOWN = 5
 /** The known place names shown while the search is closed. */
@@ -266,8 +279,8 @@ const val TAGS_SHOWN = 4
 
 /** The place today's flying is filed under: the one chosen, and the newest known names (this phone's first, then the
  *  server's) a tap away. The search icon opens a field that only looks: it shows every known name, narrows them as
- *  it is typed, and adds a new one with Use or the keyboard's Done; a pick closes it. A name is known once, as ingest
- *  cleans it and in any case. A name held down goes off the list (`hidden`, on this phone). */
+ *  it is typed, and adds a new one with Use or the keyboard's Done; a pick closes it. A name is known once
+ *  ([Names.placeKey]), but one typed another way than the known one is taken as typed. A name held down goes off the list (`hidden`, on this phone). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventPicker(event: String, known: List<String>, hidden: List<String>, onChoose: (String) -> Unit, onHide: (String) -> Unit) {
@@ -275,12 +288,12 @@ private fun EventPicker(event: String, known: List<String>, hidden: List<String>
     val field = remember { FocusRequester() }
     var searching by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
-    fun key(name: String) = Names.eventKey(name)
+    fun key(name: String) = Names.placeKey(name)
     val names = known.distinctBy { key(it) }.filter { key(it).isNotEmpty() && key(it) != key(event) && key(it) !in hidden }
     val looking = key(find)
-    val same = if (looking.isEmpty()) null else (names + event).firstOrNull { key(it) == looking }
+    val same = if (looking.isEmpty()) null else (names + event).firstOrNull { Names.labelKey(it) == Names.labelKey(find) }
     val offer = looking.isNotEmpty() && same == null                          // nothing is typed while the search is closed
-    val shown = if (!searching) names.take(EVENTS_SHOWN) else if (find.isNotBlank()) names.filter { looking in key(it) } else names
+    val shown = if (!searching) names.take(EVENTS_SHOWN) else if (find.isNotBlank()) names.filter { looking in key(it) || Names.labelKey(find) in Names.labelKey(it) } else names
     fun close() {
         searching = false
         find = ""
@@ -326,7 +339,7 @@ private fun EventPicker(event: String, known: List<String>, hidden: List<String>
  *  starts with none. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TagPicker(on: List<String>, known: List<String>, onChange: (List<String>) -> Unit) {
+private fun TagPicker(on: List<String>, known: List<String>, onSet: (String, Boolean) -> Unit) {
     val focus = LocalFocusManager.current
     val field = remember { FocusRequester() }
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -342,12 +355,12 @@ private fun TagPicker(on: List<String>, known: List<String>, onChange: (List<Str
         focus.clearFocus()
     }
     fun add(tag: String) {
-        if (on.none { Names.labelKey(it) == Names.labelKey(tag) }) onChange(on + tag)
+        onSet(tag, true)
         close()
     }
     LaunchedEffect(adding) { if (adding) field.requestFocus() }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        on.forEach { t -> key(t) { FilterChip(true, { onChange(on - t) }, { Text(t) }, Modifier.testTag("tag-on-$t"), leadingIcon = { Text("✓", Modifier.clearAndSetSemantics {}) }) } }
+        on.forEach { t -> key(t) { FilterChip(true, { onSet(t, false) }, { Text(t) }, Modifier.testTag("tag-on-$t"), leadingIcon = { Text("✓", Modifier.clearAndSetSemantics {}) }) } }
         shown.forEach { t -> key(t) { FilterChip(false, { add(t) }, { Text(t) }, Modifier.testTag("tag-$t")) } }
         if (adding && typed != null && same == null)
             AssistChip({ add(typed) }, { Text("Use \"$typed\"") }, Modifier.testTag("tag-use"), leadingIcon = { Text("+", Modifier.clearAndSetSemantics {}) })
@@ -362,12 +375,15 @@ private fun TagPicker(on: List<String>, known: List<String>, onChange: (List<Str
 }
 
 /** A note for today's session, in the screen itself. It is kept when the field is left or the keyboard's Done is
- *  pressed, not at every letter (the state is written to the disk each time): Start leaves the field first. */
+ *  pressed, not at every letter (the state is written to the disk each time): what reads it leaves the field first.
+ *  What is typed is kept with the day and the note it was typed over: a screen the phone brings back another day, or
+ *  over another note, starts from the note as it is. */
 @Composable
-private fun DayNote(note: String, onSave: (String) -> Unit) {
+private fun DayNote(day: String, note: String, onSave: (String) -> Unit) {
     val focus = LocalFocusManager.current
-    var text by rememberSaveable(note) { mutableStateOf(note) }
-    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) onSave(text) }.testTag("day-note"),
+    var typed by rememberSaveable { mutableStateOf(arrayListOf(day, note, note)) }
+    val text = if (typed[0] == day && typed[1] == note) typed[2] else note
+    OutlinedTextField(text, { typed = arrayListOf(day, note, it) }, Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && text.trim() != note) onSave(text) }.testTag("day-note"),
         label = { Text("note for today (optional)") }, maxLines = 3,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
 }
@@ -478,9 +494,11 @@ private fun PairFields(onPair: (String) -> Unit, onClose: () -> Unit) {
     }
 }
 
-/** A pending batch's place, date, tags and note put right, under the batch itself. */
+/** A pending batch's place, date, tags and note put right, under the batch itself. Only what is changed here is changed:
+ *  tags or a note that joined the batch while the fields were open stay. */
 @Composable
 private fun EditBatch(b: Batch, onSave: (String, String, List<String>, String) -> Unit, onDiscard: () -> Unit, onClose: () -> Unit) {
+    val opened = remember(b.id) { b }
     var event by remember(b.id) { mutableStateOf(b.event) }
     var date by remember(b.id) { mutableStateOf(b.date) }
     var tags by remember(b.id) { mutableStateOf(b.tags.joinToString(", ")) }
@@ -492,7 +510,8 @@ private fun EditBatch(b: Batch, onSave: (String, String, List<String>, String) -
         OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().testTag("edit-note"), maxLines = 3, label = { Text("note") })
         Dim("filed under ${Names.planned(date, event)}", Modifier.testTag("edit-session"))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ onSave(event, date, tags.split(','), note) }, Modifier.testTag("edit-save")) { Text("Save") }
+            Button({ onSave(event, date, tags.split(',').let { if (b.tags == opened.tags) it else Names.retagged(b.tags, opened.tags, it) },
+                if (b.note == opened.note) note else Names.renoted(b.note, opened.note, note)) }, Modifier.testTag("edit-save")) { Text("Save") }
             TextButton(onClose) { Text("Cancel") }
             TextButton(onDiscard, Modifier.testTag("edit-discard")) { Text("Discard the batch", color = MaterialTheme.colorScheme.error) }
         }

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -258,6 +259,9 @@ class ScreenTest {
         rule.onNodeWithTag("tag-use").assertTextContains("Use \"RACE\"", substring = true)
         tag("tag").performTextReplacement(" Gear-test ")
         assertFalse(seen("tag-use"))                                            // switched on already: no new one by that name
+        tag("tag").performImeAction()
+        assertEquals(listOf("gear-test"), w.store.now.settings.tags)            // nor by Done
+        click("tag-add")
         tag("tag").performTextReplacement("night flight ")
         click("tag-use")
         assertEquals(listOf("gear-test", "night flight"), w.store.now.settings.tags)
@@ -274,6 +278,75 @@ class ScreenTest {
         tag("tag").performImeAction()
         assertFalse(seen("tag"))
         assertEquals(listOf("gear-test", "race-practice"), w.store.now.settings.tags)
+    }
+
+    @Test
+    fun `closed, four known tags show`() {
+        w.store.update { it.copy(settings = it.settings.copy(recentTags = (1..9).map { n -> "t$n" })) }
+        show()
+        assertTrue(seen("tag-t4"))
+        assertFalse(seen("tag-t5"))
+        click("tag-add")
+        assertTrue(seen("tag-t9"))
+    }
+
+    @Test
+    fun `a screen the phone brings back the next day starts without yesterday's note`() {
+        val now = w.clock
+        w.clock = now.minusDays(1)
+        w.store.update { it.copy(settings = it.settings.say(w.clock.toLocalDate().toString(), listOf("race"), "windy")) }
+        val tester = StateRestorationTester(rule)
+        tester.setContent { Screen(w.graph, openCard = { }, pickLogs = { }) }
+        assertEquals("windy", typed("day-note"))
+        bring("day-note")
+        tag("day-note").performTextReplacement("windy, new")                    // typed and not yet kept
+        tester.emulateSavedInstanceStateRestore()                               // the same day: it is not lost
+        rule.waitForIdle()
+        assertEquals("windy, new" to "windy, new", typed("day-note") to w.store.now.settings.note)
+        w.clock = now
+        tester.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        assertEquals("", typed("day-note"))
+        assertFalse(seen("tag-on-race"))
+        assertEquals("", w.store.now.settings.noteOn(today))
+    }
+
+    @Test
+    fun `a screen left open turns over with the day`() {
+        val now = w.clock
+        w.clock = now.minusDays(1)
+        w.store.update { it.copy(settings = it.settings.say(w.clock.toLocalDate().toString(), listOf("race"), "windy").copy(recentTags = listOf("gear"))) }
+        show()
+        assertTrue(seen("tag-on-race"))
+        w.clock = now
+        click("tag-gear")                                                       // a moment before the screen knows: yesterday's do not come along
+        assertEquals(listOf("gear") to today, w.store.now.settings.let { it.tags to it.saidOn })
+        rule.mainClock.advanceTimeBy(DAY_EVERY_MS + 100)
+        assertTrue(seen("tag-on-gear"))
+        assertFalse(seen("tag-on-race"))
+        assertEquals("", typed("day-note"))
+    }
+
+    @Test
+    fun `a place in another script, or one spelled like an old session, can be chosen`() {
+        w.paired()
+        w.drop.recent = listOf("whoop-race", "Парк 2")
+        show()
+        event("Парк")
+        assertEquals("Парк", w.store.now.settings.event)
+        assertTrue(seen("event-Парк 2"))
+        event("whoop race")                                                     // the session was called whoop-race: the place is as typed
+        assertEquals("whoop race", w.store.now.settings.event)
+        assertFalse(seen("event-whoop-race"))                                   // and that one is not offered beside it
+    }
+
+    @Test
+    fun `adding a saved log keeps the note being typed`() {
+        show()
+        bring("day-note")
+        tag("day-note").performTextInput("windy")
+        click("add-log")
+        assertEquals("windy" to 1, w.store.now.settings.note to logsPicked)
     }
 
     @Test
@@ -1341,6 +1414,22 @@ class ScreenTest {
         click("edit-save")
         assertEquals(emptyList<String>() to "", w.store.now.batch(id)!!.let { it.tags to it.note })
         assertFalse(seen("said-$id"))                                           // nothing said of it: no line
+    }
+
+    @Test
+    fun `what joined a batch while its fields were open stays when they are saved`() {
+        val id = collected()
+        w.store.updateBatch(id) { it.copy(tags = listOf("race"), note = "windy") }
+        show()
+        bring("batch-$id")
+        click("edit-$id")
+        bring("edit-save")
+        tag("edit-tags").performTextReplacement("friends")
+        w.store.updateBatch(id) { it.copy(tags = listOf("race", "gear"), note = "windy\nnew props") }
+        rule.waitForIdle()
+        assertEquals("friends" to "windy", typed("edit-tags") to typed("edit-note"))
+        tag("edit-save").performClick()
+        assertEquals(listOf("gear", "friends") to "windy\nnew props", w.store.now.batch(id)!!.let { it.tags to it.note })
     }
 
     @Test

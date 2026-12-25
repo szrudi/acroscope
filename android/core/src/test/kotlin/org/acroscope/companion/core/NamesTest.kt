@@ -64,13 +64,26 @@ class NamesTest {
     }
 
     @Test
-    fun `a note is added on a line of its own, once`() {
-        assertEquals("windy", Names.noted("", " windy "))
-        assertEquals("windy\nnew props", Names.noted("windy", "new props"))
-        assertEquals("windy\nnew props", Names.noted("windy\nnew props", "new props"))      // a line of it says so already
-        assertEquals("windy\nnew props", Names.noted("windy\nnew props", "windy"))
-        assertEquals("very windy\nwindy", Names.noted("very windy", "windy"))                 // part of a line is not that line
-        assertEquals("windy", Names.noted("windy", "  "))
+    fun `a note that changed takes the place of what it was, and a line put right stays`() {
+        assertEquals("windy", Names.renoted("", "", " windy "))
+        assertEquals("windy", Names.renoted("windy", "windy", "windy"))
+        assertEquals("windy, new props", Names.renoted("windy", "windy", "windy, new props"))
+        assertEquals("mine\nwindy, new props\nlast", Names.renoted("mine\nwindy\nlast", "windy", "windy, new props"))
+        assertEquals("mine\nlast", Names.renoted("mine\nwindy\nlast", "windy", ""))                 // taken back
+        assertEquals("", Names.renoted("windy", "windy", " "))
+        assertEquals("calm", Names.renoted("calm", "windy", "windy"))                              // put right in the batch: it stays
+        assertEquals("calm\nnew props", Names.renoted("calm", "windy", "windy\nnew props"))         // and only what is new joins
+        assertEquals("very windy\nwindy", Names.renoted("very windy", "", "windy"))                 // part of a line is not that line
+        assertEquals("windy\nnew props", Names.renoted("windy\nnew props", "", "windy"))            // a line of it says so already
+        assertEquals("costs $1 \\ day", Names.renoted("windy", "windy", "costs $1 \\ day"))
+    }
+
+    @Test
+    fun `tags that changed are carried over, and one put right stays`() {
+        assertEquals(listOf("race", "gear"), Names.retagged(listOf("race"), listOf("race"), listOf("race", "gear")))
+        assertEquals(listOf("mine", "gear"), Names.retagged(listOf("mine", "Race"), listOf("race"), listOf("gear")))
+        assertEquals(listOf("mine"), Names.retagged(listOf("mine"), listOf("race"), listOf("RACE")))   // taken off the batch: not back
+        assertEquals(listOf("race", "gear"), Names.retagged(listOf("race"), emptyList(), listOf("Race", "gear", "Gear")))
     }
 
     @Test
@@ -85,6 +98,10 @@ class NamesTest {
         assertEquals(Names.eventKey("Park North"), Names.eventKey("park-north"))
         assertEquals("racegow", Names.eventKey("RaceGOW"))
         assertEquals("", Names.eventKey(" ?! "))
+        assertEquals("park-north", Names.placeKey("Park North"))
+        assertEquals("парк 2", Names.placeKey(" Парк 2 "))                       // cleaned, it would be a 2 like any other
+        assertEquals("népliget", Names.placeKey("Népliget"))
+        assertEquals("", Names.placeKey(" ?! "))
     }
 
     @Test

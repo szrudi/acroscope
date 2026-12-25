@@ -290,26 +290,68 @@ class CollectorTest {
         assertEquals("stopped", out.error)
     }
 
+    private fun say(tags: List<String>, note: String) = store.update { it.copy(settings = it.settings.say(now.toLocalDate().toString(), tags, note)) }
+
+    private fun clip(n: Int) = collector.collect(card(Clip("VID%05d.mov".format(n), movie(100))), free = Long.MAX_VALUE)
+
     @Test
-    fun `a batch takes the day's tags and note, and a collect that joins it adds what was said since`() {
-        fun say(tags: List<String>, note: String) = store.update { it.copy(settings = it.settings.say(now.toLocalDate().toString(), tags, note)) }
+    fun `a batch takes the day's tags and note, and a collect that joins it takes what changed in them`() {
         event("park")
         say(listOf("race-practice"), "windy")
-        collector.collect(card(Clip("VID00001.mov", movie(100))), free = Long.MAX_VALUE)
+        clip(1)
         assertEquals(listOf("race-practice") to "windy", store.now.batches.single().let { it.tags to it.note })
-        say(listOf("Race-Practice", "with friends"), "new props")
-        collector.collect(card(Clip("VID00002.mov", movie(100))), free = Long.MAX_VALUE)        // the same batch: added to, a tag once
+        say(listOf("Race-Practice", "with friends"), "windy, new props")
+        clip(2)                                                                                // the same batch: brought up to date, a tag once
         collector.addLog("BTFL_BLACKBOX_LOG_OTTO_20261212_084500_BETAFPVG473_V2.bbl", null) { ("H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + "x".repeat(50)).byteInputStream() }
-        assertEquals(Triple(3, listOf("race-practice", "with friends"), "windy\nnew props"), store.now.batches.single().let { Triple(it.items.size, it.tags, it.note) })
+        assertEquals(Triple(3, listOf("race-practice", "with friends"), "windy, new props"), store.now.batches.single().let { Triple(it.items.size, it.tags, it.note) })
         assertEquals(listOf("race-practice", "with friends"), store.now.settings.recentTags)  // remembered for the next outing, each once
         now = now.plusDays(1)                                                                  // the next day: the place stays, what was said of yesterday does not
-        collector.collect(card(Clip("VID00003.mov", movie(100))), free = Long.MAX_VALUE)
+        clip(3)
         assertEquals(Triple("park", emptyList<String>(), ""), store.now.batches.last().let { Triple(it.event, it.tags, it.note) })
         assertEquals(2, store.now.batches.size)
         say(listOf("gear-test", "With Friends"), "")
-        collector.collect(card(Clip("VID00004.mov", movie(100))), free = Long.MAX_VALUE)
+        clip(4)
         assertEquals(listOf("gear-test", "With Friends") to "", store.now.batches.last().let { it.tags to it.note })
         assertEquals(listOf("gear-test", "With Friends", "race-practice"), store.now.settings.recentTags)   // the latest first, each once in any case
+        say((1..14).map { "tag $it" }, "")
+        clip(5)
+        assertEquals(Collector.RECENT, store.now.settings.recentTags.size)                     // only so many
+    }
+
+    @Test
+    fun `what was put right in a waiting batch stays when more joins it`() {
+        event("park")
+        say(listOf("race"), "windy")
+        clip(1)
+        Batches(store).edit(store.now.batches.single().id, "park", "2026-12-12", emptyList(), "calm")
+        clip(2)
+        assertEquals(Triple(2, emptyList<String>(), "calm"), store.now.batches.single().let { Triple(it.items.size, it.tags, it.note) })
+        say(listOf("race", "gear"), "windy\nnew props")                                        // and what is said anew joins it
+        clip(3)
+        assertEquals(listOf("gear") to "calm\nnew props", store.now.batches.single().let { it.tags to it.note })
+    }
+
+    @Test
+    fun `tags and a note said while the clips are copied, or after, are for them too`() {
+        val today = "2026-12-12"
+        event("park")
+        val slow = object : CardFile by Clip("VID00002.mov", movie(100)) {
+            override fun open(): InputStream { store.update { it.say(today, listOf("race"), " windy ") }; return ByteArrayInputStream(movie(100)) }
+        }
+        collector.collect(card(Clip("VID00001.mov", movie(100)), slow), free = Long.MAX_VALUE)
+        assertEquals(Triple(2, listOf("race"), "windy"), store.now.batches.single().let { Triple(it.items.size, it.tags, it.note) })
+        event("field")
+        clip(3)
+        event("park")
+        val (park, field) = store.now.batches.map { it.id }
+        store.update { it.say(today, note = "calm") }                                          // after: the waiting batch of the place chosen, and no other
+        assertEquals("calm" to "windy", store.now.batch(park)!!.note to store.now.batch(field)!!.note)
+        store.updateBatch(park) { it.copy(closed = true) }
+        store.update { it.say(today, tags = emptyList()) }
+        assertEquals(listOf("race"), store.now.batch(park)!!.tags)                              // being handed in: as it was
+        store.updateBatch(park) { it.copy(closed = false, createdAt = "2026-12-11T20:00:00+01:00") }
+        store.update { it.say(today, note = "late") }
+        assertEquals("calm", store.now.batch(park)!!.note)                                     // yesterday's: today's words are not its own
     }
 
     @Test

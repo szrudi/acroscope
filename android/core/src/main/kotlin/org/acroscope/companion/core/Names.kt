@@ -63,11 +63,30 @@ object Names {
      *  place. */
     fun idKeyed(session: String): Boolean = ID_KEY.matches(session)
 
-    /** A note with `more` added on a line of its own, unless a line of it says that already: as the server adds a
-     *  batch's note to its session's. */
-    fun noted(was: String, more: String): String {
-        val m = more.trim()
-        return if (m.isEmpty() || "\n$m\n" in "\n$was\n") was else if (was.isBlank()) m else "$was\n$m"
+    /** What makes two of the place picker's names one: the name as ingest cleans it, in any case, which is how a
+     *  session from before places was called after one. That would leave little or nothing of a name with other
+     *  letters than ASCII's, so such a name goes by itself, in any case. Empty when there is no name in it. */
+    fun placeKey(name: String): String = if (name.any { it.code > 127 }) labelKey(name) else eventKey(name)
+
+    /** `mine` with a word that changed brought up to date: the tags of `was` that `now` no longer has go, the ones it
+     *  has anew join, and the rest stays as it is, whatever was put right in `mine` since. A tag is one in any case. */
+    fun retagged(mine: List<String>, was: List<String>, now: List<String>): List<String> {
+        fun List<String>.has(tag: String) = any { labelKey(it) == labelKey(tag) }
+        return (mine.filter { !was.has(it) || now.has(it) } + now.filter { !was.has(it) }).distinctBy(::labelKey)
+    }
+
+    /** The same for a note, as the server does to its session's (`store/db.py`: `renote`): where the old word still
+     *  stands on lines of its own the new one takes its place; where it was rewritten, only the lines that are new
+     *  join. */
+    fun renoted(mine: String, was: String, now: String): String {
+        val before = was.trim()
+        val after = now.trim()
+        if (after == before) return mine
+        if (before.isNotEmpty() && "\n$before\n" in "\n$mine\n")
+            return "\n$mine\n".replaceFirst("\n$before\n", if (after.isEmpty()) "\n" else "\n$after\n").removePrefix("\n").removeSuffix("\n")
+        val have = if (before.isEmpty()) emptySet() else (before.lines() + mine.lines()).toSet()
+        val more = if (before.isEmpty()) after else after.lines().filter { it !in have }.joinToString("\n")
+        return if (more.isEmpty() || "\n$more\n" in "\n$mine\n") mine else if (mine.isBlank()) more else "$mine\n$more"
     }
 
     /** `YYYYmmdd-HHMMSS-<suffix>`: ids sort in the order the batches were made, and two in one second differ. */

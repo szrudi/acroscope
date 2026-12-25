@@ -12,14 +12,18 @@ What it does now (0.3):
   place, and makes one when there is none (#127). The one chosen stands
   on its own, with the three newest names used before under it (this phone's first, then the server's). The search
   icon beside it opens a field that only looks: every name, narrowed as it is typed, and a new one goes in with
-  **Use** or the keyboard's Done. A name is offered once, as ingest cleans it and in any case. A name held down
+  **Use** or the keyboard's Done. A name is offered once, as ingest cleans it and in any case (one with other letters
+  than ASCII's by itself, in any case); one typed another way is taken as typed. A name held down
   goes off the list, on this phone (the server's too), until it is typed again.
 - **Say what the outing was**, under the place, both optional and both the day's (the next day starts with none;
   the place stays):
   - **Tags**: chips to switch on, the ones used before a tap away (this phone's first, then the server's), a new
     one typed after **+ tag**. They are added to the session's tags.
-  - **A note**: a field in the screen itself, kept when it is left (Start leaves it). It is added to the session's
-    note on a line of its own.
+  - **A note**: a field in the screen itself, kept when it is left (Start, Upload and **Add a saved log** leave
+    it). It is added to the session's note on a line of its own.
+  - **Changed during the day**, they change in the day's batches of that place that still wait to go up. A batch that
+    went up already hears of it with the next one of that day and place; with none, change it in the player.
+  - **Put right in a waiting batch** (Change), they stay so: only what is said anew after that joins it.
 - **Opens on the plug.** Plugged in, the card's reader and the quad both bring up Android's "Choose an app for
   the USB device" with this app on it; chosen with **Always**, it opens by itself from then on.
 - **Collect from the card.** The goggles' card in a USB-C reader is allowed once, then **Start** copies what is new
@@ -110,7 +114,7 @@ What it does now (0.3):
   (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
-- **The version** is the last line of the screen (`version 0.3.17-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.19-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 
