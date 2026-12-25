@@ -193,6 +193,15 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual((rows["2026-10-05-x"]["duration"], rows["2026-10-05-x"]["flights"], rows["2026-10-05-x"]["moment_tags"]), (0, 0, {}))
         self.assertEqual(self.db.flown(), {S: [("x.bbl", 1), ("x.bbl", 2), ("y.bbl", 2)]})
 
+    def test_the_list_stands_whatever_a_moments_tags_hold(self):
+        """A moment counts once for a tag it says twice, and one stored with something else than words as its tags
+        (from before that was refused) does not take the list with it."""
+        self.db.upsert_video(S, "a.mp4", 60.0, "h264")
+        self.db.tag(S, "a.mp4", 1, 2, "", ["roll", "roll"])
+        self.db.tag(S, "a.mp4", 3, 4, "", [["x"], 7, "roll"])
+        self.assertEqual(self.db.sessions()[0]["moment_tags"], {"roll": 2})
+        self.assertEqual(self.db.tag_usage(), {"roll": 2})
+
     def test_a_batchs_name_sets_the_place_when_it_is_one(self):
         self.db.set_place("city park")
         self.assertEqual(self.db.place_from_name(S, "City-Park"), "city park")       # as ingest cleaned the name, in any case

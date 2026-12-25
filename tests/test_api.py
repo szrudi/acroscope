@@ -642,6 +642,16 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(r.places(), [])                                               # a refused write named no place
         self.assertEqual(r.load(S)["place"], None)
 
+    def test_a_moments_tags_are_words(self):
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        for bad in ([["x"]], [7], "roll"):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r.tag(S, "2026-10-06_001.mp4", 1, 2, "", bad)
+            self.assertIn("ValueError", str(e.exception))
+        self.assertEqual(r.load(S)["moments"], [])
+        self.assertIn(S, [s["session"] for s in r.sessions()])
+
     def test_tags_api(self):
         r = self.r
         t = r.tags()

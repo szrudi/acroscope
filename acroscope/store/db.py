@@ -122,6 +122,11 @@ def last_moment(ids) -> int:
     return max((int(i[1:]) for i in ids if re.fullmatch(r"m[0-9]+", i)), default=0)
 
 
+def _words(tags: str) -> list[str]:
+    """A moment's stored tags for counting: each once, and only what is a word."""
+    return list(dict.fromkeys(t for t in json.loads(tags) if isinstance(t, str)))
+
+
 class Db:
     def __init__(self, path: Path | str):
         self.path = Path(path)
@@ -226,7 +231,7 @@ class Db:
             FROM sessions s ORDER BY s.name""").fetchall()
         used: dict[str, dict[str, int]] = {}
         for r in self.c.execute("SELECT session, tags FROM moments"):
-            for t in json.loads(r["tags"]):
+            for t in _words(r["tags"]):
                 used.setdefault(r["session"], {})[t] = used.get(r["session"], {}).get(t, 0) + 1
         return [{"session": r["name"], "date": r["date"], "note": r["note"], "place": r["place"], "tags": json.loads(r["tags"]),
                  "videos": r["videos"], "missing": r["missing"], "duration": r["duration"], "matches": r["matches"],
@@ -1029,7 +1034,7 @@ class Db:
             q, args = q + " WHERE session = ?", (session,)
         out: dict[str, int] = {}
         for r in self.c.execute(q, args):
-            for t in json.loads(r["tags"]):
+            for t in _words(r["tags"]):
                 out[t] = out.get(t, 0) + 1
         return out
 

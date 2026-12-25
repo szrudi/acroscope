@@ -558,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 if what == "moment":
                     return self._json(moments.tag(name, b["video"], float(b["start"]), float(b["end"]), b.get("title", ""),
-                                                   [t for t in b.get("tags", []) if t], b.get("note", ""), b.get("metrics"), b.get("id")))
+                                                   [t for t in tags if t] if isinstance(tags := b.get("tags", []), list) else tags, b.get("note", ""), b.get("metrics"), b.get("id")))
                 if what == "note":
                     moments.set_note(name, b.get("note", ""), b.get("video"))
                     return self._json({"ok": True})
