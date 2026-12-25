@@ -778,8 +778,8 @@ class MergeTest(_Scratch):
             for batch in (f"b{n}1", f"b{n}2"):
                 db.set_batch(batch, device="phone")
             db.file_batch(f"b{n}1", dev)
-            db.arrive(dev, batch=f"b{n}1", tags=["race", "gear"], note="windy", **says)
-            db.describe(own, tags=["Race"])
+            db.arrive(dev, batch=f"b{n}1", tags=["Race", "gear"], note="windy", **says)
+            db.describe(own, tags=["race"])
             db.set_note(own, "windy")
             edits.merge_sessions(a, b)
             db.file_batch(f"b{n}2", b)
