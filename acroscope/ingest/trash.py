@@ -50,20 +50,13 @@ def _id(path: str) -> str:
     return hashlib.sha1(path.encode()).hexdigest()[:10]
 
 
-def _day(name: str) -> date | None:
-    try:
-        return date.fromisoformat(name)
-    except ValueError:
-        return None
-
-
 def _files() -> list[tuple[Path, str]]:
     """(file, kind) for every clip in trash/<day>/<session>/ ("deleted"), in its short/ ("short") and in its broken/
     ("broken"). A link, to a file or a folder, is none of them, nor a name that is no text."""
     root = DATA_DIR / "trash"
     out = []
     for d in sorted(root.iterdir()) if root.is_dir() else []:
-        if d.is_symlink() or not (d.is_dir() and _day(d.name)):
+        if d.is_symlink() or not (d.is_dir() and sessions.day(d.name)):
             continue                                       # not one of the trash's days
         for s in sorted(p for p in d.iterdir() if p.is_dir()):
             for sub, kind in ((s, "deleted"), (s / "short", "short"), (s / "broken", "broken")):
@@ -180,7 +173,7 @@ def _said(e: Exception) -> str:
 
 def _check(session: str) -> None:
     sessions._check_name(session)
-    if not edits.SESSION_RE.match(session) or not _day(session[:10]):
+    if not edits.SESSION_RE.match(session) or not sessions.day(session[:10]):
         raise ValueError(f"{session!r}: a session is named YYYY-MM-DD or YYYY-MM-DD-<name>")
 
 
@@ -198,7 +191,7 @@ def _name(session: str, want: str | None) -> str:
 
 
 def _numbered(name: str) -> bool:
-    return len(name) == 14 and _day(name[:10]) is not None and name[10] == "_" and name[11:].isdigit()
+    return len(name) == 14 and sessions.day(name[:10]) is not None and name[10] == "_" and name[11:].isdigit()
 
 
 def _deleted(it: dict, to: str | None) -> dict:

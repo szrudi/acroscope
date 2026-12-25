@@ -19,7 +19,7 @@ A batch gets there from the laptop's import script, or from a paired device thro
 
 ## What happens to a batch
 
-1. **The date and the session** come from the sidecar, else from the import time. An unnamed batch goes to
+1. **The date and the session** come from the sidecar, else from the import time (a date that is not a real YYYY-MM-DD day is passed over). An unnamed batch goes to
    `<date>-unsorted`.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
    fails no longer keeps its log out.
