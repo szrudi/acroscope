@@ -168,7 +168,8 @@ class Db:
             yield
             self.c.execute("COMMIT")
         except BaseException:
-            self.c.execute("ROLLBACK")
+            if self.c.in_transaction:                      # SQLite ends some itself (a full disk): the error is the one to tell
+                self.c.execute("ROLLBACK")
             raise
 
     def _migrate(self) -> None:
@@ -727,15 +728,15 @@ class Db:
 
     # ---- editing sessions -------------------------------------------------------------------------------------
 
-    def rename_session(self, old: str, new: str) -> None:
-        """Rename a session (and everything that names it); the date becomes the new name's first ten characters."""
+    def rename_session(self, old: str, new: str, **what) -> None:
+        """Rename a session (and everything that names it); the date becomes the new name's first ten characters.
+        `what` else it says of itself from now on (as `describe` takes it) is the same write."""
         if self.exists(new):
             raise ValueError(f"session {new} exists")
         row = self.c.execute("SELECT * FROM sessions WHERE name = ?", (old,)).fetchone()
         if not row:
             raise ValueError(f"session {old}: no such session")
-        self.c.execute("BEGIN IMMEDIATE")   # the write lock first: a read-then-write transaction cannot wait out a concurrent commit
-        try:
+        with self._whole():
             self.c.execute("INSERT INTO sessions (name, date, note, place, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                            (new, new[:10], row["note"], row["place"], row["tags"], row["created_at"], now()))
             for t in ("videos", "blackbox", "detached", "matches", "moments", "batch_clips", "shares", "bin"):
@@ -744,10 +745,8 @@ class Db:
                            (f"originals/{old}/", f"originals/{new}/", new, f"originals/{old}/%"))   # the folder moves too
             self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (new, old))
             self.c.execute("DELETE FROM sessions WHERE name = ?", (old,))
-            self.c.execute("COMMIT")
-        except Exception:
-            self.c.execute("ROLLBACK")
-            raise
+            if what:
+                self.describe(new, **what)
 
     def move_clip(self, session: str, file: str, to: str) -> None:
         """A clip and its matches and moments go to another session (the file keeps its name: it is the id)."""

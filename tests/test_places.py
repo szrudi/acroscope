@@ -397,13 +397,24 @@ class DescribeTest(_Scratch):
         self.assertEqual(edits.describe(self.A, date="2026-10-14")["session"], self.A)      # the day it has: nothing to move
         self.assertEqual(edits.describe(self.A, note="")["note"], "")
 
-    def test_a_write_that_fails_after_the_move_takes_it_back(self):
-        sessions.store().c.execute("CREATE TRIGGER full BEFORE UPDATE OF note ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
-        with self.assertRaises(sqlite3.Error):
-            edits.describe(self.A, place="wood", note="new", date="2026-10-20")
-        self.assertEqual(self.says(self.A), ("park", ["windy"], "as it was"))
-        self.assertFalse(sessions.store().exists("2026-10-20-a"))
-        self.assertTrue((sessions.VIDEOS_DIR / self.A / "2026-10-14_001.mp4").exists())
+    def test_a_write_that_fails_leaves_folders_and_rows_together(self):
+        """The new date's folders move, then a write fails: the rename's own (and so would one that took the rename
+        back), or the rest's. The folders are back with the rows, all as it was, and the error is the write's."""
+        db = sessions.store()
+        (edits.DATA_DIR / "originals" / self.A).mkdir(parents=True)
+        self.session_with_clip("oldname", "2026-10-13_001.mp4")                       # a key from before keys had a date
+        for trigger in ("BEFORE INSERT ON sessions", "BEFORE UPDATE OF note ON sessions"):
+            db.c.execute(f"CREATE TRIGGER full {trigger} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            for s in (self.A, "oldname"):
+                was = self.says(s)
+                with self.assertRaisesRegex(sqlite3.Error, "disk full", msg=(trigger, s)):
+                    edits.describe(s, place="wood", note="new", date="2026-10-20")
+                self.assertEqual(self.says(s), was, (trigger, s))
+                self.assertTrue(any((sessions.VIDEOS_DIR / s).iterdir()), (trigger, s))
+            self.assertEqual([p.name for p in sessions.VIDEOS_DIR.iterdir() if p.name.startswith("2026-10-20")], [], trigger)
+            self.assertTrue((edits.DATA_DIR / "originals" / self.A).is_dir(), trigger)
+            self.assertEqual([r["session"] for r in db.sessions() if r["session"].startswith("2026-10-20")], [], trigger)
+            db.c.execute("DROP TRIGGER full")
 
     def test_one_refused_and_nothing_is_stored(self):
         good = {"place": "wood", "tags": ["calm"], "note": "new", "date": "2026-10-20"}

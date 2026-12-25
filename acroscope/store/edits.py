@@ -67,8 +67,10 @@ def _carry_cache(session: str, to: str, file: str | None = None) -> None:
             continue
 
 
-def rename_session(session: str, new: str) -> dict:
-    """videos/<session> and originals/<session> become <new>; every row follows. The date is the new name's."""
+def rename_session(session: str, new: str, **what) -> dict:
+    """videos/<session> and originals/<session> become <new>; every row follows. The date is the new name's. `what`
+    else is stored of the session (`Db.describe`'s fields) is stored with it. When the rows cannot be written the
+    folders go back to where the rows say they are."""
     if sessions.remote():
         return sessions.store().rename_session(session, new)
     sessions._check_name(session)
@@ -76,18 +78,24 @@ def rename_session(session: str, new: str) -> dict:
     check_session(new)
     if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
-    _move_dir(VIDEOS_DIR / session, VIDEOS_DIR / new)
-    _move_dir(VIDEOS_DIR.parent / "originals" / session, VIDEOS_DIR.parent / "originals" / new)
-    sessions.store().rename_session(session, new)
+    roots = (VIDEOS_DIR, VIDEOS_DIR.parent / "originals")
+    try:
+        for root in roots:
+            _move_dir(root / session, root / new)
+        sessions.store().rename_session(session, new, **what)
+    except BaseException:
+        for root in roots:                              # `new` was nowhere before: what is there now came from `session`
+            _move_dir(root / new, root / session)
+        raise
     _carry_cache(session, new)
     return sessions.load(new)
 
 
-def set_date(session: str, date: str) -> dict:
+def set_date(session: str, date: str, **what) -> dict:
     if not sessions.day(date):
         raise ValueError(f"{date}: not a date")
     rest = session[10:] if SESSION_RE.match(session) else "-" + session
-    return rename_session(session, date + rest)
+    return rename_session(session, date + rest, **what)
 
 
 def describe(session: str, **what) -> dict:
@@ -100,15 +108,10 @@ def describe(session: str, **what) -> dict:
     db.described(**what)                                # all that can be refused is, before the folders move
     if not db.exists(session):
         raise FileNotFoundError(f"{session}: no such session")
-    was = session
     if date is not KEEP and date != db.load(session)["date"]:
-        session = set_date(session, date)["session"]
-    try:
+        session = set_date(session, date, **what)["session"]
+    else:
         db.describe(session, **what)
-    except Exception:
-        if session != was:
-            rename_session(session, was)
-        raise
     s = sessions.load(session)
     return {k: s[k] for k in ("session", "date", "place", "tags", "note")}
 
