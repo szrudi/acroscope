@@ -466,6 +466,46 @@ class PlayerTest(unittest.TestCase):
         self.assertIsNone(page.evaluate("() => window.__said"))
         self.assertFalse(page.is_visible("#askbox"))
 
+    def test_on_its_side_the_gestures(self):
+        """On its side the header is in the column and never hides, so a drag up over the strip hides nothing, and a
+        header hidden before the phone turned does not switch the pull off. The pull to refresh is as long as upright
+        (22 % of the screen's longer side, 204 px: of the 412 px height it would be 91, and 90 fired by accident). A
+        swipe on the picture still turns to the next clip."""
+        page = self.open("2026-10-16-swipe", LANDSCAPE)
+        drag = """([q, dy]) => { const el = document.querySelector(q), r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+          const t = yy => new Touch({identifier: 1, target: el, clientX: x, clientY: yy});
+          const fire = (type, yy) => el.dispatchEvent(new TouchEvent(type, {bubbles: true, touches: type === 'touchend' ? [] : [t(yy)], changedTouches: [t(yy)]}));
+          fire('touchstart', y);
+          for (let d = 10; d <= Math.abs(dy); d += 10) fire('touchmove', y + Math.sign(dy) * d);
+          window.__release = () => fire('touchend', y + dy);     // a separate call: the release may reload the page
+          return document.getElementById('ptr').textContent; }"""
+        page.evaluate(drag, ["#strip", -80])
+        page.evaluate("() => window.__release()")
+        self.assertFalse(page.evaluate("() => document.body.classList.contains('hide-head')"))
+        self.assertGreater(page.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 30)
+        clip = page.evaluate("() => clip")
+        page.evaluate(self.SWIPE, [-150, 0, None, 1])                                        # to the left on the picture: the next clip
+        page.wait_for_function("c => clip !== c", arg=clip)
+        self.assertEqual(page.evaluate("() => clipNum(clip)"), "002")
+        page.evaluate("() => { document.body.classList.add('hide-head'); window.__before = 1; }")   # hidden upright, before the turn
+        self.assertEqual(page.evaluate(drag, ["header", 180]), "↓ pull to refresh")
+        page.evaluate("() => { setTimeout(window.__release, 100); }")
+        page.wait_for_timeout(400)
+        self.assertEqual(page.evaluate("() => window.__before"), 1)                          # no reload
+        self.assertEqual(page.evaluate(drag, ["header", 220]), "↻ release to refresh")
+        with page.expect_navigation():
+            page.evaluate("() => { setTimeout(window.__release, 100); }")
+        page.wait_for_load_state("load")
+        page.wait_for_function("() => typeof S !== 'undefined' && S && S.session")
+        self.assertIsNone(page.evaluate("() => window.__before"))
+        upright = self.open("2026-10-16-swipe", PHONE)                                       # upright the drag still hides the header, and a hidden header has no pull
+        upright.evaluate(drag, ["#strip", -80])
+        upright.evaluate("() => window.__release()")
+        self.assertTrue(upright.evaluate("() => document.body.classList.contains('hide-head')"))
+        self.assertEqual(upright.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 0)
+        upright.evaluate(drag, ["#strip", 260])
+        self.assertFalse(upright.evaluate("() => document.getElementById('ptr').classList.contains('on')"))
+
     def test_the_inbox_says_what_became_of_a_batch_since(self):
         """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab
         says them, the clips by the names they came in under."""

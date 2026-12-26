@@ -1390,13 +1390,14 @@ document.querySelectorAll('#mtabs span').forEach(x => x.onclick = () => showMTab
 phoneQuery.addEventListener('change', setPhone);
 setPhone();
 // the header on the phone: a drag on the area outside the tabs (video, strip, controls, readout, tag bar) hides it
-// on the way up and shows it on the way down; nothing inside a tab moves it
+// on the way up and shows it on the way down; nothing inside a tab moves it. Not on its side: the header is in the
+// column there, where hiding it would give the picture nothing
 {
   const hide = () => document.body.classList.add('hide-head'), show = () => document.body.classList.remove('hide-head');
   let y0 = null, x0 = 0, fired = false, onVideo = false;
   const center = document.querySelector('.center');
   const decide = (dx, dy) => {                          // mostly sideways is a swipe between clips, not this
-    if (Math.abs(dy) <= Math.abs(dx)) return;
+    if (onSide() || Math.abs(dy) <= Math.abs(dx)) return;
     if (dy < -30) { hide(); fired = true; } else if (dy > 30) { show(); fired = true; }
   };
   center.addEventListener('touchstart', e => {
@@ -1445,17 +1446,18 @@ function swipeHints() {
 }
 
 // pull to refresh on the phone: the page never scrolls (body.phone is fixed, only the panes do), so the browser's own
-// pull-down never fires, and the installed app has no reload button. A pull down of PTR_FRAC of the screen height that
-// starts on the header (while it shows) reloads; the address bar is a link to what is on screen (setUrl), so the
+// pull-down never fires, and the installed app has no reload button. A pull down of PTR_FRAC of the screen's longer
+// side (the same pull whichever way the phone is held) that starts on the header (while it shows) reloads; the address bar is a link to what is on screen (setUrl), so the
 // reload comes back to the same clip and spot. Only the header: inside the panes and on the video a drag is theirs
 // (Rudi, 2026-10-16: pulling in the tabs did not work anyway, and the header is enough).
 {
-  const PTR_FRAC = 0.22, ptr = $('#ptr');   // of the screen height: 204 px on Rudi's Pixel (412 x 927); 90 and 150 fired by accident
+  const PTR_FRAC = 0.22, ptr = $('#ptr');   // of the longer side: 204 px on Rudi's Pixel (412 x 927); 90 and 150 fired by accident
+  const shown = () => onSide() || !document.body.classList.contains('hide-head');   // on its side the header shows whatever was hidden upright
   let y0 = null, x0 = 0, go = false;
   const reset = () => { y0 = null; go = false; ptr.classList.remove('on', 'go'); ptr.textContent = '↓ pull to refresh'; };
   document.addEventListener('touchstart', e => {
     reset();
-    if (!phoneQuery.matches || document.body.classList.contains('hide-head') || e.touches.length > 1) return;
+    if (!phoneQuery.matches || !shown() || e.touches.length > 1) return;
     if (!e.target.closest('header') || e.target.closest('input, select')) return;
     y0 = e.touches[0].clientY; x0 = e.touches[0].clientX;
   }, {passive: true});
@@ -1465,7 +1467,7 @@ function swipeHints() {
     if (dy < 0 || dx > Math.max(dy, 10)) return reset();   // up or sideways: not a pull
     if (dy < 10) return;
     ptr.classList.add('on');
-    go = dy >= PTR_FRAC * innerHeight;
+    go = dy >= PTR_FRAC * Math.max(innerHeight, innerWidth);
     ptr.classList.toggle('go', go);
     ptr.textContent = go ? '↻ release to refresh' : '↓ pull to refresh';
   }, {passive: true});
