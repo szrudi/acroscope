@@ -99,7 +99,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
   `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
-  from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree. Building on joan:
+  from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree; the activity log
+  (`ActivityLog`, #97: what the app did, which the pilot shares as text) never holds the device's token or a pairing
+  code, of an address only a host name, of a file its name and size, and of a batch its id, never its place, tags or
+  note: every line goes through `Scrub`, and whatever part of the app acts says so there, the jobs too
+  (`ActivityLogTest`, `SessionLogTest`, `ScreenTest`'s share test). Building on joan:
   `android/scripts/setup.sh` once (JDK 21 in `~/.jdks`, the SDK in `~/Android/Sdk`, no root), then
   `JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk ./gradlew --no-daemon :core:test :app:testDebugUnitTest
   :app:assembleDebug` in `android/`. **Memory:** joan has 8 GB shared with other sessions; a run with daemons

@@ -114,7 +114,21 @@ What it does now (0.3):
   (pulled or swapped; the same card allowed again under its DCIM folder is still that card). A
   look at the card deletes nothing by itself, nor does a Start that ended early, was stopped, or copied nothing new
   from the card.
-- **The version** is the last line of the screen (`version 0.3.19-debug` on a debug build), taken from the build.
+- **Activity log** (in Settings, **Show**): what the app did, a line each with the phone's time, the newest first,
+  in the place of the screen's list until **Back**. **Share** hands all of it on as text, to whichever app you
+  pick, for when something went wrong in the field.
+  - **What is in it**: a card or a quad seen, a collect and each clip it kept (name and size), a log saved and
+    verified, an erase, a free and each clip it deleted, each upload run with every file it sent, how it ended and
+    what the server answered, what the server said of a batch since, a pairing, and what you switched or changed.
+  - **The jobs write to it too**, also with the app closed: a job's start (which try, the screen there or away),
+    whether the phone let it into the foreground, why the phone stopped it, and each start of the app's process.
+  - **What is never in it**: the device's token, a pairing code, anything of a file's content.
+  - **Of the server's address, its host name only**: no scheme, port or path, and no IP address beside a name or in
+    place of one (a server paired by its address is called by that address).
+  - **A batch is said by its id**, as the server's own log says it: never by its place, tags or note.
+  - **Bounded**: 100 000 characters, some thousand lines; past that the oldest lines go. It is one file in the
+    app's own storage, beside the state.
+- **The version** is the last line of the screen (`version 0.3.20-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 
@@ -130,8 +144,8 @@ in its own storage and talks to no other host.
 core/   the app's logic in plain Kotlin, no Android in it: names and rules shared with the server (Names), the
         index check (Mp4), the stored state (Store, Model), collecting (Collector), edits (Batches), the upload
         client (DropClient) and its orchestration (Uploader), the upload by itself (Auto), MSP and the blackbox
-        download (Msp, Blackbox), the temperature limit (Heat); in testFixtures a stand-in flight controller
-        (FakeFc) for both modules' tests
+        download (Msp, Blackbox), the temperature limit (Heat), the activity log and what it may not say
+        (ActivityLog, Scrub); in testFixtures a stand-in flight controller (FakeFc) for both modules' tests
 app/    the Android application: card access through the storage access framework (Cards), the flight
         controller's USB serial port (Quads), the collect, the upload, the upload by itself and the look-in on the
         server as WorkManager jobs (Workers), what the screen shows and asks for (Session, Screen)
@@ -161,9 +175,9 @@ phone without losing what it holds.
 - `:core:test`: the logic, and the client against the server (set `ACROSCOPE_PYTHON` to a Python that has
   acroscope's dependencies, else `.venv/bin/python` at the repo's root is used; without one those tests skip).
 - `:app:testDebugUnitTest`: the screen driven as a pilot drives it, under Robolectric, with stand-ins for the card,
-  the quad and the server (`ScreenTest`); the upload by itself (`AutoUploadTest`); the activity started with a link
-  and told of a plug (`MainActivityTest`); and the manifest's USB device filter, matched the way Android matches
-  one (`PluggedInTest`).
+  the quad and the server (`ScreenTest`); the upload by itself (`AutoUploadTest`); what the activity log holds of a
+  day's work (`SessionLogTest`); the activity started with a link and told of a plug (`MainActivityTest`); and the
+  manifest's USB device filter, matched the way Android matches one (`PluggedInTest`).
 - Only a phone can say: that Android offers the app on the plug, that the card in the reader is found and read
   (`SafCards`), that a flight controller's serial port opens and answers (`UsbSerial`; the protocol above it is
   tested against a stand-in controller), that the jobs survive leaving the app, how it feels in the hand. Also:

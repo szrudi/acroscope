@@ -2,6 +2,7 @@ package org.acroscope.companion
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,11 +68,23 @@ class Picked(val name: String, val modified: Long?, val open: () -> InputStream)
 /**
  * What the screen shows beyond the stored state, and what it can ask for. The slow things (reading the card,
  * talking to the server) run off the main thread here; the collect and the upload themselves are `collectNow` and
- * `uploadNow`, which a background job calls (see [Runner]) so they outlive the screen.
+ * `uploadNow`, which a background job calls (see [Runner]) so they outlive the screen. What happens here is said to
+ * the activity log ([Graph.log]): a card or a quad seen, a collect, an erase, a free, what the pilot switched.
  */
 class Session(private val g: Graph) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val batches = Batches(g.store)
+    private fun log(line: String) = g.log.say(line)
+    /** The card, the quad, its flash and the server's answer as the log last had them: each is said when it is other
+     *  than it was, not at every look. */
+    private var cardSaid: String? = null
+    private var quadSaid: String? = null
+    @Volatile private var flashSaid: Long? = null
+    @Volatile private var serverSaid: String? = null
+
+    /** The activity log as text to hand on: which app this is and on what phone, then its lines. */
+    fun logText(): String = g.log.text("acroscope companion ${BuildConfig.VERSION_NAME} on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
+        "${Build.MANUFACTURER} ${Build.MODEL}; times are the phone's, UTC${g.clock().offset.id.let { if (it == "Z") "" else it }}")
 
     val card = MutableStateFlow<CardView>(CardView.None)
     val quad = MutableStateFlow<QuadView>(QuadView.None)
@@ -160,6 +173,15 @@ class Session(private val g: Graph) {
         val now = see()
         if (plug && plugged(now) != plugged(card.value)) settle(collect, free)
         card.value = now
+        val line = when (now) {
+            CardView.None -> "the card is gone"
+            is CardView.Locked -> "card ${now.label}: not allowed yet"
+            is CardView.Unreadable -> "card ${now.label}: could not be read (${now.why})"
+            is CardView.Open -> "card ${now.label}: ${now.clips} new clip${if (now.clips == 1) "" else "s"} (${Format.bytes(now.bytes)}), ${now.collected} collected before, " +
+                "${now.done.size} the server has (${Format.bytes(now.doneBytes)}), ${if (now.writable) "changes allowed" else "read only"}"
+        }
+        if (line != cardSaid && (cardSaid != null || now !is CardView.None)) log(line)       // no card at the start is no news
+        cardSaid = line
         now
     }
 
@@ -187,7 +209,19 @@ class Session(private val g: Graph) {
     }
 
     /** Work out what the quad's line says and show it, in one step (see [seeing]). */
-    private fun showQuad(): QuadView = synchronized(seeing) { seeQuad().also { quad.value = it } }
+    private fun showQuad(): QuadView = synchronized(seeing) {
+        seeQuad().also { now ->
+            quad.value = now
+            val line = when (now) {
+                QuadView.None -> "the quad is gone"
+                is QuadView.Locked -> "quad ${now.name}: not allowed yet"
+                is QuadView.Ready -> "quad ${now.name}: ready"
+                is QuadView.Saved -> "quad ${now.name}: its log is saved, the erase is on offer"
+            }
+            if (line != quadSaid && (quadSaid != null || now !is QuadView.None)) log(line)
+            quadSaid = line
+        }
+    }
 
     private fun seeQuad(): QuadView = when (val s = g.quads.state()) {
         QuadState.None -> QuadView.None.also { letGo() }
@@ -218,6 +252,7 @@ class Session(private val g: Graph) {
     private fun forget() {
         heat.value = null
         flash.value = null
+        flashSaid = null
     }
 
     private fun unwatch() {
@@ -228,6 +263,7 @@ class Session(private val g: Graph) {
     /** The screen is there (`on`) or left: the quad's temperature and what is on its flash are read every few seconds
      *  while someone can see them. */
     fun watch(on: Boolean): Job {
+        if (watched.value != on) log(if (on) "the screen is there" else "the screen was left")
         watched.value = on
         away = !on
         watching?.cancel()
@@ -257,6 +293,10 @@ class Session(private val g: Graph) {
             val box = held?.line?.second ?: (watch ?: g.quads.open().let { it to Blackbox(it, g.clock) }.also { watch = it }).second
             heat.value = box.temp()
             flash.value = box.flash().takeIf { it.present }?.used
+            flash.value?.takeIf { it != flashSaid }?.let { used ->
+                flashSaid = used
+                log(if (used == 0L) "the quad's flash is empty" else "the quad's flash holds ${Format.bytes(used)} of log")
+            }
         } catch (e: Exception) {            // unplugged under the question, or held by another app: nothing to show
             unwatch()
             forget()
@@ -341,6 +381,7 @@ class Session(private val g: Graph) {
             if (free.value is Work.Running || (!collecting && collect.value is Work.Running) || !c.writable || c.done.isEmpty()) return null
             free.value = Work.Running("deleting ${c.done.size} clip${if (c.done.size == 1) "" else "s"} the server has from the card: keep it in", 0, 0)
         }
+        log("freeing the card${if (collecting) " by itself" else ", on the pilot's yes"}: ${c.done.size} clip${if (c.done.size == 1) "" else "s"} the server has (${Format.bytes(c.doneBytes)})")
         val done = try {
             val out = g.collector.free(g.cards.open(c.tree), c.done)
             val said = "deleted ${out.count} clip${if (out.count == 1) "" else "s"} (${Format.bytes(out.bytes)}) from the card"
@@ -349,6 +390,7 @@ class Session(private val g: Graph) {
         } catch (e: Exception) {
             Work.Finished("nothing was deleted: ${e.message ?: e.javaClass.simpleName}", false)
         }
+        log("freeing the card ended: ${done.message}")
         showCard(plug = false)
         return done
     }
@@ -399,7 +441,9 @@ class Session(private val g: Graph) {
     fun collectNow(tree: Uri?, stop: () -> Boolean): Work.Finished {
         val said = mutableListOf<String>()
         var ok = true
-        if (g.quads.state() is QuadState.Ready && held == null && erase.value !is Work.Running) {
+        val quad = g.quads.state() is QuadState.Ready && held == null && erase.value !is Work.Running
+        log("collect started: " + (listOfNotNull("the quad's log".takeIf { quad }, "the card's clips".takeIf { tree != null }).joinToString(" and ").ifEmpty { "nothing is there" }))
+        if (quad) {
             try {
                 said += wire.withLock {
                     unwatch()                       // the save opens the line itself, and keeps it for the erase while the screen is there
@@ -458,6 +502,7 @@ class Session(private val g: Graph) {
             }
         }
         val done = Work.Finished(said.joinToString("\n").ifEmpty { "nothing to collect" }, ok)
+        log("collect ended${if (ok) "" else ", not all of it well"}: ${done.message}")
         collect.value = done
         showCard(plug = false)
         showQuad()
@@ -468,17 +513,20 @@ class Session(private val g: Graph) {
     /** Uploading by itself, switched on or off; on, it starts as soon as the phone is on a network that costs nothing. */
     fun setAuto(on: Boolean) {
         g.store.update { it.copy(settings = it.settings.copy(autoUpload = on)) }
+        log("upload by itself switched ${if (on) "on" else "off"}")
         kick()
     }
 
     /** Erasing the quad's flash by itself, switched on or off: from the next save on. */
     fun setAutoErase(on: Boolean) {
         g.store.update { it.copy(settings = it.settings.copy(autoErase = on)) }
+        log("erase the quad by itself switched ${if (on) "on" else "off"}")
     }
 
     /** Freeing the card by itself at the end of Start, switched on or off. */
     fun setAutoFree(on: Boolean) {
         g.store.update { it.copy(settings = it.settings.copy(autoFree = on)) }
+        log("free the card by itself switched ${if (on) "on" else "off"}")
     }
 
     /** Ask for an unattended upload when one is wanted, and for a later look at what the server is still busy with. */
@@ -505,6 +553,7 @@ class Session(private val g: Graph) {
                 return "$name's flash is empty"
             }
             val item = try { g.collector.addLog(saved.file.name, null) { saved.file.inputStream() } } finally { saved.file.delete() }
+            log("log saved off $name and verified: as long as its flash said (${Format.bytes(item.size)}), and it starts like a log")
             synchronized(seeing) {
                 // still plugged in: one pulled as its log was being kept has a dead line, so an erase opens a new one,
                 // which finds it gone (or back, and checks its flash); its view is the unplug's
@@ -559,10 +608,12 @@ class Session(private val g: Graph) {
             if (h == null || !kept(h)) {                    // what it would stand on went first: no erase, and none offered
                 showQuad()
                 return Work.Finished("nothing was erased: " + if (h == null) "the quad or its saved log went first" else "the saved log was taken off the phone", false)
+                    .also { log("erase: ${it.message}") }
             }
             erase.value = Work.Running("erasing the quad's flash: keep it plugged in until this says it is done", 0, 0)
             h
         }
+        log("erasing the quad's flash, its saved log is ${h.log.name}")
         val name = (quad.value as? QuadView.Saved)?.name
         val done = try {
             wire.withLock {                                 // one hold of the line: leaving the screen cannot take it in between
@@ -579,6 +630,7 @@ class Session(private val g: Graph) {
         }
         letGo()
         if (done.ok) flash.value = 0L           // the erase ends on a flash that says it is empty
+        log("erase ended: ${done.message}")
         return done
     }
 
@@ -624,21 +676,27 @@ class Session(private val g: Graph) {
 
     fun addLogs(picked: List<Picked>) = scope.launch {
         val said = picked.map { p ->
-            try { "${g.collector.addLog(p.name, p.modified, p.open).name} added" } catch (e: Exception) { e.message ?: "${p.name}: could not be read" }
+            try { "${g.collector.addLog(p.name, p.modified, p.open).name} added" }
+            catch (e: Exception) { (e.message ?: "${p.name}: could not be read").also { log("a saved log was not added: $it") } }
         }
         note.value = said.joinToString("\n")
         kick()
     }
 
     fun pair(code: String) = scope.launch {
-        note.value = try {
-            "paired as ${g.uploader.pair(Pairing.parse(code))}"
+        val refused = try {
+            note.value = "paired as ${g.uploader.pair(Pairing.parse(code))}"
+            null
         } catch (e: IllegalArgumentException) {
-            e.message
+            e.message ?: "this is not a pairing code"
         } catch (e: DropException) {
             if (e.status == 401) "the server does not take this code: it was revoked, or it is another server's" else "the server refused: ${e.message}"
         } catch (e: IOException) {
             "the server did not answer: ${e.message}"
+        }
+        if (refused != null) {
+            note.value = refused
+            log("pairing failed: $refused")                 // one that took is said by the uploader, which knows the server's name
         }
         askServer()
     }
@@ -646,23 +704,32 @@ class Session(private val g: Graph) {
     /** How the handed-in batches are doing, and what a place and a tag may be called. Quiet when the server cannot be
      *  asked. */
     fun askServer() = scope.launch {
-        try { g.uploader.refresh() } catch (e: IOException) { }
+        // said when it changes, not at every look: that it could not be asked, and that it answers again
+        val answer = try { if (g.uploader.refresh()) "the server answers again" else null } catch (e: IOException) { "the server could not be asked: ${e.message}" }
+        if (answer != null && answer != serverSaid) {
+            if (serverSaid != null || !answer.endsWith("again")) log(answer)
+            serverSaid = answer
+        }
         g.uploader.labels().let { events.value = it.places; tags.value = it.tags }
         lookAtCard().join()                                 // a batch reported done may have freed clips on the card
     }
 
     fun retry(batch: String) = scope.launch {
-        try { g.uploader.retry(batch) } catch (e: IOException) { note.value = "could not ask the server to try again: ${e.message}" }
+        try { g.uploader.retry(batch) } catch (e: IOException) { note.value = "could not ask the server to try again: ${e.message}".also { log("batch $batch: $it") } }
     }
 
-    fun edit(batch: String, event: String, date: String, tags: List<String>? = null, note: String? = null): Boolean = change { batches.edit(batch, event, date, tags, note) }
+    fun edit(batch: String, event: String, date: String, tags: List<String>? = null, note: String? = null): Boolean =
+        change("batch $batch: its place, date, tags or note changed") { batches.edit(batch, event, date, tags, note) }
 
-    fun remove(batch: String, name: String): Boolean = change { batches.remove(batch, name) }
+    fun remove(batch: String, name: String): Boolean =
+        change("batch $batch: $name taken out by the pilot".takeIf { g.store.now.batch(batch)?.items?.any { it.name == name } == true }) { batches.remove(batch, name) }
 
-    fun discard(batch: String): Boolean = change { batches.discard(batch) }
+    fun discard(batch: String): Boolean = change("batch $batch: discarded by the pilot".takeIf { g.store.now.batch(batch) != null }) { batches.discard(batch) }
 
-    private fun change(what: () -> Unit): Boolean = try {
+    /** A pilot's change to a waiting batch, said to the log as `done` once it took (null: there was nothing to change). */
+    private fun change(done: String?, what: () -> Unit): Boolean = try {
         what()
+        done?.let(::log)
         lookAtCard()
         lookAtQuad()                                        // a saved log taken out takes its erase with it
         true

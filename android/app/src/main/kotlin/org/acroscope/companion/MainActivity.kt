@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
             Screen(graph, openCard = { tree.launch(it) }, pickLogs = { logs.launch(arrayOf("*/*")) },
                 beforeJob = { notify.launch(Manifest.permission.POST_NOTIFICATIONS) },   // the job's progress is a notification; it runs without one too
                 openStorage = { runCatching { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) } },
-                alarm = ::alarm)
+                alarm = ::alarm, share = ::share)
         }
     }
 
@@ -63,6 +63,12 @@ class MainActivity : ComponentActivity() {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         runCatching { getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300), -1)) }
         runCatching { tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700) }
+    }
+
+    /** A text (the activity log) to whichever app the pilot picks from the phone's own list: a mail, a chat, a note. */
+    internal fun share(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "acroscope companion: activity log").putExtra(Intent.EXTRA_TEXT, text)
+        runCatching { startActivity(Intent.createChooser(send, null)) }
     }
 
     override fun onNewIntent(intent: Intent) {

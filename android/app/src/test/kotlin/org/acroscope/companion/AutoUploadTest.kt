@@ -85,7 +85,9 @@ class AutoUploadTest {
     /** A job to its end, in this thread. One left waiting for what never comes is a failure here after 20 s, not a run
      *  that hangs (one blocked inside a call is not ended by this). */
     private fun <T> ended(job: suspend () -> T): T = runBlocking { withTimeout(20_000) { job() } }
-    private fun auto(phone: Phone = Phone()): Result = ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build().doWork() }
+    /** A run of the upload by itself, the first try as WorkManager counts them unless said otherwise. */
+    private fun auto(phone: Phone = Phone(), attempt: Int = 0): Result =
+        ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).setRunAttemptCount(attempt).build().doWork() }
     private fun follow(attempt: Int = 0): Result = runBlocking { TestListenableWorkerBuilder<FollowWorker>(context).setRunAttemptCount(attempt).build().doWork() }
     private fun notes() = shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.map { shadowOf(it).contentText.toString() }
     /** The notification under a number: 2 is an upload's progress while it runs, 102 what came of it, left to be read. */
@@ -292,6 +294,90 @@ class AutoUploadTest {
         assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
         assertEquals(emptyList(), notes())                                       // not left saying it uploads
         assertTrue("paused by the phone" in (w.session.upload.value as Work.Finished).message, w.session.upload.value.toString())
+    }
+
+    /** The activity log's lines, without their times. */
+    private fun logged() = w.graph.log.lines.value.map { it.substring(20) }
+
+    @Test
+    fun `the upload by itself says to the log that it started, on which try and with the screen where, that it is in the foreground, and how it ended`() {
+        val id = pending()
+        w.session.watched.value = true
+        val before = logged().size
+        assertEquals(Result.success(), auto(attempt = 2))
+        val lines = logged().drop(before)
+        assertEquals(listOf("upload by itself: started, try 3, the screen there", "upload by itself: in the foreground", "upload run: 1 batch waits, 176 B"), lines.take(3))
+        assertEquals(listOf("batch $id handed in: the server has it as pending", "upload run ended: everything is up, 1 batch handed in", "upload by itself: done"), lines.takeLast(3))
+    }
+
+    @Test
+    fun `a run in a pocket says so, and that it is to be tried again when the server is away`() {
+        pending()
+        w.drop.fail = IOException("Unable to resolve host \"drop.example.org\": No address associated with hostname")
+        val before = logged().size
+        assertEquals(Result.retry(), auto())
+        val lines = logged().drop(before)
+        assertEquals("upload by itself: started, try 1, the screen away", lines.first())
+        assertTrue(lines.none { "foreground" in it }, lines.toString())
+        assertEquals(listOf("upload run ended: the server could not be reached: Unable to resolve host \"drop.example.org\": No address associated with hostname", "upload by itself: to be tried again later"), lines.takeLast(2))
+    }
+
+    @Test
+    fun `refused the foreground, the job says so to the log, with the phone's words`() {
+        pending()
+        w.session.watched.value = true
+        assertEquals(Result.success(), auto(Phone(refuses = true)))
+        assertTrue("upload by itself: the phone refused it the foreground (the app is not in front)" in logged(), logged().toString())
+        assertTrue(logged().none { it.endsWith("in the foreground") }, logged().toString())
+    }
+
+    @Test
+    fun `what only the pilot can put right is said to the log as left for the pilot`() {
+        pending()
+        w.refused(401, "this door takes a paired device's token")
+        assertEquals(Result.success(), auto())
+        assertEquals(listOf("upload run ended: the server refused (401): this door takes a paired device's token", "upload by itself: left for the pilot to put right"), logged().takeLast(2))
+    }
+
+    @Test
+    fun `a job the phone stops says to the log why`() {
+        pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { notes().any { "VID00001.mov" in it } }
+            worker.stop(WorkInfo.STOP_REASON_DEVICE_STATE)
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        assertEquals(listOf("upload run ended: stopped, what went up stays", "upload by itself: stopped by the phone: the phone's state: Doze, battery saver or memory (4)"), logged().takeLast(2))
+    }
+
+    @Test
+    fun `the collect and the upload of a press say their start to the log too`() {
+        pending()
+        WorkRunner(context).collect(null)
+        until { collectEnded() }
+        assertTrue("collect job: started, try 1, the screen away" in logged(), logged().toString())
+        ended { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build().doWork() }
+        assertTrue("upload job: started, try 1, the screen away" in logged(), logged().toString())
+    }
+
+    @Test
+    fun `a look at the server that finds none says which try it was`() {
+        val id = pending()
+        auto()
+        w.drop.fail = IOException("timeout")
+        assertEquals(Result.retry(), follow(attempt = 3))
+        assertEquals("look at the server, try 4 of 25: it could not be asked: timeout", logged().last())
+        w.drop.fail = null
+        w.drop.statuses[id] = ServerStatus("done", clips = listOf("2026-12-12_001"))
+        follow()
+        assertEquals("the server says of batch $id: done (1 clip); the phone's copy of it is deleted", logged().last())
     }
 
     @Test
