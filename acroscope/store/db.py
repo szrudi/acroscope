@@ -1019,14 +1019,22 @@ class Db:
         return self.c.execute("UPDATE batches SET status = 'pending', retried = COALESCE(error, retried), error = NULL "
                               "WHERE id = ? AND status = 'failed'", (batch,)).rowcount == 1
 
-    def file_batch(self, batch: str, session: str, place: str | None = None) -> str:
+    def file_batch(self, batch: str, session: str, place: str | None = None, says: dict | None = None) -> str:
         """The session a run files the batch under: the one it has from a run before (a merge or a rename since
-        took it along), else `session`, the one its sidecar names, at `place`. Its date is that session's."""
-        if place and not self._said(batch):
-            self._say(batch, {"planned": place})
+        took it along), else `session`, the one its sidecar names, at `place`. Its date is that session's. `says` is
+        what its sidecar says of that session, kept for a session made for it after the sidecar is gone
+        (`batch_says`)."""
+        if (place or says) and not self._said(batch):
+            self._say(batch, {**({"planned": place} if place else {}), **({"says": says} if says else {})})
         self.c.execute("UPDATE batches SET session = COALESCE(session, ?) WHERE id = ?", (session, batch))
         self.c.execute("UPDATE batches SET date = substr(session, 1, 10) WHERE id = ?", (batch,))
         return self.c.execute("SELECT session FROM batches WHERE id = ?", (batch,)).fetchone()["session"]
+
+    def batch_says(self, batch: str) -> dict | None:
+        """What the batch's sidecar said of its session ({place, tags, note, made, day}, as `arrive` takes them), for
+        a session made for it later: a batch of clips too short to keep makes none, until one is brought back out of
+        the Bin. None for a batch filed before its words were kept."""
+        return self._said(batch).get("says")
 
     def fail_interrupted(self, error: str) -> list[str]:
         """The batches a run left running when the server stopped (a redeploy mid-ingest: the run was its child),

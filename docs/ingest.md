@@ -110,6 +110,9 @@ put together on the same day (`imported_at`), brings them up to date:
 The session comes with the first clip or log kept, its folders with the first clip: a batch of short clips makes
 none, nor does one whose clips all failed to encode.
 
+What such a batch said of its session is kept in its record. The session made when one of its clips is
+[brought back](bin.md#a-clip-too-short-to-keep) says it then.
+
 ## A log's way in
 
 1. Taken out of the inbox to the server's side of the batch, `originals/.ingest/<batch>/logs/`.

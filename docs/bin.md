@@ -60,7 +60,9 @@ It comes back the way its batch would have brought it:
 - compressed, its original kept;
 - numbered next in its day, not between the clips flown around it;
 - its batch's clip from then on;
-- into the session its batch is in, made if the batch made none.
+- into the session its batch is in, made if the batch made none:
+  - a session it makes says what its batch said of it, the place, the tags and the note;
+  - a session that is there keeps what it has.
 
 ## Housekeeping
 
