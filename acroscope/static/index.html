@@ -227,7 +227,8 @@
       --areas:"head video rail" "tabs video rail" "chips video rail" "list video rail" "list strip rail" "list read rail";
       --pad:0 calc(var(--gap) + var(--ir)) var(--ib) var(--il);          /* the rail keeps a gap to its edge, the column sits on its own */
       --edge:0 1px 0 0;                                                   /* the column's line, towards the picture */
-      --status:calc(var(--rail) + 2 * var(--gap) + var(--ir) + 4px) }     /* from the right edge to the readout's end */
+      --status:calc(var(--rail) + 2 * var(--gap) + var(--ir) + 4px);      /* from the right edge to the readout's end */
+      --pk-cols:var(--col) minmax(0, 1fr); --pk-areas:"month yh" "month year" "month ym" "month list" }   /* the picker: the month where the column is */
     body.phone { grid-template-columns:var(--cols); grid-template-rows:auto auto auto minmax(0, 1fr) auto auto; grid-template-areas:var(--areas); column-gap:var(--gap); padding:var(--pad) }
     body.phone main, body.phone .center { display:contents }   /* the header, the picture, the lists and the tabs: all parts of the one grid */
     body.phone::after { content:''; grid-area:1 / head / -1 / head; z-index:11; pointer-events:none; border:0 solid var(--line); border-width:var(--edge) }
@@ -264,6 +265,26 @@
     body.phone #sharebox > :last-child { padding-bottom:10px }
     body.phone #edId { display:none } body.phone #editor .row:first-child { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto minmax(0, 1fr) auto; gap:6px }   /* in, out and their two `now` on one line, the title under them */
     body.phone #editor input.t { width:auto; min-width:0; padding:5px 6px } body.phone #editor .row:first-child button { padding:6px 7px } body.phone #editor input.title { grid-column:1/-1; min-width:0 }
+    /* the session picker has the whole screen: the month under the session's button (which stays where it is, over it, and
+       closes it), the year across the top beside the month, that month's sessions under the year. The script puts the
+       picker under the header, which is beside it here: hence the !important */
+    body.phone #picker { top:0 !important; padding:0 var(--ir) var(--ib) var(--il) }
+    body.phone #picker:not([hidden]) { display:grid; grid-template-columns:var(--pk-cols); grid-template-rows:auto auto auto minmax(0, 1fr); grid-template-areas:var(--pk-areas) }
+    body.phone .pk-cal { display:contents }   /* its parts are the picker's own: the year's three beside the column, the month's four in it */
+    body.phone .pk-yh { grid-area:yh; margin:8px 12px 0 } body.phone .pk-year { grid-area:year; margin:6px 12px 0 } body.phone .pk-ym { grid-area:ym; margin:2px 12px 0 }
+    body.phone .pk-list { grid-area:list; min-height:0; padding:0 8px 8px }
+    body.phone :is(.pk-nav, .pk-dow, #pkGrid, #pkChips) { position:absolute; grid-area:month; left:10px; right:10px }   /* placed in the month's area, each at its own height */
+    body.phone .pk-nav { top:48px; height:36px } body.phone .pk-nav button { width:36px; height:36px } body.phone #pkMonth { font-size:15px; line-height:18px }
+    body.phone .pk-dow { top:90px } body.phone #pkGrid { top:108px; bottom:52px; grid-auto-rows:minmax(0, 1fr); gap:2px }
+    body.phone .pk-day { height:auto; min-height:0; gap:2px } body.phone #pkChips { bottom:6px; height:40px }
+    body.phone:has(#picker:not([hidden])) header #status { display:none }   /* the readout it is written beside is under the picker */
+    /* a session's form, alone beside the column: the date beside its heading and the note beside the place and the tags,
+       which leaves it the upper half of the screen, over the keyboard */
+    body.phone .pk-ed { grid-template-columns:auto minmax(0, 1fr) auto minmax(0, 1fr); margin-top:8px }
+    body.phone .pk-ed .hd { grid-column:1/3; grid-row:1 } body.phone .pk-ed label[for=pkDate] { grid-column:3; grid-row:1 } body.phone .pk-ed #pkDate { grid-column:4; grid-row:1 }
+    body.phone .pk-ed label[for=pkPlace], body.phone .pk-ed #pkPlace { grid-row:2 } body.phone .pk-ed label[for=pkTags], body.phone .pk-ed #pkTags { grid-row:3 }
+    body.phone .pk-ed label[for=pkNote] { grid-column:3; grid-row:2 } body.phone .pk-ed #pkNote { grid-column:4; grid-row:2/4; height:100% }
+    body.phone .pk-ed .known { grid-column:1/5; grid-row:4 } body.phone .pk-ed .row { grid-column:1/5; grid-row:5 } body.phone .pk-ed .err { grid-column:1/5; grid-row:6 }
     /* a question: over the top of the picture, where the keyboard it calls up leaves it in sight */
     body.phone #askbox { position:relative; inset:auto; grid-area:1 / video / -1 / video; align-self:start; border-top:0; border-bottom:1px solid var(--line) }
   }

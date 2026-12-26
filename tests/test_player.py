@@ -2034,6 +2034,100 @@ class PlayerTest(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
 
+    PICKER = """() => { const r = q => { const b = (typeof q === 'string' ? document.querySelector(q) : q).getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const s = document.getElementById('session'), sb = s.getBoundingClientRect(), list = document.getElementById('pkList');
+      return {picker: r('#picker'), head: r('header'), yh: r('#pkYearHead'), year: r('#pkYear'), ym: r('#pkYearMonths'), nav: r('.pk-nav'), prev: r('#pkPrev'), next: r('#pkNext'), dow: r('.pk-dow'),
+              grid: r('#pkGrid'), days: [...document.querySelectorAll('#pkGrid button.pk-day')].map(r), weeks: new Set([...document.querySelectorAll('#pkGrid .pk-day')].filter(d => d.offsetParent).map(d => Math.round(d.getBoundingClientRect().top))).size,
+              chips: r('#pkChips'), chip: r('.pk-chip'), list: r(list), rows: [...document.querySelectorAll('.pk-row')].map(r), sel: r('.pk-row.sel'), edit: r('.pk-edit'),
+              button: s.contains(document.elementFromPoint(sb.left + sb.width / 2, sb.top + sb.height / 2)), scrolled: [document.getElementById('picker').scrollTop, list.scrollTop],
+              widths: ['#pkList', '#pkGrid', '#pkYear', '.pk-nav', '.pk-dow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
+
+    def test_on_its_side_the_picker_has_the_screen(self):
+        """On its side the picker has the whole screen (under the header its calendar alone was taller than the panel:
+        the year off the top, 16 px of list). The month is in the column under the session's button, which stays
+        where it is and closes the picker; the year runs across the top beside it, the month's sessions are listed
+        under the year, and the places and tags are one row at the column's foot. Five weeks or six, a day is a
+        thumb's worth; the open session's row is in sight without the picker itself having scrolled."""
+        for s, weeks in (("2026-09-12-hall", 5), ("2026-08-30-older", 6)):
+            with self.subTest(session=s):
+                page = self.pick(s, LANDSCAPE)
+                b = page.evaluate(self.PICKER)
+                col = b["head"]
+                self.assertTrue(abs(b["picker"]["left"]) <= 1 and abs(b["picker"]["top"]) <= 1 and abs(b["picker"]["right"] - 927) <= 1 and abs(b["picker"]["bottom"] - 412) <= 1, b)
+                self.assertTrue(b["button"], b)                                                  # the session's button over it, to close it
+                self.assertEqual(b["weeks"], weeks, b)
+                for part in ("nav", "dow", "grid", "chips"):                                     # the month: in the column, under the button
+                    self.assertTrue(b[part]["left"] >= col["left"] and b[part]["right"] <= col["right"] and b[part]["top"] >= col["bottom"] and b[part]["bottom"] <= 412.5, (part, b))
+                self.assertTrue(b["nav"]["bottom"] <= b["dow"]["top"] and b["dow"]["bottom"] <= b["grid"]["top"] + 0.5 and b["grid"]["bottom"] <= b["chips"]["top"], b)
+                self.assertLessEqual(b["chips"]["height"], 50, b)                                # one row that scrolls
+                for d in b["days"]:                                                              # a day with a session: inside the month, a thumb's worth
+                    self.assertTrue(d["top"] >= b["grid"]["top"] - 0.5 and d["bottom"] <= b["grid"]["bottom"] + 0.5 and min(d["width"], d["height"]) >= 34, (d, b))
+                for k in ("prev", "next"):
+                    self.assertGreaterEqual(min(b[k]["width"], b[k]["height"]), 36, (k, b))
+                self.assertGreaterEqual(b["chip"]["height"], 36, b)
+                for part in ("yh", "year", "ym", "list"):                                        # the year and the list: beside the column
+                    self.assertTrue(b[part]["left"] >= col["right"] and b[part]["right"] <= 927.5 and b[part]["top"] >= 0, (part, b))
+                self.assertGreaterEqual(b["year"]["width"], 500, b)
+                self.assertTrue(b["yh"]["bottom"] <= b["year"]["top"] + 0.5 and b["year"]["bottom"] <= b["ym"]["top"] + 1 and b["ym"]["bottom"] <= b["list"]["top"] + 1, b)
+                self.assertTrue(b["list"]["height"] >= 230 and b["list"]["width"] >= 500 and 400 <= b["list"]["bottom"] <= 412.5, b)
+                self.assertTrue(all(r["left"] >= b["list"]["left"] and r["right"] <= b["list"]["right"] for r in b["rows"]), b)
+                self.assertTrue(b["sel"]["top"] >= b["list"]["top"] - 0.5 and b["sel"]["bottom"] <= b["list"]["bottom"] + 0.5, b)   # the open session's row, in sight
+                self.assertEqual(b["scrolled"][0], 0, b)                                         # by the list's own scroll
+                self.assertGreaterEqual(min(b["edit"]["width"], b["edit"]["height"]), 40, b)
+                for q, sw, cw in b["widths"]:
+                    self.assertLessEqual(sw, cw, (q, b))
+        page = self.pick("2026-09-12-hall", LANDSCAPE)
+        page.tap("#pkGrid button.pk-day >> nth=0")                                               # a day is pressed where it is drawn: the 5th's session under the mark
+        self.assertTrue(page.evaluate("() => document.querySelector('.pk-row.sel').dataset.s.startsWith('2026-09-05')"))
+        page.tap("#session")                                                                     # and the button closes it
+        self.assertTrue(page.evaluate("() => document.getElementById('picker').hidden"))
+        self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
+
+    def test_the_picker_follows_the_phone_as_it_turns(self):
+        """An open picker is laid out anew when the phone turns: under the header upright, over the whole screen on
+        its side, whichever way it was opened; on its side the status line is not written over it."""
+        page = self.pick("2026-09-12-hall", PHONE)
+        page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+        where = "() => ({top: document.getElementById('picker').getBoundingClientRect().top, head: document.querySelector('header').getBoundingClientRect().bottom, month: $('#pkMonth').textContent, " \
+                "status: getComputedStyle(document.getElementById('status')).display, hidden: document.getElementById('picker').hidden})"
+        for size, side in (((927, 412), True), ((412, 927), False), ((927, 412), True)):
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.wait_for_function("w => innerWidth === w", arg=size[0])
+            page.wait_for_timeout(100)
+            w = page.evaluate(where)
+            with self.subTest(size=size):
+                self.assertEqual((w["month"], w["hidden"]), ("September 2026", False), w)
+                if side:
+                    self.assertEqual((w["top"], w["status"]), (0, "none"), w)
+                else:
+                    self.assertAlmostEqual(w["top"], w["head"], delta=1.5, msg=w)
+                    self.assertNotEqual(w["status"], "none", w)
+
+    def test_on_its_side_the_form_is_the_upper_half(self):
+        """A session's form on its side: alone beside the column (the year, the list and the month go, as upright), the
+        date beside its heading and the note beside the place and the tags, so that it ends above the middle of the
+        screen's lower half, where a keyboard comes up. Its fields and buttons fit; cancel brings the picker back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s, LANDSCAPE)
+        page.tap(f".pk-row[data-s='{s}'] .pk-edit")
+        box = page.evaluate("""() => { const r = e => e.getBoundingClientRect().toJSON(), ed = document.querySelector('.pk-ed');
+            return {month: document.getElementById('pkGrid').getBoundingClientRect().height, year: document.getElementById('pkYear').getBoundingClientRect().height, ed: r(ed), head: r(document.querySelector('header')),
+                    parts: [...ed.querySelectorAll('input, textarea, button')].map(e => ({id: e.id, ...r(e)})), w: [ed.scrollWidth, ed.clientWidth], focus: document.activeElement.id}; }""")
+        ed = box["ed"]
+        self.assertEqual((box["month"], box["year"]), (0, 0), box)
+        self.assertTrue(ed["left"] >= box["head"]["right"] and ed["right"] <= 927.5 and 0 <= ed["top"] <= 12, box)
+        self.assertLessEqual(ed["bottom"], 412 * 0.62, box)
+        self.assertLessEqual(box["w"][0], box["w"][1], box)
+        for part in box["parts"]:
+            self.assertTrue(part["left"] >= ed["left"] and part["right"] <= ed["right"] and part["top"] >= ed["top"] and part["bottom"] <= ed["bottom"], part)
+        for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == field)["width"], 180, field)
+        for button in ("pkSave", "pkCancel", "pkRename"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
+        self.assertEqual(box["focus"], "pkPlace", box)                                       # as upright: the place is what is typed first
+        page.tap("#pkCancel")
+        self.assertTrue(page.is_visible("#pkGrid") and page.is_visible("#pkYear") and page.is_visible(f".pk-row[data-s='{s}']"))
+
     def test_the_form_on_the_phone(self):
         """On the phone the form has the picker to itself, right under the header wherever its row was in the list:
         the keyboard takes the lower half of the screen. Its fields and buttons fit the width; cancel brings the
