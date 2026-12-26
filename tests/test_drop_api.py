@@ -63,7 +63,7 @@ class DropApiTest(unittest.TestCase):
         (cls.data / "videos").mkdir(parents=True)
         cls.port = free_port()
         cls.env = dict(os.environ, ACROSCOPE_DB=str(cls.root / "t.db"), ACROSCOPE_DATA=str(cls.data), ACROSCOPE_CACHE=str(cls.root / "cache"),
-                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
+                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_PREP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
                        ACROSCOPE_DROP_URL="https://drop.example.org/")
         (cls.root / "fonts").mkdir()
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],
@@ -693,6 +693,43 @@ class DropApiTest(unittest.TestCase):
         r = self.cli("inbox", "--json")
         self.assertEqual(next(x for x in json.loads(r.stdout) if x["id"] == b)["device"], self.dev["id"])
 
+    def test_a_staged_log_is_decoded_ahead_and_ingest_takes_it(self):
+        """#112: a log that is here whole is decoded before its batch is committed (the child the server's turn
+        runs), the commit leaves what was prepared where it is, and ingest takes it instead of decoding. With the
+        real decoder, through the CLI's children."""
+        b = batch_id()
+        name = "BTFL_BLACKBOX_LOG_OTTO_20261022_190000_BETAFPVG473_V2.bbl"
+        sidecar = json.dumps({"date": "2026-10-01", "session": "park"}).encode()      # a name the class's sessions have: the recent events stay what they are
+        prep, arms = self.root / "cache" / "prep" / self.dev["id"] / b, self.root / "cache" / "arms" / name[:-4]
+        up = self.c.create(b, name, len(LOG))
+        self.c.patch(up, 0, LOG[:100])
+        r = self.cli("prepare", self.dev["id"], b, name)
+        self.assertEqual((r.returncode, json.loads(r.stdout or "null")), (0, {"batch": b, "name": name, "prepared": False}), r.stderr)   # not here whole
+        self.assertFalse(prep.exists())
+        self.c.patch(up, 100, LOG[100:])
+        far = subprocess.run([sys.executable, "-m", "acroscope.cli", "prepare", self.dev["id"], b, name], env=dict(self.env, ACROSCOPE_URL=self.url),
+                             capture_output=True, text=True)
+        self.assertEqual((far.returncode, far.stdout), (1, ""))              # not from a client, and not through the server
+        self.assertIn("on the server", far.stderr)
+        self.assertFalse(prep.exists())
+        r = self.cli("prepare", self.dev["id"], b, name)
+        self.assertEqual((r.returncode, json.loads(r.stdout or "null")), (0, {"batch": b, "name": name, "prepared": True}), r.stderr)
+        idx = json.loads((prep / name / "arms" / "arms.json").read_text())
+        self.assertEqual((idx["file"], [a["index"] for a in idx["arms"]]), (name, [1]))
+        written = (prep / name / "arms" / "arms.json").stat().st_mtime_ns
+        self.assertFalse((arms / "arms.json").exists())                      # nothing in the cache's own arms yet
+        self.c.upload(b, "import.json", sidecar)
+        self.assertEqual(self.c.commit(b, {name: len(LOG), "import.json": len(sidecar)})["status"], "pending")
+        self.assertTrue((prep / name / "prep.json").is_file())               # the commit leaves it
+        r = self.cli("ingest", b)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{b}: {name}: decoded ahead", r.stderr)
+        self.assertEqual(json.loads((arms / "arms.json").read_text()), idx)
+        self.assertEqual((arms / "arms.json").stat().st_mtime_ns, written)   # the very file: not decoded a second time
+        self.assertFalse(prep.exists())
+        self.assertEqual(self.db.load("2026-10-01-park")["blackbox"], [name])
+        self.assertEqual((self.data / "blackbox" / name).read_bytes(), LOG)
+
 
 class InProcessTest(unittest.TestCase):
     """The server in this process, so that its patience and its disk can be set."""
@@ -703,6 +740,7 @@ class InProcessTest(unittest.TestCase):
         db = Db(self.root / "t.db")
         self.dev = db.add_device("phone")
         for p in (mock.patch.object(ingest, "INBOX_DIR", self.root / "data" / "inbox"), mock.patch.object(drop, "DROP_DIR", self.root / "data" / "drop"),
+                  mock.patch.object(drop, "CACHE_DIR", self.root / "cache"),
                   mock.patch.object(drop, "DROP_MIN_FREE", 0), mock.patch.object(sessions, "_store", db), mock.patch.object(sessions, "SERVER_URL", ""),
                   mock.patch.object(routes, "STALL", 1.5), mock.patch.object(server.Handler, "log_message", lambda *a: None)):
             p.start()

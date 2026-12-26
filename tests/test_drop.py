@@ -34,6 +34,7 @@ class _Drop(unittest.TestCase):
         self.inbox, self.staging = root / "data" / "inbox", root / "data" / "drop"
         self.db = Db(root / "t.db")
         for p in (mock.patch.object(ingest, "INBOX_DIR", self.inbox), mock.patch.object(drop, "DROP_DIR", self.staging),
+                  mock.patch.object(drop, "CACHE_DIR", root / "cache"),          # what is prepared for a staged file is kept there
                   mock.patch.object(drop, "DROP_MIN_FREE", 0), mock.patch.object(sessions, "_store", self.db),
                   mock.patch.object(sessions, "SERVER_URL", "")):
             p.start()

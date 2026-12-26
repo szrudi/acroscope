@@ -2,8 +2,9 @@
 client names sessions, clips and logs, never a path here) runs in a child process, at once or as a job the client
 polls. Decoding and the OSD reader are pure Python for seconds, so they run in a child too, never in a thread that
 would hold the GIL against every request; ffprobe is a subprocess, so a thread is fine. And the background: the data
-dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s, housekeeping once a day. (The OSD
-tab's look, osd_probe, runs its child from the handler's module, beside the request checks it shares with it.)
+dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s and after them one staged log
+decoded ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_probe, runs its child from the
+handler's module, beside the request checks it shares with it.)
 """
 import os
 import subprocess
@@ -13,7 +14,7 @@ import time
 import uuid
 
 from .. import ingest
-from ..ingest import trash
+from ..ingest import prepare, trash
 from ..sources import blackbox
 from ..store import sessions
 
@@ -46,13 +47,14 @@ def _background(key: str, fn):
     threading.Thread(target=run, name=key, daemon=True).start()
 
 
-def _cli(*args: str, said: bool = False) -> int:
+def _cli(*args: str, said: bool = False, timeout: float | None = None) -> int:
     """Run an acroscope CLI command in a child process. Decoding is pure Python and would hold the GIL for
     30 s per file inside this server; a child process keeps requests responsive and uses another core. With
-    `said`, what the child says on stderr goes into the server's log. Its exit code."""
+    `said`, what the child says on stderr goes into the server's log. Its exit code. With `timeout`, a child still
+    running after that many seconds is killed, and subprocess.TimeoutExpired raised."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
     return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
-                          stderr=None if said else subprocess.DEVNULL, env=env).returncode
+                          stderr=None if said else subprocess.DEVNULL, env=env, timeout=timeout).returncode
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -221,9 +223,65 @@ def ingest_pending() -> None:
         _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last
 
 
+PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
+_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
+_no_room = False                 # a log was held back for the cache's disk being short of room: said once, not every turn
+
+
+def prepare_staged() -> bool:
+    """One staged log that is here whole decoded in a child, before its batch is committed (ingest.prepare): one a
+    turn, so a batch committed meanwhile waits a log's decode at most, and that no longer than PREPARE_TIMEOUT. True
+    when a child ran.
+
+    A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
+    a server started later does not try it either; one that left nothing at all is not started again by this
+    server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room (the child
+    asks too: the disk can fill between the two), and tried when there is room again."""
+    global _no_room
+    for f in prepare.waiting():
+        key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
+        if key in _prepared:
+            continue
+        if not prepare.room():
+            if not _no_room:
+                print("prepare: the cache's disk is short of room, no staged log is decoded ahead", flush=True)
+            _no_room = True
+            return False
+        _no_room = False
+        _prepared.add(key)
+        print(f"prepare {f['batch']}/{f['name']}", flush=True)
+        try:
+            code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=PREPARE_TIMEOUT)
+            why = f"the decode ended with {code}" if code else None
+        except subprocess.TimeoutExpired:
+            why = f"the decode took over {PREPARE_TIMEOUT} s"
+        if why:
+            print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
+            prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
+        elif not prepare.room():
+            _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
+        return True
+    _no_room = False                                # nothing is held back any more: the next one that is, is said
+    return False
+
+
+def inbox_turn() -> None:
+    """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving,
+    and after a log was decoded the complete batches again: one committed meanwhile does not wait a turn more.
+    Neither's failure stops the other, or the loop."""
+    def step(what: str, do):
+        try:
+            return do()
+        except Exception as e:  # noqa: BLE001
+            print(f"{what}: {type(e).__name__}: {e}", flush=True)
+    step("ingest", ingest_pending)
+    if step("prepare", prepare_staged):
+        step("ingest", ingest_pending)
+
+
 def background_scans():
-    """Every INBOX_EVERY s: ingest complete batches. Every SCAN_EVERY s: walk the data dir. Once a day: originals
-    past retention go, the database is backed up into the data dir."""
+    """Every INBOX_EVERY s: ingest complete batches, prepare one staged file. Every SCAN_EVERY s: walk the data dir.
+    Once a day: originals past retention go, the database is backed up into the data dir."""
     def run():
         first_start()
         last_scan, last_day = 0.0, None
@@ -233,10 +291,7 @@ def background_scans():
                 scan_all()
                 print(f"scan done in {time.time() - t:.0f} s", flush=True)
                 last_scan = time.time()
-            try:
-                ingest_pending()
-            except Exception as e:  # noqa: BLE001
-                print(f"ingest: {type(e).__name__}: {e}", flush=True)
+            inbox_turn()
             day = time.strftime("%Y-%m-%d")
             if day != last_day:
                 _cli("housekeeping")

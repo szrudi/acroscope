@@ -15,8 +15,9 @@ re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
 beside the encodes, so a clip that fails does not keep them out. (A log is taken to root's side of the batch,
 linked into blackbox/ under the name it gets there, recorded, and then let go of on root's side: a run that stops
-on one leaves it where the retry finds it, and a row never names a log that is not there.) With a log in the
-session, each clip is automatched
+on one leaves it where the retry finds it, and a row never names a log that is not there. A log of a batch from the
+drop may have been decoded while the batch was still arriving: its arms are taken instead, see prepare.) With a log
+in the session, each clip is automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
 log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
@@ -48,7 +49,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock, drop, encode, intake, repair
+from . import clock, drop, encode, intake, prepare, repair
 from ..sources import blackbox, osd, video
 from ..store import db as dbmod, sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
@@ -298,6 +299,14 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = list(dict.fromkeys(f for s, f in done_clips.items() if s.lower().endswith(".bbl")))   # an earlier attempt took these, each once
+        device = (db.batch(batch) or {}).get("device")                   # a batch from the drop: a log of it may be decoded already
+
+        def ahead(step, *args):
+            """What was prepared is a cache: whatever goes wrong with it is said, and the batch goes on as without it."""
+            try:
+                return step(device, batch, *args)
+            except Exception as e:  # noqa: BLE001
+                log(f"{batch}: what was prepared is left aside: {type(e).__name__}: {e}")
 
         logged = dict(done_clips)                                        # the batch's record, kept up as this run adds to it
 
@@ -321,10 +330,15 @@ def process_batch(batch: str, log=print) -> dict:
             f.unlink()
             if kept not in attached:
                 attached.append(kept)
+            # after the log's record, and its name here let go: nothing about what was prepared costs a batch its log
+            if device and ahead(prepare.adopt, name, BLACKBOX_DIR / kept):
+                log(f"{batch}: {kept}: decoded ahead")
         for name, f in held.items():                 # what a run before this one stopped on, first
             keep(name, f)
         for f in logs:                               # one at a time, each out of the push user's reach first: a log that
             keep(f.name, intake._take(f, work / "logs" / f.name))        # is refused leaves the ones before it in
+        if device:
+            ahead(prepare.clear)                                         # taken or not: nothing after this looks for it
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now

@@ -97,6 +97,10 @@ The commit's time is kept on the batch as `committed_at`:
   writes its own.
 - A device is not told it.
 
+A staged log that is here whole is decoded before the commit, in the server's own turn and never in a request:
+see [Before the commit](ingest.md#before-the-commit). The staged file is only read, and what was decoded is kept in
+the cache, not in the staging.
+
 ## What a device may do
 
 A device is trusted like the push user, no further:

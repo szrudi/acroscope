@@ -104,6 +104,9 @@ The frames, probes, OSD readings and proxies are filed under the clip's session.
 clip move and a merge take them along, never over what is already there. Decoded arms are filed by the log's name
 and stay where they are.
 
+`prep/<device>/<batch>/<name>/` holds the arms of a log decoded while its batch was still arriving through the
+drop, until ingest takes them or their batch goes: see [Before the commit](ingest.md#before-the-commit).
+
 ## Settings
 
 All of them are environment variables.
@@ -118,6 +121,7 @@ All of them are environment variables.
 | `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
 | `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files | 5 GB |
+| `ACROSCOPE_PREP_MIN_FREE` | bytes the cache's disk keeps free of what is decoded [before a commit](ingest.md#before-the-commit) | 1 GB |
 | `ACROSCOPE_SHARES` | the folder the share bundles are written to | `shares/` in the data dir |
 | `ACROSCOPE_SHARE_URL` | the public base URL a share's link is printed with | `share` prints no link |
 | `ACROSCOPE_SHARE_PUSH` | a command run after a bundle is rendered ([Where a share is served](sharing.md#where-a-share-is-served)) | nothing is pushed |
