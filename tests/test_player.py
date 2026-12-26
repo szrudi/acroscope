@@ -390,6 +390,82 @@ class PlayerTest(unittest.TestCase):
                 page.wait_for_selector("#moments .m .act button", state="attached")
                 self.assertTrue(all(r["act"] > 20 and not r["on"] for r in page.evaluate(rows)), page.evaluate(rows))
 
+    # a form that has the column: its box against the column's and the picture's, what it holds against itself
+    FORM = """q => { const r = e => { const b = e.getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const f = document.querySelector(q), hit = e => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
+      return {form: r(f), video: r(v), strip: r(strip), w: [f.scrollWidth, f.clientWidth], h: [f.scrollHeight, f.clientHeight], focus: document.activeElement.tagName,
+              buttons: [...f.querySelectorAll('button')].filter(b => b.offsetParent).map(b => ({text: b.textContent, hit: hit(b), ...r(b)})),
+              fields: [...f.querySelectorAll('input:not([type=checkbox]), textarea, select')].filter(e => e.offsetParent).map(e => ({id: e.id, ...r(e)})), seen: hit(v) && hit(strip)}; }"""
+
+    def in_the_column(self, b):
+        f = b["form"]
+        self.assertTrue(abs(f["left"]) <= 1 and f["top"] <= 1 and f["bottom"] >= 400 and f["bottom"] <= 412.5 and f["width"] >= 280, b)   # the column, top to bottom
+        self.assertLessEqual(f["right"], b["video"]["left"], b)                             # beside the picture, not over it
+        self.assertTrue(b["seen"] and b["strip"]["right"] > b["strip"]["left"] + 400, b)    # the picture and the strip stay in sight
+        self.assertLessEqual(b["w"][0], b["w"][1], b)                                       # nothing spills sideways
+        for part in b["fields"] + b["buttons"]:
+            self.assertTrue(part["left"] >= f["left"] and part["right"] <= f["right"] + 0.5, (part, b))
+
+    def test_on_its_side_a_form_takes_the_column(self):
+        """A moment's form and the share panel take the column's place (as a sheet over the bottom they covered the
+        picture, the strip and the buttons, 243 px of the 412): the picture and the strip stay in sight for in, out
+        and now, and save and cancel stay at the bottom of the column however many tags there are. The form does not
+        call the keyboard up, which would cover the tags; a tap on the title does. Upright it opens on the title."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; }")
+        page.tap(".mctl [data-act=tag]")
+        page.wait_for_selector("#editor.open")
+        b = page.evaluate(self.FORM, "#editor")
+        self.in_the_column(b)
+        self.assertNotIn(b["focus"], ("INPUT", "TEXTAREA"), b)                              # no keyboard until a field is tapped
+        self.assertEqual([x["text"] for x in b["buttons"]], ["now", "now", "save", "cancel"])
+        self.assertTrue(all(x["hit"] and x["height"] >= 30 for x in b["buttons"]), b)
+        self.assertTrue(all(x["width"] >= 60 for x in b["fields"]), b)
+        page.evaluate("() => { v.currentTime = 4.25; }")
+        page.tap("#editor .row:first-child button >> nth=1")                                # out: now, read off the picture beside it
+        self.assertEqual(page.input_value("#edOut"), page.evaluate("() => fmt(4.25)"))
+        page.evaluate("""() => { $('#edTags').insertAdjacentHTML('afterbegin', Array.from({length: 60}, (_, i) => `<span class="chip">tag-${i}</span>`).join('')) }""")
+        b = page.evaluate(self.FORM, "#editor")                                             # more tags than the column is tall: the form scrolls,
+        self.in_the_column(b)
+        self.assertGreater(b["h"][0], b["h"][1], b)
+        for x in b["buttons"][-2:]:                                                         # save and cancel stay where they were
+            self.assertTrue(x["hit"] and 360 <= x["top"] and x["bottom"] <= 412.5, (x, b))
+        page.tap("#edTitle")
+        self.assertEqual(page.evaluate("() => document.activeElement.id"), "edTitle")
+        page.tap("#editor button:text-is('cancel')")
+        page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        page.tap("#moments .m[data-id=m01] .ttl")                                           # the share panel, from the moment's own buttons
+        page.tap("#moments .m.on [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        page.wait_for_selector("#shThumbs img")
+        b = page.evaluate(self.FORM, "#sharebox")
+        self.in_the_column(b)
+        publish = next(x for x in b["buttons"] if x["text"] == "publish")
+        self.assertTrue(publish["hit"] and publish["bottom"] <= 412.5 and publish["top"] >= 300, b)   # at the bottom of the column, whatever is above
+        upright = self.open(self.SHARE, PHONE)
+        upright.tap(".mctl [data-act=tag]")
+        upright.wait_for_selector("#editor.open")
+        self.assertEqual(upright.evaluate("() => document.activeElement.id"), "edTitle")
+
+    def test_on_its_side_a_question_is_asked_over_the_picture(self):
+        """A question (a clip's new session, a name) is asked at the top of the picture, beside the column: along the
+        bottom edge the keyboard it calls up would cover it."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.evaluate("() => { window.__said = ask('move 001 to which session?', '2026-10-04-share'); }")
+        page.wait_for_selector("#askbox.open")
+        b = page.evaluate(self.FORM, "#askbox")
+        f, v = b["form"], b["video"]
+        self.assertTrue(f["top"] <= v["top"] + 1 and f["bottom"] <= 0.4 * 412, b)           # the top of the screen
+        self.assertTrue(f["left"] >= v["left"] - 1 and f["right"] <= v["right"] + 1 and f["width"] >= 400, b)   # over the picture, not the column
+        self.assertLessEqual(b["w"][0], b["w"][1], b)
+        self.assertEqual(b["focus"], "INPUT", b)                                            # a question is for typing
+        self.assertTrue(all(x["hit"] and x["left"] >= f["left"] and x["right"] <= f["right"] for x in b["buttons"]) and len(b["buttons"]) == 2, b)
+        self.assertGreaterEqual(b["fields"][0]["width"], 160, b)
+        page.tap("#askCancel")
+        self.assertIsNone(page.evaluate("() => window.__said"))
+        self.assertFalse(page.is_visible("#askbox"))
+
     def test_the_inbox_says_what_became_of_a_batch_since(self):
         """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab
         says them, the clips by the names they came in under."""

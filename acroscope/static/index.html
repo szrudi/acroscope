@@ -257,6 +257,15 @@
     body.phone .mctl button { padding:0; min-height:0; font-size:13px }
     body.phone .mctl [data-act=sticks] { order:1 } body.phone .mctl [data-act=loop] { order:2 } body.phone .mctl [data-act=in] { order:3 } body.phone .mctl [data-act=out] { order:4 }
     body.phone .mctl [data-act=tag] { order:5 } body.phone .mctl [data-act=prev] { order:6 } body.phone .mctl [data-act=next] { order:7 }
+    /* a moment's form and the share panel take the column's place: the picture and the strip stay in sight for in, out and now;
+       what saves or publishes stays at the bottom of the column however long the form is */
+    body.phone #editor, body.phone #sharebox { position:relative; inset:auto; grid-area:1 / head / -1 / head; max-height:none; z-index:10; border:0; border-radius:0; padding:10px 10px 0 }
+    body.phone #editor > .row:last-child, body.phone #sharebox > .row:has(#shPublish) { position:sticky; bottom:0; margin-top:auto; padding:8px 0 10px; background:var(--panel) }
+    body.phone #sharebox > :last-child { padding-bottom:10px }
+    body.phone #edId { display:none } body.phone #editor .row:first-child { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto minmax(0, 1fr) auto; gap:6px }   /* in, out and their two `now` on one line, the title under them */
+    body.phone #editor input.t { width:auto; min-width:0; padding:5px 6px } body.phone #editor .row:first-child button { padding:6px 7px } body.phone #editor input.title { grid-column:1/-1; min-width:0 }
+    /* a question: over the top of the picture, where the keyboard it calls up leaves it in sight */
+    body.phone #askbox { position:relative; inset:auto; grid-area:1 / video / -1 / video; align-self:start; border-top:0; border-bottom:1px solid var(--line) }
   }
   @media (pointer: coarse) {
     .clip { padding:12px 14px } .m { padding:10px 12px } .arm { padding:7px 12px 7px 18px; font-size:13px }
@@ -1188,7 +1197,8 @@ function openEditor(m) {
   const loose = [...tags].filter(t => !tagDef(t)); if (loose.length) h += `<span class="cat">other</span>` + loose.map(chip).join('');
   $('#edTags').innerHTML = h + ' <input id="edTagFree" placeholder="+tag" style="width:80px">';
   $('#edTags').querySelectorAll('.chip').forEach(c => c.onclick = () => c.classList.toggle('on'));
-  $('#edTitle').focus(); drawStrip();
+  if (!onSide()) $('#edTitle').focus();   // on its side the keyboard would cover the tags: the title is typed once it is tapped
+  drawStrip();
 }
 function closeEditor() { ed = null; $('#editor').classList.remove('open'); drawStrip(); }
 function setIn() { $('#edIn').value = fmt(v.currentTime); drawStrip(); }
@@ -1341,6 +1351,8 @@ document.querySelectorAll('.mctl button').forEach(b => b.onclick = () => {
 
 // ---- the phone layout: one pane at a time under the video, chosen from the tab bar at the bottom
 const phoneQuery = matchMedia('(max-width: 1000px)');
+const sideQuery = matchMedia('(orientation: landscape) and (max-height: 520px)');   // the phone on its side, in the stylesheet's own words
+const onSide = () => phoneQuery.matches && sideQuery.matches;
 function setPhone() {
   document.body.classList.toggle('phone', phoneQuery.matches);
   if (phoneQuery.matches && !document.body.dataset.tab) showMTab(localStorage.getItem('acro.mtab') || 'moments');
