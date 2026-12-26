@@ -512,7 +512,7 @@ class PlayerTest(unittest.TestCase):
         upright.evaluate("() => window.__release()")
         self.assertTrue(upright.evaluate("() => document.body.classList.contains('hide-head')"))
         self.assertEqual(upright.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 0)
-        upright.evaluate(drag, ["#strip", 260])
+        upright.evaluate(drag, ["header", 260])
         self.assertFalse(upright.evaluate("() => document.getElementById('ptr').classList.contains('on')"))
 
     def test_the_inbox_says_what_became_of_a_batch_since(self):
@@ -2125,6 +2125,11 @@ class PlayerTest(unittest.TestCase):
                 self.assertGreaterEqual(min(b["edit"]["width"], b["edit"]["height"]), 40, b)
                 for q, sw, cw in b["widths"]:
                     self.assertLessEqual(sw, cw, (q, b))
+        short = self.pick("2026-08-30-older", {"viewport": {"width": 640, "height": 320}, "is_mobile": True, "has_touch": True})
+        b = short.evaluate(self.PICKER)                                                          # a shorter phone: six weeks share what there is, over the chips
+        self.assertEqual(b["weeks"], 6, b)
+        self.assertTrue(all(d["bottom"] <= b["grid"]["bottom"] + 0.5 for d in b["days"]) and b["grid"]["bottom"] <= b["chips"]["top"] and b["chips"]["bottom"] <= 320.5, b)
+        self.assertEqual(b["scrolled"][0], 0, b)
         page = self.pick("2026-09-12-hall", LANDSCAPE)
         page.tap("#pkGrid button.pk-day >> nth=0")                                               # a day is pressed where it is drawn: the 5th's session under the mark
         self.assertTrue(page.evaluate("() => document.querySelector('.pk-row.sel').dataset.s.startsWith('2026-09-05')"))
@@ -2169,8 +2174,11 @@ class PlayerTest(unittest.TestCase):
         self.assertLessEqual(box["w"][0], box["w"][1], box)
         for part in box["parts"]:
             self.assertTrue(part["left"] >= ed["left"] and part["right"] <= ed["right"] and part["top"] >= ed["top"] and part["bottom"] <= ed["bottom"], part)
+        width = {p["id"]: p["width"] for p in box["parts"]}
         for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
-            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == field)["width"], 180, field)
+            self.assertGreaterEqual(width[field], 180, field)
+        self.assertAlmostEqual(width["pkPlace"], width["pkNote"], delta=12, msg=box)         # two halves alike
+        self.assertAlmostEqual(width["pkDate"], width["pkNote"], delta=1, msg=box)
         for button in ("pkSave", "pkCancel", "pkRename"):
             self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
         self.assertEqual(box["focus"], "pkPlace", box)                                       # as upright: the place is what is typed first

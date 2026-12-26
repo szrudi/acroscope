@@ -272,11 +272,11 @@
     body.phone #picker:not([hidden]) { display:grid; grid-template-columns:var(--pk-cols); grid-template-rows:auto auto auto minmax(0, 1fr); grid-template-areas:var(--pk-areas) }
     body.phone .pk-cal { display:contents }   /* its parts are the picker's own: the year's three beside the column, the month's four in it */
     body.phone .pk-yh { grid-area:yh; margin:8px 12px 0 } body.phone .pk-year { grid-area:year; margin:6px 12px 0 } body.phone .pk-ym { grid-area:ym; margin:2px 12px 0 }
-    body.phone .pk-list { grid-area:list; min-height:0; padding:0 8px 8px }
+    body.phone .pk-list { grid-area:list; padding:0 8px 8px }
     body.phone :is(.pk-nav, .pk-dow, #pkGrid, #pkChips) { position:absolute; grid-area:month; left:10px; right:10px }   /* placed in the month's area, each at its own height */
     body.phone .pk-nav { top:48px; height:36px } body.phone .pk-nav button { width:36px; height:36px } body.phone #pkMonth { font-size:15px; line-height:18px }
-    body.phone .pk-dow { top:90px } body.phone #pkGrid { top:108px; bottom:52px; grid-auto-rows:minmax(0, 1fr); gap:2px }
-    body.phone .pk-day { height:auto; min-height:0; gap:2px } body.phone #pkChips { bottom:6px; height:40px }
+    body.phone .pk-dow { top:90px } body.phone #pkGrid { top:108px; bottom:52px; grid-auto-rows:minmax(0, 1fr); gap:2px }   /* the weeks share the height there is, on a short screen too */
+    body.phone .pk-day { height:auto; gap:2px } body.phone #pkChips { bottom:6px; height:40px }
     body.phone:has(#picker:not([hidden])) header #status { display:none }   /* the readout it is written beside is under the picker */
     /* a session's form, alone beside the column: the date beside its heading and the note beside the place and the tags,
        which leaves it the upper half of the screen, over the keyboard */
