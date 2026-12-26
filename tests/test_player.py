@@ -474,6 +474,61 @@ class PlayerTest(unittest.TestCase):
         self.assertIsNone(page.evaluate("() => window.__said"))
         self.assertFalse(page.is_visible("#askbox"))
 
+    # the side's one rule the other way round: all a change of sides would write
+    OTHER_SIDE = """@media (orientation: landscape) and (max-height: 520px) { body.phone {
+      --cols:var(--rail) minmax(0, 1fr) var(--col);
+      --areas:"rail video head" "rail video tabs" "rail video chips" "rail video list" "rail strip list" "rail read list";
+      --pad:0 var(--ir) var(--ib) calc(var(--gap) + var(--il)); --edge:0 0 0 1px; --status:calc(var(--col) + var(--gap) + var(--ir) + 4px);
+      --pk-cols:minmax(0, 1fr) var(--col); --pk-areas:"yh month" "year month" "ym month" "list month" } }"""
+
+    def test_which_edge_has_the_lists_is_one_rule(self):
+        """Which edge the lists are on is said in one rule (the tracks, the areas' names, three values). With that rule
+        the other way round, here as a style of the test's own, the column is at the right edge and the rail at the
+        left, and a form, a question, the status line and the picker's month go with them: a `left` or a `right`
+        written anywhere else in the layout would leave its part behind."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.add_style_tag(content=self.OTHER_SIDE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; readout(); $('#status').textContent = 'decoding blackbox in the background, arms appear when done…'; }")
+        b = page.evaluate(self.LAND)
+        v, col, rail = b["video"], b["head"], b["rail"]
+        self.assertTrue(col["width"] >= 280 and abs(col["right"] - 927) <= 1, b)             # the column at the right edge,
+        self.assertTrue(0 <= rail["left"] <= 8 and rail["right"] <= v["left"] and v["right"] <= col["left"], b)   # the rail at the left, the picture between
+        self.assertTrue(v["height"] >= 300 and v["width"] >= 520, b)
+        for part in ("session", "tabs", "chips", "pane"):
+            self.assertTrue(b[part]["left"] >= col["left"] - 0.5 and b[part]["right"] <= col["right"] + 0.5 and b[part]["width"] > 100, (part, b))
+        for part in ("strip", "read"):
+            self.assertAlmostEqual(b[part]["left"], v["left"], delta=1, msg=(part, b))
+            self.assertAlmostEqual(b[part]["right"], v["right"], delta=1, msg=(part, b))
+        st = b["status"]                                                                     # the status line: still the readout's end
+        self.assertTrue(st["left"] >= v["left"] and v["right"] - 12 <= st["right"] <= v["right"] + 0.5 and st["width"] > 100, b)
+        self.assertTrue(all(x["width"] >= 44 and x["left"] >= rail["left"] and x["right"] <= rail["right"] for x in b["buttons"]), b)
+        for q, sw, cw in b["spill"]:
+            self.assertLessEqual(sw, cw, (q, b))
+        self.assertEqual(page.evaluate("() => { const e = getComputedStyle(document.body, '::after'); return [e.borderLeftWidth, e.borderRightWidth]; }"), ["1px", "0px"])   # the column's line: towards the picture
+        page.tap(".mctl [data-act=tag]")                                                     # a moment's form: where the column is
+        page.wait_for_selector("#editor.open")
+        f = page.evaluate(self.FORM, "#editor")
+        self.assertTrue(abs(f["form"]["left"] - col["left"]) <= 1 and abs(f["form"]["right"] - 927) <= 1 and f["form"]["top"] <= 1 and f["form"]["bottom"] >= 400 and f["seen"], f)
+        self.assertTrue(all(x["hit"] for x in f["buttons"]) and len(f["buttons"]) == 4, f)
+        page.tap("#editor button:text-is('cancel')")
+        page.evaluate("() => { window.__said = ask('move 001 to which session?', '2026-10-04-share'); }")   # a question: over the picture
+        page.wait_for_selector("#askbox.open")
+        q = page.evaluate(self.FORM, "#askbox")["form"]
+        self.assertTrue(q["left"] >= v["left"] - 1 and q["right"] <= v["right"] + 1 and q["width"] >= 400 and q["top"] <= v["top"] + 1, q)
+        page.tap("#askCancel")
+        page.tap("#session")                                                                 # the picker: the month under the session's button
+        page.wait_for_selector(".pk-row.sel")
+        k = page.evaluate(self.PICKER)
+        self.assertTrue(k["button"], k)
+        for part in ("nav", "dow", "grid", "chips"):
+            self.assertTrue(k[part]["left"] >= col["left"] and k[part]["right"] <= col["right"] and k[part]["top"] >= col["bottom"] and k[part]["bottom"] <= 412.5, (part, k))
+        for part in ("yh", "year", "ym", "list"):                                            # the year and the list at the left of it
+            self.assertTrue(k[part]["left"] >= 0 and k[part]["right"] <= col["left"] and k[part]["width"] >= 500, (part, k))
+        self.assertTrue(all(d["left"] >= k["grid"]["left"] - 0.5 and d["right"] <= k["grid"]["right"] + 0.5 and d["bottom"] <= k["grid"]["bottom"] + 0.5 for d in k["cells"]), k)
+        for sel, sw, cw in k["widths"]:
+            self.assertLessEqual(sw, cw, (sel, k))
+
     def test_on_its_side_the_gestures(self):
         """On its side the header is in the column and never hides, so a drag up over the strip hides nothing, and a
         header hidden before the phone turned does not switch the pull off. The pull to refresh is as long as upright
