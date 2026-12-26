@@ -8,6 +8,7 @@ import org.acroscope.companion.core.Device
 import org.acroscope.companion.core.Drop
 import org.acroscope.companion.core.DropException
 import org.acroscope.companion.core.DropStopped
+import org.acroscope.companion.core.Known
 import org.acroscope.companion.core.Pairing
 import org.acroscope.companion.core.ServerStatus
 import org.acroscope.companion.core.Store
@@ -115,6 +116,7 @@ class FakeDrop : Drop {
     override fun commit(batch: String, files: Map<String, Long>): ServerStatus = ServerStatus("pending").also { statuses[batch] = it; call("commit $batch") }
     override fun retry(batch: String): ServerStatus = ServerStatus("pending").also { statuses[batch] = it; call("retry $batch") }
     override fun declare(batch: String, name: String, length: Long) = call("declare $batch $name")
+    override fun known(fingerprints: Collection<String>): Known { call("known"); return Known(emptySet(), emptySet()) }
 }
 
 /** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. */

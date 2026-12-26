@@ -43,7 +43,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `devices` | The devices that may upload through [the drop](drop.md). |
 | `devices add <name>` | Pairs one, and prints its token, once. |
 | `devices revoke <id>` | Stops a device's token; what it had staged goes. |
-| `housekeeping` | Originals past retention go; `trash/` days older than 7 go (their `broken/` after 90; the bin forgets them); a batch a device staged and left for 7 days goes; expired shares go; the database is backed up into `state/`. |
+| `housekeeping` | The [fingerprints](ingest.md#a-clips-fingerprint) of clips held from before are noted, before anything goes; originals past retention go; `trash/` days older than 7 go (their `broken/` after 90; the bin forgets them); a batch a device staged and left for 7 days goes; expired shares go; the database is backed up into `state/`. |
 
 ## Logs and matching
 

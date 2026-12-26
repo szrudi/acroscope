@@ -78,6 +78,7 @@ class UploaderTest {
             return status
         }
         override fun retry(batch: String): ServerStatus { call("retry $batch"); return ServerStatus("pending").also { statuses[batch] = it } }
+        override fun known(fingerprints: Collection<String>): Known { call("known"); return Known(emptySet(), emptySet()) }
     }
 
     private val drop = FakeDrop()

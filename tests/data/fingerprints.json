@@ -1,0 +1,56 @@
+{
+  "what": "A clip's fingerprint: SHA-256 over its size (eight bytes, big-endian), its first `piece` bytes and its last `piece`; a file shorter than two pieces is read once. Byte i of a vector's file is (i * 31 + seed) % 251. The server (acroscope/ingest/fingerprints.py) and the companion app (Fingerprint.kt) both check these.",
+  "piece": 1048576,
+  "vectors": [
+    {
+      "size": 0,
+      "seed": 1,
+      "fingerprint": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    {
+      "size": 1,
+      "seed": 2,
+      "fingerprint": "57371aca58aaf804a0eb0fad7039c80a1cd53f85d29bf276a21388ec1be58fce"
+    },
+    {
+      "size": 1048575,
+      "seed": 3,
+      "fingerprint": "90dc28ad3bc21872a29bc20232740e09085fc90b36fd6e0ba59241f7737ffb4f"
+    },
+    {
+      "size": 1048576,
+      "seed": 4,
+      "fingerprint": "8aae27297cd945d83500cf8eec9297eca383a529088a6ace1ee8b5d10c7f7533"
+    },
+    {
+      "size": 1048577,
+      "seed": 5,
+      "fingerprint": "d8827d5f9f69a262f29318c07b8c1a2dae1bd96b977d199e94ab5ab2d6957dc3"
+    },
+    {
+      "size": 1048876,
+      "seed": 6,
+      "fingerprint": "eab2ddb3996c8a72ae37b57a6112b94b7d3b325938a64ff3a585df4c7a562fee"
+    },
+    {
+      "size": 2097151,
+      "seed": 7,
+      "fingerprint": "7587a45cbc1c92402a71086b56ee433eea233d91e18036cfe4d7ffd59b038d7d"
+    },
+    {
+      "size": 2097152,
+      "seed": 8,
+      "fingerprint": "cb4a486f4903bdb2addb52648b21047a0f44a5689f1f7b7079ab10358ef7ad72"
+    },
+    {
+      "size": 2097153,
+      "seed": 9,
+      "fingerprint": "76dc1d9816d7eb9a98984f6d00e41d1a9913dc1b6bec85e4b53f3dc0de0acc12"
+    },
+    {
+      "size": 3145745,
+      "seed": 10,
+      "fingerprint": "21e757462d7b7a86db64c0e56f7b7fccd915aeeb34e9745392a6a1340e607b2e"
+    }
+  ]
+}

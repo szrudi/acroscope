@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from acroscope import ingest, server
-from acroscope.ingest import drop
+from acroscope.ingest import drop, fingerprints
 from acroscope.server import drop as routes
 from acroscope.store import sessions
 from acroscope.store.db import Db
@@ -112,7 +112,8 @@ class DropApiTest(unittest.TestCase):
         self.assertEqual(self.api("DELETE", f"/api/devices/{gone['id']}"), (200, {"revoked": True}))
         routes_ = [("GET", "/drop/device"), ("GET", "/drop/events"), ("GET", "/drop/batches"), ("OPTIONS", "/drop/batches"),
                    ("POST", f"/drop/batches/{b}/files"), ("HEAD", up), ("PATCH", up), ("DELETE", up), ("GET", up),
-                   ("POST", f"/drop/batches/{b}/commit"), ("POST", f"/drop/batches/{b}/retry"), ("GET", "/drop/nothing/here"), ("GET", "/drop")]
+                   ("POST", f"/drop/batches/{b}/commit"), ("POST", f"/drop/batches/{b}/retry"), ("POST", "/drop/fingerprints"),
+                   ("GET", "/drop/nothing/here"), ("GET", "/drop")]
         for who in (None, "", "wrong", self.dev["token"] + "x", self.dev["id"], gone["token"]):
             for method, path in routes_:
                 status, h, body = DropClient(self.url, who).request(method, path, b"0123456789" if method in ("PATCH", "POST") else None,
@@ -667,6 +668,62 @@ class DropApiTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("PermissionError", r.stderr)
         self.assertEqual(len(list(state.glob("acroscope-*.db"))), 1)
+
+    # ---- which clips the server has ------------------------------------------------------------------------------
+
+    def test_a_device_asks_which_clips_the_server_has(self):
+        """End to end (#135): a clip one device sends is `arriving` to every device from its last byte on, `have`
+        once ingest is done with its batch, and still `have` when it was deleted since and its bin emptied. The
+        answer says that much and nothing else."""
+        laptop = DropClient(self.url, self.pair("laptop")["token"])
+        b = batch_id()
+        clip = self.root / "VID00011.mov"
+        make_clip(clip)
+        data, mine, never = clip.read_bytes(), fingerprints.of(clip), "0" * 64
+        up = self.c.create(b, "VID00011.mov", len(data))
+        self.c.patch(up, 0, data[:1000])
+        self.assertEqual(laptop.known([mine, never]), {"have": [], "arriving": []})          # not whole yet
+        self.c.upload(b, "VID00011.mov", data, piece=200_000)
+        for who in (laptop, self.c):
+            self.assertEqual(who.known([never, mine]), {"have": [], "arriving": [mine]})     # staged whole, by whichever device
+        sidecar = json.dumps({"date": "2026-10-23"}).encode()                # no event named: none for the other tests to hear of
+        self.c.upload(b, "import.json", sidecar)
+        self.c.commit(b, {"VID00011.mov": len(data), "import.json": len(sidecar)})
+        self.assertEqual(laptop.known([never, mine]), {"have": [], "arriving": [mine]})      # in the inbox
+        r = self.cli("ingest", b)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for who in (laptop, self.c):
+            self.assertEqual(who.known([never, mine]), {"have": [mine], "arriving": []})
+        # deleted on the server, and its bin emptied: it went up, so no card offers it again
+        S = "2026-10-23-unsorted"
+        cid = Path(self.db.load(S)["videos"][0]["file"]).stem
+        self.assertEqual(len(list(self.data.rglob(f"{cid}.*"))), 2)          # the clip and its original
+        r = self.cli("session", "delete", S, "001")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        day = next((self.data / "trash").glob(f"*/{S}")).parent
+        day.rename(day.with_name("2026-01-01"))
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2026-01-01", json.loads(r.stdout)["trash_emptied"])
+        self.assertEqual(list(self.data.rglob(f"{cid}.*")), [])              # nothing of it is left
+        self.assertEqual(laptop.known([never, mine]), {"have": [mine], "arriving": []})
+
+    def test_the_question_is_held_to_its_form(self):
+        def ask(body: bytes):
+            status, _, out = self.c.request("POST", "/drop/fingerprints", body, {"Content-Type": "application/json"})
+            return status, json.loads(out)
+        for body in (b"", b"nope", b"[]", b"{}", b'"fingerprints"', b'{"fingerprints": "x"}', b'{"fingerprints": {"x": 1}}',
+                     b'{"fingerprints": ["abc"]}', json.dumps({"fingerprints": ["A" * 64]}).encode(), json.dumps({"fingerprints": [7]}).encode()):
+            status, out = ask(body)
+            self.assertEqual(status, 400, body)
+            self.assertIn("fingerprints", out["error"], body)
+        self.assertEqual(ask(b'{"fingerprints": []}'), (200, {"have": [], "arriving": []}))
+        many = [f"{i:064x}" for i in range(15_000)]                          # a card's worth and more, in one question
+        self.assertEqual(self.c.known(many), {"have": [], "arriving": []})
+        status, out = ask(json.dumps({"fingerprints": many + many[:1000]}).encode())          # over a megabyte
+        self.assertEqual(status, 413)
+        self.assertEqual(self.c.request("GET", "/drop/fingerprints")[0], 404)
+        self.assertEqual(self.c.request("POST", "/drop/fingerprints/x", b"{}")[0], 404)
 
     # ---- and then ingest ---------------------------------------------------------------------------------------------------
 

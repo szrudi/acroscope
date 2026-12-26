@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, fingerprints: what tells a clip from every other), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -55,7 +55,17 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   files are staged in `drop/<device>/<batch>/files/`, root's own and never inside `inbox/`; the commit is one rename
   with `.done` already written, onto nothing (a folder or a link by that name in the inbox refuses it); names go through
   `drop.batch_ok`/`name_ok`/`device_ok` before any path is built; a batch id is used once, since the app deletes its
-  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
+  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); the
+  one thing it hears of what another device sent is whether the server has a clip whose fingerprint it sends, or is
+  getting it (#135, `POST /drop/fingerprints`, `drop.known`: two lists and nothing else, so no batch, device, file or
+  session; `have` only for a clip that a batch which is done noted as its own, so nothing lets a card be freed of a
+  clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
+  database, since a commit moves a clip from the first into the second); a clip's fingerprint is worked out by the
+  server from bytes that are its own (a staged clip once it is whole, the commit, ingest's take, housekeeping's
+  backfill; never one a device sent) by hashing two MiB of it, which reads the bytes and makes nothing of them, and
+  its row in the `fingerprints` table is never taken out, whatever becomes of the clip; `ingest/fingerprints.py` and
+  the app's `Fingerprint.kt` are one function, changed together, and `tests/data/fingerprints.json` is the vectors
+  both sides' tests read; a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
   `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
