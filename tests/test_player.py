@@ -256,7 +256,7 @@ class PlayerTest(unittest.TestCase):
         return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
       const pane = {clips: '#clips', logs: '#logs', inbox: '#inbox', moments: '#moments', sugg: '#sugg'}[document.body.dataset.tab];
       return {inner: [innerWidth, innerHeight], video: r('#v'), strip: r('#strip'), read: r('.rorow'), status: r('#status'), head: r('header'), session: r('#session'),
-              config: r('#toConfig'), title: r('header h1'), tabs: r('#mtabs'), tab: [...document.querySelectorAll('#mtabs span')].map(r), pane: r(pane),
+              config: r('#toConfig'), title: r('header h1'), chips: r('#tagbar'), tabs: r('#mtabs'), tab: [...document.querySelectorAll('#mtabs span')].map(r), pane: r(pane),
               rail: r('.mctl'), buttons: [...document.querySelectorAll('.mctl button')].map(b => ({act: b.dataset.act, ...r(b)})),
               canvas: [strip.height, Math.round(strip.clientHeight * devicePixelRatio)],
               spill: ['header', '#session', '#mtabs', pane, '.mctl', '.rorow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
@@ -292,6 +292,9 @@ class PlayerTest(unittest.TestCase):
                 self.assertTrue(b["tabs"]["left"] >= col["left"] - 0.5 and b["tabs"]["right"] <= col["right"] + 0.5, b)
                 self.assertGreaterEqual(b["tabs"]["height"], 34, b)
                 self.assertTrue(all(t["left"] >= b["tabs"]["left"] - 0.5 and t["right"] <= b["tabs"]["right"] + 0.5 and t["width"] > 20 for t in b["tab"]), b)
+                chips = b["chips"]                                                             # the tags that filter, over the two lists they filter
+                self.assertEqual(chips["height"] > 30, tab in ("moments", "sugg"), b)
+                self.assertTrue(chips["height"] == 0 or (chips["top"] >= b["tabs"]["bottom"] - 1 and chips["bottom"] <= b["pane"]["top"] + 1 and chips["left"] >= col["left"] and chips["right"] <= col["right"] + 0.5), b)
                 self.assertGreaterEqual(b["pane"]["top"], b["tabs"]["bottom"] - 1, b)          # and the list to the bottom
                 self.assertTrue(b["pane"]["left"] >= col["left"] - 0.5 and b["pane"]["right"] <= col["right"] + 0.5, b)
                 self.assertGreaterEqual(b["pane"]["width"], 280, b)
@@ -318,8 +321,10 @@ class PlayerTest(unittest.TestCase):
                     self.assertTrue(x["width"] >= 44 and x["height"] >= 44 and x["top"] >= 0 and x["bottom"] <= 412.5, x)
                 for q, sw, cw in b["spill"]:
                     self.assertLessEqual(sw, cw, (q, b))
-        page.evaluate("() => { $('#status').textContent = '' }")                                # nothing to say: nothing over the readout's end
-        self.assertEqual(page.evaluate(self.LAND)["status"]["width"], 0)
+        page.evaluate("() => { $('#status').textContent = ''; $('#readout').innerHTML = ''; }")   # nothing to say: nothing over the readout's end,
+        quiet = page.evaluate(self.LAND)
+        self.assertEqual(quiet["status"]["width"], 0)
+        self.assertEqual((quiet["read"]["height"], quiet["strip"]["top"], quiet["video"]["height"]), (b["read"]["height"], b["strip"]["top"], b["video"]["height"]), quiet)   # and a readout with nothing to read keeps its line: the picture does not jump
 
     def test_only_a_phone_on_its_side_is_laid_out_so(self):
         """The layout is for a screen that is wide, short and the phone's kind: a short desktop window keeps its three
@@ -339,6 +344,9 @@ class PlayerTest(unittest.TestCase):
                 else:
                     self.assertEqual(t["width"], 0, t)                                     # the desktop has no tab bar, and its clips at the left
                     self.assertAlmostEqual(t["aside"], 260, delta=1, msg=t)
+                    page.keyboard.press("t")                                               # nor is it on its side to the script: a moment's form opens on its title
+                    page.wait_for_selector("#editor.open")
+                    self.assertEqual(page.evaluate("() => document.activeElement.id"), "edTitle")
 
     def test_turning_the_phone_keeps_the_place(self):
         """Turning the phone lays the same page out anew: the clip stays where it was, the open tab and a moment being
@@ -487,7 +495,8 @@ class PlayerTest(unittest.TestCase):
         page.evaluate(self.SWIPE, [-150, 0, None, 1])                                        # to the left on the picture: the next clip
         page.wait_for_function("c => clip !== c", arg=clip)
         self.assertEqual(page.evaluate("() => clipNum(clip)"), "002")
-        page.evaluate("() => { document.body.classList.add('hide-head'); window.__before = 1; }")   # hidden upright, before the turn
+        page.evaluate("() => { document.body.classList.add('hide-head'); window.__before = 1; }")   # hidden upright, before the turn: it shows here
+        self.assertGreater(page.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 30)
         self.assertEqual(page.evaluate(drag, ["header", 180]), "↓ pull to refresh")
         page.evaluate("() => { setTimeout(window.__release, 100); }")
         page.wait_for_timeout(400)
@@ -2120,7 +2129,7 @@ class PlayerTest(unittest.TestCase):
         page.tap("#pkGrid button.pk-day >> nth=0")                                               # a day is pressed where it is drawn: the 5th's session under the mark
         self.assertTrue(page.evaluate("() => document.querySelector('.pk-row.sel').dataset.s.startsWith('2026-09-05')"))
         page.tap("#session")                                                                     # and the button closes it
-        self.assertTrue(page.evaluate("() => document.getElementById('picker').hidden"))
+        self.assertFalse(page.is_visible("#picker"))
         self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
 
     def test_the_picker_follows_the_phone_as_it_turns(self):
