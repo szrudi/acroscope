@@ -80,6 +80,34 @@ A row says, of its session:
 What a place and a tag are, and what the counts are counted from, is in
 [What a session says of itself](data.md#what-a-session-says-of-itself).
 
+## A phone on its side
+
+A phone held sideways (a screen wider than tall, and at most 520 px tall) gets a layout of its own.
+
+![The player on a phone on its side: the lists in a column at the left, the picture, the strip and the readout in the middle, the buttons in a rail at the right](player-on-its-side.png)
+
+| Where | What is there |
+|---|---|
+| the left edge | a column: the session's button and ⚙, the five tabs, the tags that filter (on moments and suggested), the open tab's list |
+| the middle | the picture as tall as the screen lets it, the strip and the readout under it at its width |
+| the right edge | a rail of the seven buttons: sticks, loop, in, out, tag, ◀◀, ▶▶ |
+
+- Turning the phone lays the same page out anew. The clip stays where it was, and the open tab, a form or the picker
+  stay open.
+- The status line is written at the end of the readout's line.
+- A moment's four buttons show on the moment that is on, and on no other row.
+- A moment's form and the share panel take the column's place, so the picture and the strip stay in sight.
+- A moment's form opens without the keyboard. A tap on the title brings it.
+- A question (a clip's new session, a name) is asked over the top of the picture.
+- The picker has the whole screen: the month under the session's button, the year across the top, the month's
+  sessions under the year, the chips in a row under the month. The session's button closes it.
+- A session's form is alone beside the column, in the upper half of the screen.
+- The header stays: a drag up does not hide it.
+- Pull to refresh starts on the header and is as long as it is upright.
+- A swipe on the picture turns to the next or the previous clip.
+
+A taller screen (a tablet) and a desktop window keep their own layouts.
+
 ## Keys
 
 | Key | What it does |
