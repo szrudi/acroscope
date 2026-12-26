@@ -1,19 +1,24 @@
 """Ingest: batches the laptop drops into inbox/ become numbered, compressed clips and attached logs.
 
 A batch is `inbox/<batch>/` with the Cobra's `VID*.mov` as they came off the card, any `*.bbl` the laptop pulled
-off a quad, an optional `import.json` sidecar ({date, session, imported_at, host}, every field optional) and a
+off a quad, an optional `import.json` sidecar ({date, place, tags, note, session, imported_at, host}, every field
+optional: the place, the tags and the note are the session's, `session` is a name from before places) and a
 `.done` marker written last. `.done` may carry a manifest ({"files": {name: size}}); when it does, the sizes are
 checked before anything is touched, so a transfer cut short is never consumed.
 
-Per batch: the date and session (sidecar, else the import time, else the batch's time; session "<date>-unsorted"
-when unnamed), the clips numbered <date>_NNN continuing the day's sequence over all its sessions in card order,
+Per batch: the date (sidecar, else the import time, else the batch's time) and the session (`batch_plan`: the day's
+session at the sidecar's place, a new one keyed by the date and an id; for a name alone "<date>-<name>", and
+"<date>-unsorted" when unnamed), the clips numbered <date>_NNN continuing the day's sequence over all its sessions in card order,
 each original moved to originals/<session>/<id>.mov and compressed (no-signal stretches of 5 s or more cut: flat and
 changing like noise; H.264 as the player wants it) into videos/<session>/<id>.mp4, verified against the kept stretches,
 re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
-beside the encodes, so a clip that fails does not keep them out. (A file of a batch from the drop may have been
-prepared while the batch was still arriving, a log decoded, a clip looked at, compressed and its clock set right:
-that is taken instead of doing it again, see prepare.) With a log in the session, each clip is automatched
+beside the encodes, so a clip that fails does not keep them out. (A log is taken to root's side of the batch,
+linked into blackbox/ under the name it gets there, recorded, and then let go of on root's side: a run that stops
+on one leaves it where the retry finds it, and a row never names a log that is not there. A file of a batch from the
+drop may have been prepared while the batch was still arriving, a log decoded, a clip looked at, compressed and its
+clock set right: that is taken instead of doing it again, see prepare.) With a log in the session, each clip is
+automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
 log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
@@ -38,6 +43,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -46,7 +52,7 @@ from pathlib import Path
 
 from . import clock, drop, encode, intake, prepare, repair
 from ..sources import blackbox, osd, video
-from ..store import sessions
+from ..store import db as dbmod, sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
 
 
@@ -106,16 +112,38 @@ def list_inbox(staged: bool = True) -> list[dict]:
 
 
 def batch_date_session(d: Path, sc: dict) -> tuple[str, str]:
-    date = sc.get("date") or (sc.get("imported_at") or "")[:10]
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+    imported = sc.get("imported_at")
+    given = (sc.get("date"), imported[:10] if isinstance(imported, str) else None)
+    date = next((g for g in given if sessions.day(g)), None)
+    if not date:
         date = datetime.fromtimestamp(d.stat().st_mtime).strftime("%Y-%m-%d")
     name = re.sub(r"[^A-Za-z0-9_-]+", "-", sc.get("session") or "").strip("-")
     return date, f"{date}-{name}" if name else f"{date}-unsorted"
 
 
+def batch_plan(db, d: Path, sc: dict) -> dict:
+    """Where a batch goes and what it says of the session there: {date, session, place, tags, note,
+    made, day}, `made` being the day it was put together, whatever day it is dated, and `day` the device's tags and note
+    of that day, where the batch's own were put right. The session is
+    the store's to say (`Db.arrival`): the day's session at the sidecar's place, a key of the date and an id for a
+    new one; for a sidecar that says only a name, the key `batch_date_session` gives."""
+    date = batch_date_session(d, sc)[0]
+    return {"date": date, **db.arrival(date, place=sc.get("place"), name=sc.get("session")), "tags": sc.get("tags"), "note": sc.get("note"),
+            "made": (sc.get("imported_at") or "")[:10],
+            "day": {"tags": sc.get("day_tags", sc.get("tags")), "note": sc.get("day_note", sc.get("note"))}}
+
+
+def planned_label(d: Path, sc: dict) -> str:
+    """A batch's session before ingest has seen it, for a list to show: `<date> · <place>` when its sidecar says a
+    place (its key is the store's to choose), else the key a name makes. Reads no database."""
+    date, key = batch_date_session(d, sc)
+    place = dbmod.as_label(sc.get("place"))
+    return f"{date} · {place}" if place else key
+
+
 def next_numbers(date: str, count: int) -> list[str]:
     """<date>_NNN names continuing the day's sequence across all its sessions."""
-    used = [int(m.group(1)) for n in sessions.store().names_on(date) if (m := re.search(r"_(\d{3})$", n))]
+    used = [int(m.group(1)) for n in sessions.store().names_on(date) if (m := re.search(r"_([0-9]{3})$", n))]
     start = max(used, default=0) + 1
     return [f"{date}_{start + i:03d}" for i in range(count)]
 
@@ -145,7 +173,8 @@ def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
 
 
 def _unique(dst: Path) -> Path:
-    """dst, or dst with a counter when a different file already sits there (the same bytes: dst itself)."""
+    """dst, or dst with the first counter free (`<stem>-2<suffix>`, ...) when a file already sits there: it never
+    compares what is in them."""
     if not dst.exists():
         return dst
     i = 2
@@ -178,9 +207,59 @@ def _place(taken: Path, part: Path, dst: Path, orig: Path) -> None:
 
 def _tidy(work: Path) -> None:
     """The batch's work dir goes once nothing is left in it."""
-    for sub in (work / "out", work / "repaired", work / "taken", work):
+    for sub in (work / "out", work / "repaired", work / "taken", work / "logs", work):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
+
+
+def _held(d: Path) -> dict[str, Path]:
+    """The logs a run before this one took to root's side of the batch and stopped on: {name: file}."""
+    return {f.name: f for f in sorted(d.iterdir())} if d.is_dir() else {}
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    """Whether two files hold the same bytes: by their sizes first, then read."""
+    if os.lstat(a).st_size != os.lstat(b).st_size:
+        return False
+    with open(a, "rb") as x, open(b, "rb") as y:
+        while True:
+            p, q = x.read(1 << 20), y.read(1 << 20)
+            if p != q:
+                return False
+            if not p:
+                return True
+
+
+def _to_blackbox(f: Path, name: str) -> str:
+    """A log on root's side of a batch given its name in blackbox/, and that name: `name`, or `name` with a counter
+    when another dump sits under it. The log is linked there, never renamed: a link is refused on a name that is
+    taken, where a rename replaces what is there without a word, so from that moment the name is this log's and
+    no other ingest's. The same dump there already, byte for byte, is the one kept, and nothing is linked.
+
+    `f` keeps its name on root's side until the log is recorded (process_batch). A run that stops in between leaves
+    a log with two names, and the one in blackbox/ is found by its being the very same file. Every name of a log is
+    root's own: a log that is no plain file, or has a name anywhere else, is refused as the inbox's files are."""
+    st = os.lstat(f)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{name}: not a regular file")
+    if st.st_nlink > 1:
+        there = sorted(e.name for e in os.scandir(BLACKBOX_DIR) if os.path.samestat(e.stat(follow_symlinks=False), st))
+        if len(there) != st.st_nlink - 1:
+            raise ValueError(f"{name}: has {st.st_nlink} links")
+        return there[0]
+    i, dst = 1, BLACKBOX_DIR / name
+    while True:
+        if os.path.lexists(dst):
+            if _same_bytes(f, dst):
+                return dst.name                                          # the same dump again
+            i += 1
+            dst = BLACKBOX_DIR / f"{Path(name).stem}-{i}{Path(name).suffix}"
+            continue
+        try:
+            os.link(f, dst)
+            return dst.name
+        except FileExistsError:
+            pass                                                         # taken this instant: a look at what took it
 
 
 def process_batch(batch: str, log=print) -> dict:
@@ -189,7 +268,7 @@ def process_batch(batch: str, log=print) -> dict:
     d = INBOX_DIR / intake.plain_name(batch)
     if not d.is_dir() or d.is_symlink():
         raise FileNotFoundError(f"inbox/{batch}: no such batch")
-    work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each clip is in place
+    work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each file is in place
     db.run_batch(batch, now().isoformat())
     device = (db.batch(batch) or {}).get("device")                       # a batch from the drop: files of it may be prepared already
 
@@ -204,16 +283,24 @@ def process_batch(batch: str, log=print) -> dict:
             ahead(prepare.settle)                                        # before any look at the batch's files: see there
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
+        held = _held(work / "logs")
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
-        intake.check_sizes(d, man, set(done_clips) | set(staged))
-        session = db.file_batch(batch, batch_date_session(d, sc)[1])
+        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
+        plan = batch_plan(db, d, sc)
+        session = db.file_batch(batch, plan["session"], plan["place"])
         date = session[:10]                                              # a session's name begins with its date
+        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made", "day")}}     # what it says of its session, once
+
+        def at() -> None:
+            """The session as it is called by now: a rename or a merge while the batch is taken takes the batch along."""
+            nonlocal session
+            session = db.file_batch(batch, session)
 
         def into() -> None:
-            """The session and its folders come with the first clip kept, just before its files go into place (a
-            log's note makes the session too): a batch of short clips makes none, nor does one whose clip failed, nor a
-            retry with nothing left."""
-            db.ensure_session(session)                                # dated by its name, as a log's note dates it
+            """The session's folders come with the first clip kept, just before its files go into place; the session
+            came with that clip's record, or a log's, unless it was deleted since. A batch of short clips makes none,
+            nor does one whose clip failed, nor a retry with nothing left."""
+            db.ensure_session(session)
             (VIDEOS_DIR / session).mkdir(parents=True, exist_ok=True)
             (ORIGINALS_DIR / session).mkdir(parents=True, exist_ok=True)
 
@@ -222,19 +309,36 @@ def process_batch(batch: str, log=print) -> dict:
         logs = [f for f in entries if f.name.lower().endswith(".bbl")]
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
-        attached = [f for s, f in done_clips.items() if s.lower().endswith(".bbl")]   # an earlier attempt took these
-        for f in logs:
-            dst = BLACKBOX_DIR / f.name
-            again = dst.exists() and dst.stat().st_size == os.lstat(f).st_size
-            if again:
-                f.unlink()                                               # the same dump again
-            else:
-                dst = intake._take(f, _unique(dst))
-            db.record_log(batch, f.name, session, dst.name)
-            attached.append(dst.name)
-            # after the log's record: a log moved and not recorded is one no retry finds
-            if device and not again and ahead(prepare.adopt, f.name, dst):
-                log(f"{batch}: {dst.name}: decoded ahead")
+        attached = list(dict.fromkeys(f for s, f in done_clips.items() if s.lower().endswith(".bbl")))   # an earlier attempt took these, each once
+        logged = dict(done_clips)                                        # the batch's record, kept up as this run adds to it
+
+        def keep(name: str, f: Path) -> None:
+            """A log on root's side into blackbox/, then its record, and only then its name here let go: wherever
+            a run stops, the retry finds the log by that name (one in blackbox/ alone, with no row, no retry finds).
+            A log the record names already (a run that stopped after it) is not recorded again: a record attaches,
+            and the pilot may have taken the log out of the session since. A name of the batch's that comes to a file
+            recorded under another (X.bbl the same dump as X-2.bbl) is noted, not attached: the retry's size check
+            asks for every name. Another read of a log the batch has recorded under its name is recorded under a
+            name of its own, `<name>/<kept>` (no inbox name has a /)."""
+            kept = _to_blackbox(f, name)
+            if kept not in logged.values():
+                source = name if name not in logged else f"{name}/{kept}"
+                at()
+                db.record_log(batch, source, session, kept, said)       # a log makes the session too
+                logged[source] = kept
+            elif name not in logged:
+                db.add_batch_clip(batch, name, kept, session)
+                logged[name] = kept
+            f.unlink()
+            if kept not in attached:
+                attached.append(kept)
+            # after the log's record, and its name here let go: nothing about what was prepared costs a batch its log
+            if device and ahead(prepare.adopt, name, BLACKBOX_DIR / kept):
+                log(f"{batch}: {kept}: decoded ahead")
+        for name, f in held.items():                 # what a run before this one stopped on, first
+            keep(name, f)
+        for f in logs:                               # one at a time, each out of the push user's reach first: a log that
+            keep(f.name, intake._take(f, work / "logs" / f.name))        # is refused leaves the ones before it in
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
         # an earlier attempt died after recording a clip and before its files were in place: put them there now
@@ -255,6 +359,7 @@ def process_batch(batch: str, log=print) -> dict:
         early = {}                       # clip -> its matches as its early automatch left them
         for i, source in enumerate(todo):
             src = d / source
+            at()
             # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
             taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
             # what was made of this very file while its batch was arriving: the look at it, and its encode moved in here
@@ -267,9 +372,7 @@ def process_batch(batch: str, log=print) -> dict:
             prog = {"clip": name, "source": source, "step": "prepared" if ready else "compress", "done": i, "total": len(todo), "pct": None if ready else 0}
             db.set_batch(batch, progress=prog)
             log(f"{batch}: {source} -> {session}/{cid}.mp4 ({name})")
-            orig = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}"
             part = work / "out" / f"{cid}.mp4"                           # not under videos/ until whole: the scan would take it
-            dst = VIDEOS_DIR / session / f"{cid}.mp4"
 
             def pct(x, prog=prog):
                 prog["pct"] = round(x * 100)
@@ -298,9 +401,11 @@ def process_batch(batch: str, log=print) -> dict:
                 k = made["timescale"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
-                db.record_ingested(batch, source, session, dst.name, name, made["duration"], made["codec"], repair=fixed, cuts=made["kept"], timescale=k,
-                                   original=str(orig.relative_to(DATA_DIR)),
-                                   original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if made["verified"] else None)
+                at()                                                     # the encode took minutes
+                db.record_ingested(
+                    batch, source, session, part.name, name, made["duration"], made["codec"], repair=fixed, said=said, cuts=made["kept"], timescale=k,
+                    original=str((ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}").relative_to(DATA_DIR)),
+                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if made["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:
@@ -308,6 +413,8 @@ def process_batch(batch: str, log=print) -> dict:
                 if not os.path.lexists(src):
                     os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
                 raise
+            at()                                                         # its record goes along with a rename: so do its files
+            orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / part.name
             into()
             _place(taken, part, dst, orig)                              # the original as it came, a rebuilt clip's too
             if use != taken:
@@ -326,6 +433,7 @@ def process_batch(batch: str, log=print) -> dict:
                 early[dst.name] = _matches_of(db.load(session), dst.name)
         _tidy(work)
         decode.join()
+        at()
         # this batch's clips, and with a log: every clip of the session without a match yet (the log may come in a
         # batch of its own after its clips, as on 2026-10-14; a clip already matched keeps its matches)
         now_in = db.load(session)

@@ -49,6 +49,8 @@ class ApiTest(unittest.TestCase):
         (root / "data" / "videos" / "2026-10-07-s" / "2026-10-07_001.mp4").write_bytes(b"")   # a clip that is not probeable
         (root / "data" / "videos" / "2026-10-05-tags").mkdir()                    # test_tags_api's own session
         (root / "data" / "videos" / "2026-10-05-tags" / "2026-10-05_001.mp4").write_bytes(b"")
+        (root / "data" / "videos" / "2026-10-06-places").mkdir()                  # test_places_api's own
+        (root / "data" / "videos" / "2026-10-06-places" / "2026-10-06_001.mp4").write_bytes(b"")
         (root / "data" / "blackbox").mkdir()
         (root / "data" / "blackbox" / "x.bbl").write_bytes(b"")          # a log the server has (empty: no arms)
         (root / "data" / "blackbox" / "dump #2.bbl").write_bytes(LOG_BYTES)   # one to download (an odd name on purpose)
@@ -605,6 +607,84 @@ class ApiTest(unittest.TestCase):
         for args in (["tag", "2026-10-07-s"], ["serve"], []):                            # not a command a client may run
             with self.assertRaises(RemoteError, msg=args):
                 self.r._call("POST", "/api/cli", {"args": args})
+
+    def test_places_api(self):
+        """#127: a session's place and tags, and the places, over the API (and through the CLI's client)."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        said = {"session": S, "date": "2026-10-06", "place": "park", "tags": ["race-practice"], "note": ""}
+        self.assertEqual(r.describe(S, place="park", tags=["race-practice"]), said)
+        self.assertEqual(r.describe(S, tags=["gear-test"]), {**said, "tags": ["gear-test"]})             # what is not named stays
+        moved = r.describe(S, note="moved", date="2026-10-08")                                       # the note and the date in the same go
+        self.assertEqual((moved["session"], moved["note"], moved["place"]), ("2026-10-08-places", "moved", "park"))
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-08-places", place="wood", note="x", date="2026-02-30")
+        self.assertIn("not a date", str(e.exception))
+        self.assertEqual((r.load("2026-10-08-places")["note"], len(r.places())), ("moved", 1))
+        self.assertEqual(r.describe("2026-10-08-places", date="2026-10-06", note="")["session"], S)
+        d = r.load(S)
+        self.assertEqual((d["place"], d["tags"]), ("park", ["gear-test"]))
+        self.assertEqual(r._call("GET", r._s(S))["place"], "park")                    # the session as the player loads it
+        row = next(s for s in r.sessions() if s["session"] == S)
+        self.assertEqual((row["place"], row["tags"], row["flights"], row["air"], row["crafts"], row["moment_tags"], row["duration"]),
+                         ("park", ["gear-test"], 0, None, [], {}, 0))
+        self.assertEqual([(p["name"], p["sessions"]) for p in r.places()], [("park", 1)])
+        self.assertEqual(r.set_place("park", "#010203")["color"], "#010203")
+        self.assertEqual(r.rename_place("park", "city park")["name"], "city park")
+        self.assertEqual(r.load(S)["place"], "city park")
+        self.assertIsNone(r.describe(S, place=None)["place"])
+        self.assertEqual(r.load(S)["tags"], ["gear-test"])
+        self.assertTrue(r.delete_place("city park"))
+        self.assertFalse(r.delete_place("city park"))
+        self.assertEqual(r.places(), [])
+        for bad in ({"place": "a\nb"}, {"place": 7}, {"tags": "gear-test"}, {"tags": [3]}):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r._call("POST", r._s(S) + "/describe", bad)
+            self.assertIn("ValueError", str(e.exception))                             # a 400, said as one
+        with self.assertRaises(RemoteError):
+            r.set_place("park", "red")
+        with self.assertRaises(RemoteError) as e:
+            r.describe("2026-10-20-nowhere", place="park")
+        self.assertIn("no such session", str(e.exception))
+        self.assertNotIn("2026-10-20-nowhere", [s["session"] for s in r.sessions()])
+        self.assertEqual(r.places(), [])                                               # a refused write named no place
+        self.assertEqual(r.load(S)["place"], None)
+
+    def test_a_body_that_is_not_one_is_refused_as_such(self):
+        """A value the server does not take is a 400 that says so, never a 500, and changes nothing."""
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        self.addCleanup(lambda: r.delete_place("shape"))
+        r.set_place("shape", "#010203")
+        for path, body in [("/api/places", b) for b in ([], 5, {"name": None, "rename": "x"}, {"name": "shape", "color": 5}, {"name": "shape", "rename": None},
+                                                       {"name": "shape", "rename": "x", "color": "#040506"}, {"name": 5}, {})] + \
+                          [(r._s(S) + "/describe", b) for b in (5, ["place"], [], "place")]:
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST")
+            with self.assertRaises(urllib.error.HTTPError, msg=(path, body)) as e:
+                urllib.request.urlopen(req)
+            self.assertEqual(e.exception.code, 400, (path, body))
+            self.assertTrue(json.loads(e.exception.read())["error"])
+        self.assertEqual([(p["name"], p["color"]) for p in r.places()], [("shape", "#010203")])
+
+    def test_the_session_list_through_the_server(self):
+        """The list where there is no data is the server's as it comes, its counts from the cache included."""
+        from unittest import mock
+        from acroscope.store import sessions
+        self.r.refresh("2026-10-06-places", probe_videos=False)
+        with mock.patch.object(sessions, "SERVER_URL", self.url), mock.patch.object(sessions, "_store", None):
+            rows = sessions.listing()
+        self.assertEqual(rows, self.r.sessions())
+        self.assertIn("air", rows[0])
+
+    def test_a_moments_tags_are_words(self):
+        r, S = self.r, "2026-10-06-places"
+        r.refresh(S, probe_videos=False)
+        for bad in ([["x"]], [7], "roll"):
+            with self.assertRaises(RemoteError, msg=bad) as e:
+                r.tag(S, "2026-10-06_001.mp4", 1, 2, "", bad)
+            self.assertIn("ValueError", str(e.exception))
+        self.assertEqual(r.load(S)["moments"], [])
+        self.assertIn(S, [s["session"] for s in r.sessions()])
 
     def test_tags_api(self):
         r = self.r

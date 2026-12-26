@@ -148,6 +148,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `-ss` seek to t. The aligner (`match/`: pairing, planner, automatch): length and
   total alignment, then the boot's uptime (offset can only go down along a boot; a line video = a·uptime + b per
   boot, the two clocks differ by ~0.3 %), then arms with no run derived along the line. `OSD_LAG` = 0.25 s.
+  The arms a run may be come from `pairing.flown_arms`, each with the boot's armed time before it: every decoded
+  arm counts in that total, as it does in the OSD's, also one whose motors never spun (#111). Only
+  `motors_spun` False keeps an arm from a run: None (a log with no motor data) counts as flown, as in the player.
+  A boot there is an uptime run, so two power cycles can read as one (#125).
 - Trick detection (`acroscope/tricks/`, #22): an engine (`segments.py` cuts an arm into windows, `features.py` measures
   them in `metrics.summary`'s vocabulary, `expr.py` is the condition language, never `eval`) plus the shipped
   `tricks.toml`, one entry per trick with `[params]` for the numbers; `library.py` loads and refuses a bad file at
@@ -173,6 +177,37 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   (`acroscope/static/config.html`, one file like the player, six tabs; the tricks layer is the detection tab) edits that layer whole through
   `POST /api/tricks/layer`; its tests (`tests/test_config_page.py`, Playwright like the player's) check each knob
   against what the server then holds.
+- Sessions (#127): a session says a place, tags and the note; its name no longer has to. `sessions.place` and
+  `sessions.tags` are columns, the `places` table holds the pilot's places with a colour and an order
+  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`). The key is every table's key
+  and the folder's name, its date the first ten characters: `<date>[-name]` for a session a name made, `<date>-<id>`
+  (`db.session_key`, `db.id_keyed`: `s` and ten hex digits of the day and the place) for one a batch that says its
+  `place` made. `Db.arrival` says which session a batch joins and `Db.arrive` what the session takes from it (the
+  place only when it has none, the tags added, the note added once); `docs/ingest.md` has the rule. A session at
+  another place is never joined, whatever its key (`session_key`'s `nth`): a place corrected is no rule for the next
+  batch (Rudi, 2026-12-25). A batch says its words once (`batches.said`), so the pilot's edits win; a later batch of
+  the same device and day carries over only what changed since (`Db._arrive`, `db.renote`). The sidecar is
+  the device's: nothing it says may raise there, and what could not be a label is left out. An id is never shown
+  as a name (`placed`, `sessionSays`, `sessionFrom` in the player; `drop.labels` leaves ids out of `events`; a
+  batch's record carries its session's `place` for whoever lists it). The app's side: the field is still called
+  `event` in its state and it is the place; the sidecar says `place`, `tags`, `note` and `session` once more for a
+  server from before; the tags and the note are the day's (`State.say`, `tagsOn`, `noteOn`), the place stays; a
+  waiting batch takes what changed in them (`Batch.say`, `dayTags`, `dayNote`) and keeps what was put right in it;
+  `Names.label`, `planned`, `idKeyed` and `renoted` mirror the server's rules. Rules to keep,
+  each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
+  (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
+  and never makes a session (`edits.describe` is the form's one save: the note and the date with them, all or none);
+  a place is defined by being used and removing one leaves its sessions the word, which saying it again does not
+  define; a batch gives a session its place once, and one taken off after that stays off; a merge keeps the place of the session
+  merged into and both lists of tags. `sessions.listing()` is the list with
+  what the picker shows: `air` and `crafts` come from the logs already decoded (`blackbox.arm_facts`, the cache's
+  `arms.json` read again only when it changes), so the list never decodes. `sessions.resolve_session` takes a key
+  or a fragment of one first, then words that are in the key, the place or a tag of exactly one session. The picker
+  is in the player (`static/index.html`: the header's `#session` button, `PK`, `pkRender`, the form's `pkSave`): the
+  year strip, the month, the list, the chips; it asks for the list again each time it opens. The form sends only the fields that differ from what it was drawn
+  with (`PK.base`), so what another tab stored meanwhile stays. The places list is on
+  the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
+  by the test browser, never from Rudi's own.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
@@ -250,7 +285,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   that the suite was not run and why.
 - Smoke checks with known answers through the server, seconds each: `tricks check` (the tricks file's examples, the
   10-07 pins among them); `sessions 2026-10-07` (20 arms, 16 matches with arm 16 matched by hand in 008, 29
-  moments); `events 2026-10-07 011` (motor 1 power loss at 1:23.4, hard landing at 1:24.4); `automatch 2026-10-07 008`
+  moments); `events 2026-10-07 011 --shipped` (motor 1 power loss at 1:23.4, hard landing at 1:24.4; without `--shipped` the pilot's layer decides); `automatch 2026-10-07 008`
   without `--write` (arms 14/15/17 at about +4.75/+20.25/+64.25); `metrics 2026-10-07 007 1:20 1:25 --loop` (-385 deg
   pitch); `automatch 2026-10-10 001` (15 arms, arm 1 at 7.9, arm 9 at 150.3, boot fit a = 0.9965; 8.0 and 0.9971 with the hand
   layouts).

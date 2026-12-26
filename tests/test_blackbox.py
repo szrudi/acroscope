@@ -249,6 +249,43 @@ class SegmentListingTest(unittest.TestCase):
         self.assertNotIn("cut off", row)
 
 
+class MotorsUnknownListingTest(unittest.TestCase):
+    """A log with neither eRPM nor a motor column says nothing about the motors (`motors_spun` None). The listings
+    flag only an arm known to have kept them still, as the player does and as the matcher reads it."""
+
+    IDX = {"file": "L.bbl", "stem": "L", "boots": [{"first": 1, "last": 2, "arms": [1, 2], "uptime_start": 1.0, "uptime_end": 30.0, "length": 29.0}],
+           "arms": [{"index": i, "frames": 500, "length": 10.0, "uptime_start": u, "uptime_end": u + 10.0, "vbat_start": 4.2, "vbat_end": 4.0,
+                     "vbat_min": 3.9, "disarm_reason": 4, "motors_spun": spun, "complete": True, "truncated": False}
+                    for i, u, spun in ((1, 1.0, None), (2, 20.0, False))]}
+
+    def cli(self, *args):
+        import io
+        from contextlib import redirect_stdout
+        from acroscope import cli
+        from acroscope.store import sessions
+        from acroscope.store.db import Db
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            db.ensure_session("2026-10-16-x")
+            db.attach("2026-10-16-x", "L.bbl")
+            with mock.patch.object(sessions, "SERVER_URL", ""), mock.patch.object(sessions, "_store", db), \
+                    mock.patch.object(blackbox, "index_bbl", lambda b, **k: self.IDX), mock.patch.object(blackbox, "segments", lambda b: []), \
+                    redirect_stdout(out):
+                cli.main(list(args))
+        return {int(l.split()[1]): l for l in out.getvalue().splitlines() if l.strip().startswith("arm ")}
+
+    def test_arms_flags_only_the_motors_known_still(self):
+        rows = self.cli("arms", "L.bbl")
+        self.assertNotIn("motors-off", rows[1])
+        self.assertIn("motors-off", rows[2])
+
+    def test_sessions_flags_only_the_motors_known_still(self):
+        rows = self.cli("sessions", "2026-10-16-x")
+        self.assertNotIn("motors off", rows[1])
+        self.assertIn("motors off", rows[2])
+
+
 class LoadArmTest(unittest.TestCase):
     """A cached arm from an index of an older version is decoded again first, so it carries what the current
     version writes into its meta (the rates since v3)."""

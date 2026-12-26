@@ -41,9 +41,10 @@ def cli_json(*args):
 @unittest.skipUnless(LOCAL or REMOTE, "10-07 schammer data neither mounted nor on a reachable server")
 class RealDataTest(unittest.TestCase):
     def events_of(self, arm: int) -> list[dict]:
+        """The shipped tricks file's events, never the pilot's layer: a trick they switched off fails no pin."""
         if LOCAL:
-            return tricks.detect(blackbox.load_arm(BBL, arm))
-        return cli_json("events", "--arm", f"{BBL}:{arm}", "--json")
+            return tricks.detect(blackbox.load_arm(BBL, arm), tricks.Library.load())
+        return cli_json("events", "--arm", f"{BBL}:{arm}", "--shipped", "--json")
 
     def test_arm20_motor_loss_and_fall(self):
         ev = self.events_of(20)
@@ -85,14 +86,8 @@ class RealDataTest(unittest.TestCase):
             self.assertAlmostEqual(got, want, delta=0.1)
         self.assertEqual(len(real), 3)
         self.assertEqual([r["timer_max"] for r in real], [12, 7, 24])
-        boot_of = {i: k for k, bt in enumerate(idx["boots"]) for i in bt["arms"]}
-        cum, logs = {}, []
-        for a in idx["arms"]:
-            if a["frames"] and a["motors_spun"]:
-                k = boot_of[a["index"]]
-                logs.append({"index": a["index"], "length": a["length"], "cum_before": round(cum.get(k, 0.0), 1),
-                             "boot": k, "uptime_start": a["uptime_start"]})
-                cum[k] = cum.get(k, 0.0) + a["length"]
+        logs = pairing.flown_arms(idx)
+        self.assertIn(16, [l["index"] for l in logs])                               # offered, so not taking it is the aligner's call
         pairs = pairing.consistent_pairs(runs, logs, pairing.align(runs, logs))
         # arm 16 (2.1 s, 30 s further on in the boot than the stray run) must not be taken
         self.assertEqual(sorted(logs[li]["index"] for _, li in pairs), [14, 15, 17])
@@ -121,6 +116,25 @@ class TenTenTest(unittest.TestCase):
         fit = list(res["boot_fits"].values())[0]
         self.assertAlmostEqual(fit["a"], 0.997, delta=0.001)
 
+
+@unittest.skipUnless(REMOTE, "the 12-11 clips live on the server only")
+class MotorsOffTotalTest(unittest.TestCase):
+    """szrudi/acroscope#111 on 2026-12-11 006: the pack's first three arms (30-32, 24.7 s together) never spun the
+    motors, the clip's three flights are arms 33-35 (the STATS screen after the first reads TOTAL ARM 0:57, arms 30
+    to 33). The OSD's total before each run counts those 24.7 s; a boot's total without them left the clip no arm
+    to take. The clip alone, between its neighbours as the store holds them: 005's last match is arm 28, 007's first
+    is arm 36 (set by hand)."""
+
+    def test_clip_006_is_arms_33_to_35(self):
+        res = cli_json("automatch", "2026-12-11", "006", "--json")
+        lo, hi = res["arm_window"]                                                # a rematch of 005 or 007 moves what this pins
+        self.assertTrue((lo is None or lo < 30) and hi == 36, res["arm_window"])
+        self.assertEqual([m["arm"] for m in res["matches"]], [33, 34, 35])
+        # the hand offsets put each arm 0.45 s before its run (the run reads that much short of the arm), automatch at
+        # the run's start (+4.40, +52.50, +101.10): nothing frame-checked says which, so either one, each to 0.15 s
+        for m, hand in zip(res["matches"], (3.95, 52.05, 100.65)):
+            self.assertLessEqual(min(abs(m["offset"] - hand), abs(m["offset"] - (hand + 0.45))), 0.15, m)
+        self.assertEqual(res["unmatched_video_arms"], [])
 
 
 @unittest.skipUnless(REMOTE, "the clips live on the server only")

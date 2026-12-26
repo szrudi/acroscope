@@ -25,10 +25,9 @@ def cleanup_trash(root: Path | None = None, today: str | None = None, days: int 
     today_d = datetime.fromisoformat(today).date() if today else datetime.now(timezone.utc).date()
     gone = []
     for d in sorted(root.iterdir()) if root.is_dir() else []:
-        try:
-            day = datetime.fromisoformat(d.name).date()
-        except ValueError:
-            continue                                   # not one of ours
+        day = sessions.day(d.name)
+        if day is None:
+            continue                                   # not one of ours: a day is written YYYY-MM-DD and is a real one
         age = (today_d - day).days
         if not d.is_dir() or d.is_symlink() or age <= days:
             continue

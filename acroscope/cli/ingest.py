@@ -47,7 +47,7 @@ def cmd_inbox(a):
         if b["status"] == "uploading":       # not in the inbox yet: what has arrived of it
             print(_uploading(b))
             continue
-        extra = f"  -> {b['session']}" if b.get("session") else ""
+        extra = f"  -> {b['session']}" + (f" ({b['place']})" if b.get("place") else "") if b.get("session") else ""       # the place: its key may say nothing of it
         prog = b.get("progress") or {}
         p = f"  {prog.get('step', '')} {prog.get('clip', '')} {prog.get('pct', '')}%".rstrip(" %") if prog else ""
         r = b.get("result") or {}

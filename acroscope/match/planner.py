@@ -3,6 +3,7 @@ arms come from one plan of the whole session, not from the picks of the clips be
 """
 import re
 
+from . import pairing
 from ..sources import blackbox, osd
 from ..store import sessions
 
@@ -10,7 +11,7 @@ from ..store import sessions
 def clip_order(name: str | None) -> str | None:
     """A clip's place in time: its readable name `<date>_NNN` sorts chronologically as a string. Anything else (a
     clip without a name falls back to its file name, an id) has no known place: None, and the order rules skip it."""
-    return name if name and re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d+", name) else None
+    return name if name and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]+", name) else None
 
 
 def arm_window(key: str | None, others: list[tuple[str, int]]) -> tuple[int | None, int | None]:
@@ -96,13 +97,13 @@ def plan_session_pairs(runs: list[dict], arms: list[dict], margin: float = PLAN_
 
 def _log_order(bbl: str) -> str:
     """A log's place in time: the dump's date and time in its name (BTFL_..._YYYYMMDD_HHMMSS_...), else the name."""
-    m = re.search(r"_(\d{8})_(\d{6})_", bbl)
+    m = re.search(r"_([0-9]{8})_([0-9]{6})_", bbl)
     return m.group(1) + m.group(2) if m else bbl
 
 
 def _craft(bbl: str) -> str:
     """The quad a log is from: the craft name in BTFL_BLACKBOX_LOG_<craft>_<date>_<time>_..., else the file itself."""
-    m = re.match(r"BTFL_BLACKBOX_LOG_(.+?)_\d{8}_\d{6}_", bbl)
+    m = re.match(r"BTFL_BLACKBOX_LOG_(.+?)_[0-9]{8}_[0-9]{6}_", bbl)
     return m.group(1) if m else bbl
 
 
@@ -135,18 +136,10 @@ def session_plan(session: str, fps: float = 2.0) -> dict:
             idx = blackbox.index_bbl(b)
         except FileNotFoundError:
             continue
-        boot_of = {i: k for k, bt in enumerate(idx.get("boots", [])) for i in bt["arms"]}
-        cum, chain = {}, chains.setdefault(_craft(idx["file"]), [])
         lo_b, hi_b = bound.get(idx["file"], (None, None))
-        for a in idx["arms"]:
-            if not (a.get("frames") and a.get("motors_spun", True)):
-                continue
-            k = boot_of.get(a["index"])
-            if (idx["file"], a["index"]) not in elsewhere and (lo_b is None or a["index"] > lo_b) and (hi_b is None or a["index"] < hi_b):
-                chain.append({"bbl": idx["file"], "index": a["index"], "length": a["length"],
-                              "cum_before": round(cum.get(k, 0.0), 1) if k is not None else None})
-            if k is not None:
-                cum[k] = cum.get(k, 0.0) + a["length"]
+        chains.setdefault(_craft(idx["file"]), []).extend(
+            a for a in pairing.flown_arms(idx)
+            if (a["bbl"], a["index"]) not in elsewhere and (lo_b is None or a["index"] > lo_b) and (hi_b is None or a["index"] < hi_b))
     chains = {c: arms for c, arms in chains.items() if arms}
     out = {v["file"]: {"windows": {}, "ambiguous": False, "planned": []} for v in clips}
     if not chains:

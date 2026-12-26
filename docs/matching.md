@@ -15,6 +15,16 @@ It works from the footage:
 2. It turns the timer runs into arm starts in video time.
 3. It aligns them to the log's arms by length, and by the total counter against the boot's cumulative length.
 
+The boot's cumulative length is the armed time of the power cycle before the arm, which is what the OSD's total
+shows. Every decoded arm of the boot counts in it, also one whose motors never spun. No run is matched to such an
+arm.
+
+An arm from a log with neither eRPM nor a motor column says nothing about its motors: it is matched like any other.
+
+A boot is a run of arms whose uptime keeps rising. Two power cycles are read as one boot when the first ends earlier
+in uptime than the second's first arm starts (#125). The second pack's totals are then off by the first one's armed
+time. The boot's uptime line then spans both power cycles.
+
 Offsets come out within about half a second, and the method carries across the static stretches the compression
 cuts out.
 

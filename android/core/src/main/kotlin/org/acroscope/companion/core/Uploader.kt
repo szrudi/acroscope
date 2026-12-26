@@ -29,7 +29,7 @@ sealed interface UploadResult {
  * each file ends before it sends a byte. Before a batch's first byte the server hears what the batch is called (its
  * sidecar) and what it holds (every file declared with its length): a server that lists what is arriving shows the
  * batch with its whole size, and a drop with no room for it says so then, not an hour into the upload. The sidecar goes again last and
- * whole, so an event or a date changed meanwhile is what the server gets. The phone's copy of a batch is deleted
+ * whole, so a place, a date, a tag or the note changed meanwhile is what the server gets. The phone's copy of a batch is deleted
  * when the server reports the batch done, not when the upload ends.
  *
  * Collecting goes on while a run sends: a file that joins a batch before it is closed goes up with it, one that
@@ -164,12 +164,14 @@ class Uploader(private val store: Store, private val drop: (Pairing) -> Drop) {
         store.updateBatch(batch) { it.copy(server = status) }
     }
 
-    /** What the next event may be called: the names used on this phone first, then the server's, each once. When
-     *  the server cannot be asked (out in the field), the remembered ones. */
-    fun events(): List<String> {
-        val mine = store.now.settings.recentEvents
+    /** What the next batch's place and tags may be called: the names used on this phone first, then the server's,
+     *  each once. When the server cannot be asked (out in the field), the remembered ones. */
+    fun labels(): Labels {
+        val mine = Labels(store.now.settings.recentEvents, store.now.settings.recentTags)
         val pairing = store.now.settings.pairing ?: return mine
-        return try { (mine + drop(pairing).events()).distinct() } catch (e: IOException) { mine }
+        return try {
+            drop(pairing).labels().let { Labels((mine.places + it.places).distinct(), (mine.tags + it.tags).distinctBy(Names::labelKey)) }
+        } catch (e: IOException) { mine }
     }
 
     /** Take a pairing if the server accepts it: returns the name the device is known by there. */

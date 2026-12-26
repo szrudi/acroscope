@@ -9,6 +9,31 @@ the arms a clip shows no run for derived along that line.
 MAX_CLOCK = 0.01
 
 
+def flown_arms(idx: dict) -> list[dict]:
+    """A log's arms a run may be matched to (decoded, motors not known to have stayed still), in log order, each
+    with its boot and `cum_before`: the armed seconds of that power cycle before the arm, which is what the OSD's
+    total shows when it begins. The OSD counts every armed second, so an arm whose motors never spun counts in the
+    total though no run is matched to it (three of them at the start of a pack put every later run of the pack 25 s
+    off its arm). An arm the decoder could not read is in no boot and has no length to count. A log with neither eRPM
+    nor a motor column says nothing about the motors (`motors_spun` None): such an arm may be matched, as the player
+    counts it flown. A boot is an uptime run (`blackbox.boots`), not a proven power cycle: one that ends earlier in
+    uptime than the next one's first arm starts is read as one boot with it, and its armed time then counts in the
+    next pack's totals; the boot's uptime line spans both too (#125)."""
+    boot_of = {i: k for k, bt in enumerate(idx.get("boots", [])) for i in bt["arms"]}
+    cum, out = {}, []
+    for a in idx["arms"]:
+        if not a.get("frames"):
+            continue
+        k = boot_of.get(a["index"])
+        if a.get("motors_spun") is not False:
+            out.append({"bbl": idx["file"], "index": a["index"], "length": a["length"], "vbat_start": a.get("vbat_start"),
+                        "cum_before": round(cum.get(k, 0.0), 1) if k is not None else None,
+                        "boot": k, "uptime_start": a.get("uptime_start")})
+        if k is not None:
+            cum[k] = cum.get(k, 0.0) + a["length"]
+    return out
+
+
 def _elapsed(v: dict, l: dict) -> float | None:
     """For a run the clip starts inside: how far into log arm `l` the clip begins, from the totals (None if unknown)."""
     if v.get("partial_start") and v.get("total_before") is not None and l.get("cum_before") is not None:

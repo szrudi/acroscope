@@ -140,7 +140,9 @@ class DropClientTest {
     fun `every request says who it is from and which protocol it speaks`() {
         var seen: Map<String, String> = emptyMap()
         respond = { x, _ -> seen = x.requestHeaders.mapValues { it.value.first() }.mapKeys { it.key.lowercase() }; x.answer(200, body = """{"events": ["park"]}""") }
-        assertEquals(listOf("park"), client.events())
+        assertEquals(Labels(listOf("park")), client.labels())                   // a server from before places: no tags said
+        respond = { x, _ -> x.answer(200, body = """{"events": ["sports hall", "park"], "tags": ["race-practice"]}""") }
+        assertEquals(Labels(listOf("sports hall", "park"), listOf("race-practice")), client.labels())
         assertEquals("Bearer " + "t".repeat(43), seen["authorization"])
         assertEquals("1.0.0", seen["tus-resumable"])
     }
@@ -149,8 +151,8 @@ class DropClientTest {
     fun `one connection serves call after call, whichever client object makes it`() {
         respond = { x, _ -> x.answer(200, body = """{"events": []}""") }
         val pairing = Pairing("http://127.0.0.1:${server.address.port}", "t".repeat(43))
-        repeat(3) { DropClient(pairing).events() }                              // as the app does: a client per call
-        client.events()
+        repeat(3) { DropClient(pairing).labels() }                              // as the app does: a client per call
+        client.labels()
         assertEquals(4, requests.size)
         assertEquals(1, connections.size, connections.toString())
     }
@@ -334,7 +336,7 @@ class DropClientTest {
         )
         for (page in pages) {
             respond = { x, _ -> x.answer(200, body = page) }
-            for (call in listOf<() -> Unit>({ client.device() }, { client.events() }, { client.batches() }, { client.commit(b, mapOf("x.bbl" to 1L)) }, { client.retry(b) })) {
+            for (call in listOf<() -> Unit>({ client.device() }, { client.labels() }, { client.batches() }, { client.commit(b, mapOf("x.bbl" to 1L)) }, { client.retry(b) })) {
                 val e = assertFailsWith<IOException>(page) { call() }
                 assertTrue(e !is DropException, "$page: $e")                    // tried again later, like no answer at all
             }
@@ -382,11 +384,13 @@ class DropClientTest {
         respond = { x, _ ->
             x.answer(200, body = """[{"id": "$b", "status": "done", "session": "2026-12-12-whoop-race", "error": null, "progress": null,
                 "result": {"clips": ["2026-12-12_001", "2026-12-12_002"], "logs": ["x.bbl"], "gone": ["VID00004.mov"], "short": ["VID00005.mov"]}, "clips": 2, "logs": 1},
-                {"id": "20261212-100000-zz99zz", "status": "failed", "session": null, "error": "ValueError: VID00003.mov: moov atom not found", "result": null, "clips": 1, "logs": 0}]""")
+                {"id": "20261212-100000-zz99zz", "status": "failed", "session": null, "error": "ValueError: VID00003.mov: moov atom not found", "result": null, "clips": 1, "logs": 0},
+                {"id": "20261212-110000-pl01ce", "status": "done", "session": "2026-12-12-s0123456789", "place": "sports hall", "result": {"clips": ["2026-12-12_003"]}, "clips": 1, "logs": 0}]""")
         }
         assertEquals(mapOf(
             b to ServerStatus("done", "2026-12-12-whoop-race", null, listOf("2026-12-12_001", "2026-12-12_002"), listOf("x.bbl"), listOf("VID00004.mov"), listOf("VID00005.mov")),
             "20261212-100000-zz99zz" to ServerStatus("failed", null, "ValueError: VID00003.mov: moov atom not found"),
+            "20261212-110000-pl01ce" to ServerStatus("done", "2026-12-12-s0123456789", null, listOf("2026-12-12_003"), place = "sports hall"),   // its session's place: the key says nothing
         ), client.batches())
     }
 }

@@ -39,6 +39,54 @@ class NamesTest {
     }
 
     @Test
+    fun `a place's or a tag's name is one line of at most forty characters without a comma`() {
+        for ((said, name) in listOf("park" to "park", "  City Park " to "City Park", "fő tér" to "fő tér", "x".repeat(40) to "x".repeat(40), "🛩".repeat(40) to "🛩".repeat(40), "?!" to "?!", "field / hall" to "field / hall", ".x" to ".x"))
+            assertEquals(name, Names.label(said), said)                          // forty characters, however many units each takes
+        for (bad in listOf("", "   ", "x".repeat(41), "a,b", "park, ", "a\nb", "a\tb", "a\u007fb", "a\u0085b", "a\u2028b", "a\u2029b", "half \uD83D", ".", "..", "../park", "a/./b"))
+            assertEquals(null, Names.label(bad), bad)
+        assertEquals("city park", Names.labelKey(" City Park "))
+    }
+
+    @Test
+    fun `a batch on its way is said by its day and its place`() {
+        assertEquals("2026-12-12 · whoop race", Names.planned("2026-12-12", " whoop race "))
+        assertEquals("2026-12-12-unsorted", Names.planned("2026-12-12", " "))         // no place: the key ingest makes
+        assertEquals("2026-12-12-a-b", Names.planned("2026-12-12", "a,b"))            // no name for a place: the key its name makes
+        assertEquals("2026-12-12-" + "x".repeat(41), Names.planned("2026-12-12", "x".repeat(41)))
+    }
+
+    @Test
+    fun `a key of a date and an id is told from a name`() {
+        assertTrue(Names.idKeyed("2026-12-12-s0123456789"))
+        assertTrue(Names.idKeyed("2026-12-12-sabcdef0123"))
+        for (name in listOf("2026-12-12-sports-hall", "2026-12-12-s012345678", "2026-12-12-s01234567890", "2026-12-12-S0123456789", "2026-12-12-s012345678g", "2026-12-12", "x2026-12-12-s0123456789"))
+            assertFalse(Names.idKeyed(name), name)
+    }
+
+    @Test
+    fun `a note that changed takes the place of what it was, and a line put right stays`() {
+        assertEquals("windy", Names.renoted("", "", " windy "))
+        assertEquals("windy", Names.renoted("windy", "windy", "windy"))
+        assertEquals("windy, new props", Names.renoted("windy", "windy", "windy, new props"))
+        assertEquals("mine\nwindy, new props\nlast", Names.renoted("mine\nwindy\nlast", "windy", "windy, new props"))
+        assertEquals("mine\nlast", Names.renoted("mine\nwindy\nlast", "windy", ""))                 // taken back
+        assertEquals("", Names.renoted("windy", "windy", " "))
+        assertEquals("calm", Names.renoted("calm", "windy", "windy"))                              // put right in the batch: it stays
+        assertEquals("calm\nnew props", Names.renoted("calm", "windy", "windy\nnew props"))         // and only what is new joins
+        assertEquals("very windy\nwindy", Names.renoted("very windy", "", "windy"))                 // part of a line is not that line
+        assertEquals("windy\nnew props", Names.renoted("windy\nnew props", "", "windy"))            // a line of it says so already
+        assertEquals("costs $1 \\ day", Names.renoted("windy", "windy", "costs $1 \\ day"))
+    }
+
+    @Test
+    fun `tags that changed are carried over, and one put right stays`() {
+        assertEquals(listOf("race", "gear"), Names.retagged(listOf("race"), listOf("race"), listOf("race", "gear")))
+        assertEquals(listOf("mine", "gear"), Names.retagged(listOf("mine", "Race"), listOf("race"), listOf("gear")))
+        assertEquals(listOf("mine"), Names.retagged(listOf("mine"), listOf("race"), listOf("RACE")))   // taken off the batch: not back
+        assertEquals(listOf("race", "gear"), Names.retagged(listOf("race"), emptyList(), listOf("Race", "gear", "Gear")))
+    }
+
+    @Test
     fun `an event as ingest cleans it, empty when nothing is left`() {
         assertEquals("whoop-race", Names.event(" whoop race! "))
         assertEquals("Test-Flight", Names.event("Test Flight"))               // the case is kept
@@ -50,6 +98,10 @@ class NamesTest {
         assertEquals(Names.eventKey("Park North"), Names.eventKey("park-north"))
         assertEquals("racegow", Names.eventKey("RaceGOW"))
         assertEquals("", Names.eventKey(" ?! "))
+        assertEquals("park-north", Names.placeKey("Park North"))
+        assertEquals("парк 2", Names.placeKey(" Парк 2 "))                       // cleaned, it would be a 2 like any other
+        assertEquals("népliget", Names.placeKey("Népliget"))
+        assertEquals("", Names.placeKey(" ?! "))
     }
 
     @Test
