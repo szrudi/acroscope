@@ -107,9 +107,16 @@ What it does now (0.3):
     it back and pauses it, and it goes on when the app is opened.
   - **Allowed**: such a run asks for the foreground at its start and goes on under its notification, like one that
     started with the screen there.
-  - **Refused all the same** (the phone gives foreground uploads six hours a day): that run sends nothing and is
-    tried again as the ordinary job, which the phone can stop when the Wi-Fi goes. The phone is asked again once
-    the app was opened.
+  - **Not given all the same**: the app looks whether the phone really has the run in the foreground. One that is
+    not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
+  - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
+    for that, the next runs are ordinary jobs too.
+  - **Asked again**: once the app was opened, which is also what gives that time back.
+  - **A flaw in the phone's count** (seen on Android 17; the same code is in 15 and 16): a job put in the
+    foreground with the app in front books all the time the phone has been awake since it was switched on. A run
+    in a pocket is not touched by it while the app was open in the last six hours. One for which the phone had to
+    start the app (it was swiped away, or the phone closed it) is stopped at its start, and goes up as the
+    ordinary job on the next try.
   - **The app changes nothing here itself**: the answer is yours, in the phone's question or its settings.
 - **A job's notification** shows its progress every few seconds, not at every step.
 - **Erase the quad by itself** (in Settings): **Start** erases the quad's flash right after it saved and checked the
