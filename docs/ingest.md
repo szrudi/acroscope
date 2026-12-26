@@ -12,14 +12,88 @@ runs it by itself on complete batches, one at a time; `acroscope ingest [batch..
 |---|---|
 | `VID*.mov` | the clips, as they came off the goggles' card |
 | `*.bbl` | the logs, off a quad |
-| `import.json` | optional, the sidecar: `{date, session, imported_at, host}` |
+| `import.json` | optional, [the sidecar](#the-sidecar) |
 | `.done` | the marker, written last: with it the batch is complete. Optionally a manifest, `{"files": {name: size}}` |
 
 A batch gets there from the laptop's import script, or from a paired device through [the drop](drop.md).
 
+## The sidecar
+
+`import.json` says what the files cannot. Every field is optional.
+
+| Field | What it is |
+|---|---|
+| `date` | the day flown, `YYYY-MM-DD` |
+| `place` | where it was flown: a place's name, as the companion app says it |
+| `tags` | what the outing was: a list of names |
+| `note` | free text for the session's note |
+| `day_tags`, `day_note` | the device's tags and note of the day, said where this batch's own were put right on it |
+| `session` | a name for the session, from before places: the laptop's script and an older app say only this |
+| `imported_at` | when the batch was made, with its offset; its day stands in for a missing `date` |
+| `host` | the machine it came from |
+
+- A place or a tag that could not be a name (more than 40 characters, a comma, more than one line) is left out. The
+  batch is filed all the same.
+- A field of another type than the table's is left out the same way.
+
+## The session a batch joins
+
+A sidecar that says a `place`:
+
+1. The day's session at that place, when there is one. Of several, the one batches made, else the first.
+2. Else the day's session named after the place (`<date>-<name>`) that has no place yet: a batch that said only a
+   name made it. The name has to be the whole of the place's: one with other letters than ASCII's has no such session.
+3. Else a new session keyed `<date>-<id>`.
+
+- The id comes from the day and the place, so a batch of logs and a batch of clips make the same key whichever is
+  first.
+- The key says nothing of the place: a place renamed or corrected renames no folder.
+- A session put at another place since is not joined from the old one. The next batch that says the old place makes a
+  session of its own there, and the place joins the list again if it was gone.
+
+A sidecar that says only a `session` name:
+
+- It goes to `<date>-<name>`, the name cleaned to letters, digits, `_` and `-`.
+- When the name is one of the pilot's places, the session gets that place, and the day's session at that place is
+  joined when there is one.
+
+A sidecar that says neither goes to `<date>-unsorted`.
+
+What the session takes from its batch:
+
+| From the sidecar | What happens |
+|---|---|
+| the place | set when the session has none and no batch gave it one before; a place the pilot set or took off stays so |
+| the tags | added to the session's, 20 in all at most; a tag in another case is the same tag |
+| the note | added on a line of its own unless it is there already, as much of it as fits in 2000 characters; the note that is there is never cut |
+
+- A batch says it once, with its first file: what the pilot changes in the session after that stays, whatever the
+  batch still brings.
+- A batch of logs alone makes the session too, with all of this.
+- The file and these words are one write: a run that stops there does both on its retry.
+- A session renamed or merged while its batch is being taken takes the rest of the batch along.
+
+A device says its day's tags and note whole with every batch. A later batch of the same device in the same session,
+put together on the same day (`imported_at`), brings them up to date:
+
+| On the device since its last batch | In the session |
+|---|---|
+| a tag switched on, a line added to the note | joins |
+| a tag switched off, the note cleared | goes, when it came from the device |
+| the note changed | takes the place of what the device said before |
+| nothing | nothing |
+
+- What was put right in one batch on the device is that batch's: `day_tags` and `day_note` say what the day's were, and
+  the next batch is compared with those.
+- What the pilot changed in the session meanwhile stays: a tag taken off there does not come back, and of a note
+  rewritten there only the device's new lines join.
+- A batch older than the last one taken changes nothing.
+- A change on the device reaches the server with its next batch, not before.
+- A retry of the batch keeps the session of its first run.
+
 ## What happens to a batch
 
-1. **The date and the session** come from the sidecar. An unnamed batch goes to `<date>-unsorted`.
+1. **The date and the session** come from the sidecar: see [The session a batch joins](#the-session-a-batch-joins).
    - The date is the first real `YYYY-MM-DD` day of: the sidecar's `date`, its `imported_at`, the folder's time.
    - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
@@ -135,6 +209,8 @@ now:
 - **its clips**, by their names in the session they are in now: a move, a merge or a rename takes them along;
 - **its session**, where most of its clips are; with no clip left, its own while a log of it is attached there, else
   where most of its logs are;
+- **its place**, that session's, when it has one: a key of a date and an id says nothing, so a list says the day
+  and the place;
 - **its logs** still attached.
 
 And, by the names they came in under:

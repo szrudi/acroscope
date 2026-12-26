@@ -218,30 +218,318 @@ class PlacesDbTest(unittest.TestCase):
         self.assertEqual(self.db.sessions()[0]["moment_tags"], {"roll": 2})
         self.assertEqual(self.db.tag_usage(), {"roll": 2})
 
-    def test_a_batchs_name_sets_the_place_when_it_is_one(self):
-        self.db.set_place("city park")
-        self.assertEqual(self.db.place_from_name(S, "City-Park"), "city park")       # as ingest cleaned the name, in any case
-        self.assertEqual(self.db.load(S)["place"], "city park")
-        self.db.set_place("home")
-        self.assertEqual(self.db.place_from_name(S, "home"), "city park")            # the one it has stays
-        self.db.ensure_session("2026-10-05-x")
-        for name in ("gear-test", "", None):
-            self.assertIsNone(self.db.place_from_name("2026-10-05-x", name))        # no place by that name: none made
-        self.assertEqual([p["name"] for p in self.db.places()], ["city park", "home"])
-        self.db.set_place("★")                                                       # nothing of it is left in a key
-        self.assertIsNone(self.db.place_from_name("2026-10-05-x", "!!"))
-
     def test_a_log_that_makes_the_session_makes_it_at_the_place(self):
         new = "2026-10-05-park"
         self.db.set_place("park")
         self.db.run_batch("b", dbmod.now())
         self.db.c.execute("CREATE TRIGGER stuck BEFORE UPDATE OF place ON sessions BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
         with self.assertRaises(sqlite3.Error):
-            self.db.record_log("b", "x.bbl", new, "x.bbl", "park")
+            self.db.record_log("b", "x.bbl", new, "x.bbl", {"batch": "b", "place": "park"})
         self.assertEqual((self.db.exists(new), self.db.batch_clips("b"), self.db.c.in_transaction), (False, {}, False))
         self.db.c.execute("DROP TRIGGER stuck")
-        self.db.record_log("b", "x.bbl", new, "x.bbl", "park")
+        self.db.record_log("b", "x.bbl", new, "x.bbl", {"batch": "b", "place": "park"})
         self.assertEqual((self.db.load(new)["place"], self.db.load(new)["blackbox"]), ("park", ["x.bbl"]))
+
+class ArrivalTest(unittest.TestCase):
+    """#127, step 4: the session a batch joins, from its date and what its sidecar says, and what the session takes
+    from it."""
+    D = "2026-10-04"
+    ID = r"^2026-10-04-s[0-9a-f]{10}$"
+    UNSORTED = {"session": "2026-10-04-unsorted", "place": None}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Db(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def made(self, key, place=None):
+        self.db.ensure_session(key)
+        if place:
+            self.db.describe(key, place=place)
+        return key
+
+    def test_a_place_makes_a_key_of_the_date_and_an_id(self):
+        a = self.db.arrival(self.D, place="park")
+        self.assertRegex(a["session"], self.ID)
+        self.assertEqual(a["place"], "park")
+        self.assertTrue(dbmod.id_keyed(a["session"]))
+        self.assertFalse(dbmod.id_keyed("2026-10-04-park") or dbmod.id_keyed("2026-10-04") or dbmod.id_keyed("2026-10-04-s12345"))
+        # the same day and place is the same key before any session is there: a batch of logs, then one of clips
+        self.assertEqual(self.db.arrival(self.D, place=" Park ")["session"], a["session"])
+        self.assertNotEqual(self.db.arrival("2026-10-05", place="park")["session"][11:], a["session"][11:])   # the id says nothing of the place: another day's is another
+        self.assertNotEqual(self.db.arrival(self.D, place="field")["session"], a["session"])
+        self.assertEqual((self.db.sessions(), self.db.places()), ([], []))                # asking makes nothing
+
+    def test_a_batch_joins_the_days_session_at_its_place(self):
+        self.made("2026-10-04-morning", "park")
+        self.made("2026-10-05-other", "park")
+        self.assertEqual(self.db.arrival(self.D, place="park"), {"session": "2026-10-04-morning", "place": "park"})
+        self.assertEqual(self.db.arrival(self.D, place="PARK"), {"session": "2026-10-04-morning", "place": "park"})   # the place as the pilot spells it
+        self.assertRegex(self.db.arrival("2026-10-06", place="park")["session"], r"^2026-10-06-s[0-9a-f]{10}$")       # another day's is not it
+        self.assertRegex(self.db.arrival(self.D, place="field")["session"], self.ID)                                # nor another place's
+        self.db.delete_place("park")                                    # off the list, its sessions keep the word: still the day's session there
+        self.assertEqual(self.db.arrival(self.D, place="PARK"), {"session": "2026-10-04-morning", "place": "PARK"})
+
+    def test_of_two_at_one_place_the_one_the_batches_made(self):
+        """The pilot split the day's session at the park in two: the next batch goes where the batches went."""
+        own = self.db.arrival(self.D, place="park")["session"]
+        self.made("2026-10-04-a-split", "park")
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], "2026-10-04-a-split")    # the only one there
+        self.made(own, "park")
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], own)
+        self.made("2026-10-04-b-split", "park")
+        self.db.describe(own, place="field")                                                         # re-placed: the first of the rest
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], "2026-10-04-a-split")
+
+    def test_a_session_keyed_by_the_places_name_is_joined(self):
+        """One made by a batch that said only a name (the laptop's script, an older app), with no place set on it."""
+        self.made("2026-10-04-Sports-Hall")
+        self.assertEqual(self.db.arrival(self.D, place="sports hall"), {"session": "2026-10-04-Sports-Hall", "place": "sports hall"})
+        self.assertRegex(self.db.arrival("2026-10-05", place="sports hall")["session"], r"^2026-10-05-s[0-9a-f]{10}$")
+        self.made("2026-10-06-sports-hall", "field")                    # one by that name the pilot placed elsewhere is not it
+        self.assertRegex(self.db.arrival("2026-10-06", place="sports hall")["session"], r"^2026-10-06-s[0-9a-f]{10}$")
+
+    def test_a_name_alone_keeps_the_key_it_made_before(self):
+        self.assertEqual(self.db.arrival(self.D, name="Test Flight"), {"session": "2026-10-04-Test-Flight", "place": None})
+        for nothing in (None, "", "  ", "---", 7):
+            self.assertEqual(self.db.arrival(self.D, name=nothing), self.UNSORTED, nothing)
+        self.assertEqual(self.db.places(), [])                                             # a name makes no place
+        # the name of one of the places, as ingest cleans it and in any case: that place
+        self.db.set_place("sports hall")
+        self.assertEqual(self.db.arrival(self.D, name="Sports-Hall"), {"session": "2026-10-04-Sports-Hall", "place": "sports hall"})
+        # and the session of that day at that place, when a batch that said its place made one
+        key = self.made(self.db.arrival(self.D, place="sports hall")["session"], "sports hall")
+        self.assertEqual(self.db.arrival(self.D, name="sports-hall"), {"session": key, "place": "sports hall"})
+        self.assertEqual(self.db.arrival(self.D, name="Test Flight")["session"], "2026-10-04-Test-Flight")
+
+    def test_what_is_no_name_for_a_place_is_not_one(self):
+        """The sidecar is the device's: a place that could not be a chip is not taken, and nothing is raised."""
+        for bad in (None, "", "  ", "a,b", "x" * 41, "two\nlines", "tab\there", 7, ["park"], {"name": "park"}, "half \ud83d"):   # the last: text no file or database can hold
+            self.assertEqual(self.db.arrival(self.D, place=bad), self.UNSORTED, bad)
+            self.assertEqual(self.db.arrival(self.D, place=bad, name="park"), {"session": "2026-10-04-park", "place": None}, bad)
+        self.assertRegex(self.db.arrival(self.D, place="x" * 40)["session"], self.ID)
+
+    def test_a_session_takes_what_its_batch_says(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.arrive(key, place="park", tags=["race-practice", "with-friends"], note="windy")
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("park", ["race-practice", "with-friends"], "windy"))
+        self.assertEqual([p["name"] for p in self.db.places()], ["park"])                 # a place from now on
+        # the next batch: the pilot's place stays, the tags join, the note is added once
+        self.db.describe(key, place="field")
+        for _ in range(2):                                                                 # a retry says it again
+            self.db.arrive(key, place="park", tags=["with-friends", "gear-test"], note="second pack")
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("field", ["race-practice", "with-friends", "gear-test"], "windy\nsecond pack"))
+        self.db.arrive(key, note="windy")                                                  # said already
+        self.db.arrive(key)                                                                # nothing said
+        self.assertEqual(self.db.load(key)["note"], "windy\nsecond pack")
+
+    def test_what_a_batch_says_badly_is_left_out(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.arrive(key, place="a,b", tags=["ok", "a,b", 7, "", "x" * 41, None, "ok"], note=7)
+        s = self.db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), (None, ["ok"], ""))
+        self.db.arrive(key, tags="race-practice", note="n" * 5000)                         # not a list; a note without end
+        s = self.db.load(key)
+        self.assertEqual((s["tags"], len(s["note"])), (["ok"], dbmod.NOTE_MAX))
+        self.db.arrive(key, tags=[f"t{i}" for i in range(60)])
+        self.assertEqual(len(self.db.load(key)["tags"]), dbmod.TAGS_MAX)                  # a session's tags are a row of chips, not a log
+        other = self.made("2026-10-04-s9876543210")
+        self.db.arrive(other, place="half \ud83d", tags=["fine", "half \ud83d"], note="half \ud83d")   # half a character, as JSON may carry one
+        s = self.db.load(other)
+        self.assertEqual((s["place"], s["tags"], s["note"]), (None, ["fine"], ""))
+        with self.assertRaises(ValueError):
+            self.db.describe(other, place="half \ud83d")                                 # the pilot's own word is refused, not half kept
+
+    def test_a_place_joins_no_session_that_only_looks_like_it(self):
+        """The session named after the place, by its whole name: not the day's unsorted one, not one that shares what
+        is left of a name in another script, not the one the sidecar's other name would make."""
+        for other in ("unsorted", "2", "gear-test"):
+            self.made(f"2026-10-04-{other}")
+        for said in ({"place": "park"}, {"place": "Парк", "name": "Парк"}, {"place": "Парк 2", "name": "Парк 2"}, {"place": "park", "name": "gear test"}):
+            self.assertRegex(self.db.arrival(self.D, **said)["session"], self.ID, said)
+        self.assertNotEqual(self.db.arrival(self.D, place="Парк")["session"], self.db.arrival(self.D, place="Парк 2")["session"])
+
+    def test_a_session_put_at_another_place_is_not_joined_from_the_old_one(self):
+        """Rudi, on the review: a session moved from the park to the field is no rule for the next batch. One that
+        says the park makes a session at the park, and the park is a place again if it was gone."""
+        first = self.made(self.db.arrival(self.D, place="park")["session"], "park")
+        self.db.describe(first, place="field")
+        self.assertEqual(self.db.arrival(self.D, place="field")["session"], first)
+        for gone in (False, True):
+            if gone:
+                self.db.delete_place("park")
+            second = self.db.arrival(self.D, place="park")["session"]
+            self.assertRegex(second, self.ID)
+            self.assertNotEqual(second, first)
+            self.assertEqual(self.db.arrival(self.D, place="Park")["session"], second)     # the same for every batch of it
+        self.made(second)
+        self.db.arrive(second, place="park")
+        self.assertEqual((self.db.load(first)["place"], self.db.load(second)["place"]), ("field", "park"))
+        self.assertIn("park", [p["name"] for p in self.db.places()])
+        self.assertEqual(self.db.arrival(self.D, place="park")["session"], second)
+        self.db.describe(second, place="home")                                             # and that one moved too
+        third = self.db.arrival(self.D, place="park")["session"]
+        self.assertRegex(third, self.ID)
+        self.assertNotIn(third, (first, second))
+        self.made("2026-10-05-park", "field")                                              # a batch that says it by name alone likewise
+        self.assertRegex(self.db.arrival("2026-10-05", name="park")["session"], r"^2026-10-05-s[0-9a-f]{10}$")
+
+    def test_the_pilots_own_note_is_never_cut(self):
+        key = self.made("2026-10-04-s0123456789")
+        own = "x" * (dbmod.NOTE_MAX + 500) + " THE END"
+        self.db.set_note(key, own)
+        self.db.arrive(key, note="windy")
+        self.assertEqual(self.db.load(key)["note"], own)                                   # no room for more: the batch's is what gives way
+        self.db.set_note(key, "y" * (dbmod.NOTE_MAX - 4))
+        self.db.arrive(key, note="windy")
+        self.assertEqual(self.db.load(key)["note"], "y" * (dbmod.NOTE_MAX - 4) + "\nwin")
+        self.db.describe(key, tags=[f"t{i}" for i in range(dbmod.TAGS_MAX + 5)])
+        self.db.arrive(key, tags=["a", "b", "c", "d", "e", "f", "g"])
+        self.assertEqual(self.db.load(key)["tags"], [f"t{i}" for i in range(dbmod.TAGS_MAX + 5)])
+
+    def test_a_tag_in_another_case_is_the_same_tag(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.arrive(key, tags=["race", "Race"])
+        self.db.arrive(key, tags=["RACE", "gear"])
+        self.assertEqual(self.db.load(key)["tags"], ["race", "gear"])
+
+    def batch(self, name, session, device="phone", **said):
+        self.db.set_batch(name, device=device, session=session)
+        self.db.arrive(session, batch=name, **said)
+        s = self.db.load(session)
+        return s["place"], s["tags"], s["note"]
+
+    def test_a_batch_says_its_words_once(self):
+        """Its words are taken with its first file: what the pilot changed since stays, whatever comes after."""
+        key = self.made("2026-10-04-s0123456789")
+        words = {"place": "park", "tags": ["race", "test"], "note": "windy"}
+        self.assertEqual(self.batch("b1", key, **words), ("park", ["race", "test"], "windy"))
+        self.db.describe(key, place=None, tags=["race"])
+        self.db.set_note(key, "very windy")
+        self.assertEqual(self.batch("b1", key, **words), (None, ["race"], "very windy"))
+        self.assertEqual(self.batch("b2", key, **words), (None, ["race"], "very windy"))     # nor does the next batch that says the same
+        self.assertEqual(self.batch("b3", key, device="other", **words), (None, ["race", "test"], "very windy\nwindy"))     # another device's tags and note are its own; the place was said here, and taken off
+
+    def test_a_batch_no_device_handed_in_says_its_words_once_too(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, device=None, tags=["race"], note="windy")
+        self.db.describe(key, tags=[])
+        self.db.set_note(key, "")
+        self.assertEqual(self.batch("b1", key, device=None, tags=["race"], note="windy")[1:], ([], ""))
+
+    def test_a_batch_whose_session_is_not_there_yet_says_it_when_it_is(self):
+        self.db.set_batch("b1")
+        self.db.arrive("2026-10-04-s0123456789", place="park", batch="b1")
+        self.made("2026-10-04-s0123456789")
+        self.assertEqual(self.batch("b1", "2026-10-04-s0123456789", place="park")[0], "park")
+
+    def test_the_phones_latest_word_replaces_what_it_said_before(self):
+        """The phone says the day's tags and note whole with every batch: what it changed since its last one is
+        changed here, what it never said, or the pilot changed here, is not touched."""
+        key = self.made("2026-10-04-s0123456789")
+        self.db.describe(key, tags=["mine"])
+        self.db.set_note(key, "from the player")
+        self.batch("b1", key, tags=["race", "mine"], note="windy")
+        self.assertEqual(self.batch("b2", key, tags=["race", "mine"], note="windy, new props")[1:], (["mine", "race"], "from the player\nwindy, new props"))
+        self.assertEqual(self.batch("b3", key, tags=["gear"], note="windy, new props\nthen calm")[1:],
+                         (["mine", "gear"], "from the player\nwindy, new props\nthen calm"))        # race was the phone's, mine is not
+        self.db.set_note(key, "from the player\nwindy, NEW props\nthen calm")               # put right here
+        self.assertEqual(self.batch("b4", key, tags=["gear"], note="windy, new props\nthen calm\nand rain")[2],
+                         "from the player\nwindy, NEW props\nthen calm\nand rain")            # only what is new
+        self.assertEqual(self.batch("b2x", key, tags=["race"], note="windy")[1:], (["mine", "gear"], "from the player\nwindy, NEW props\nthen calm\nand rain"))   # a batch from before the last word, taken late
+
+    def test_a_note_the_phone_took_back_goes(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, tags=["race"], note="windy")
+        self.assertEqual(self.batch("b2", key)[1:], ([], ""))
+        self.db.set_note(key, "a\nb")
+        self.batch("b3", key, note="windy")
+        self.assertEqual(self.batch("b4", key)[2], "a\nb")
+
+    def test_what_was_put_right_in_one_batch_is_not_taken_for_the_day(self):
+        """The app says a batch's own words, and the day's beside them where they differ (`day_tags`, `day_note`): the
+        next batch of that day, with the day's words as they were, undoes nothing."""
+        key = self.made("2026-10-04-s0123456789")
+        day = {"tags": ["race"], "note": "windy"}
+        self.assertEqual(self.batch("b1", key, tags=["race", "mine"], note="crash on lap 3", day=day)[1:], (["race", "mine"], "crash on lap 3"))
+        self.assertEqual(self.batch("b2", key, **day)[1:], (["race", "mine"], "crash on lap 3"))
+        self.assertEqual(self.batch("b3", key, tags=["race"], note="windy\nnew props")[1:], (["race", "mine"], "crash on lap 3\nnew props"))
+        key = self.made("2026-10-04-s1111111111")
+        self.batch("c1", key, **day)
+        self.assertEqual(self.batch("c2", key, tags=[], note="calm", day=day)[1:], ([], "calm"))       # put right on the phone: the latest word
+        self.assertEqual(self.batch("c3", key, **day)[1:], ([], "calm"))
+        self.assertEqual(self.batch("c4", key, tags=["race", "gear"], note="windy", day={"tags": ["race"], "note": "windy"})[1:], (["gear"], "calm"))
+        self.assertEqual(self.batch("c5", key, tags=["race"], note="windy", day={"tags": [], "note": "windy"})[1:], (["gear", "race"], "calm"))   # off for the day, kept in this batch: this one's own
+
+    def test_only_what_the_device_put_there_is_its_to_take(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.db.set_note(key, "windy")                                                      # the pilot's, and the device says the same
+        self.batch("b1", key, note="windy")
+        self.assertEqual(self.batch("b2", key)[2], "windy")
+        key = self.made("2026-10-04-s1111111111")
+        self.batch("c1", key, device="a", note="windy")
+        self.batch("c2", key, device="b", note="windy")
+        self.assertEqual(self.batch("c3", key, device="b")[2], "windy")
+        self.assertEqual(self.batch("c4", key, device="a", note="calm")[2], "calm")
+
+    def test_new_lines_beside_the_pilots_own_do_not_make_it_the_devices(self):
+        """The pilot's line and the device's new one read together as all the device says: only the one is its."""
+        key = self.made("2026-10-04-s0123456789")
+        self.db.set_note(key, "windy")
+        self.batch("b1", key, note="windy")
+        self.assertEqual(self.batch("b2", key, note="windy\ncold")[2], "windy\ncold")
+        self.assertIn("windy", self.batch("b3", key)[2].split("\n"))
+
+    def test_what_one_batch_kept_when_the_day_dropped_it_stays(self):
+        key = self.made("2026-10-04-s0123456789")
+        kept, day = {"tags": ["race"], "note": "windy"}, {"tags": [], "note": ""}
+        self.batch("b1", key, **kept)
+        self.assertEqual(self.batch("b2", key, **kept, day=day)[1:], (["race"], "windy"))
+        self.assertEqual(self.batch("b3", key)[1:], (["race"], "windy"))
+        self.assertEqual(self.batch("b4", key, note="calm")[1:], (["race"], "windy\ncalm"))
+
+    def test_a_note_cut_to_fit_is_still_the_devices(self):
+        key = self.made("2026-10-04-s0123456789")
+        own = "x" * (dbmod.NOTE_MAX - 6)
+        self.db.set_note(key, own)
+        self.assertEqual(self.batch("b1", key, note="windy day")[2], own + "\nwindy")
+        self.batch("b2", key, note="windy day")
+        self.assertEqual(self.batch("b3", key, note="calm")[2], own + "\ncalm")
+        self.db.set_note(key, "calm\n" + "y" * (dbmod.NOTE_MAX + 50))                       # the pilot wrote on, past the cap
+        self.assertEqual(self.batch("b4", key, note="sun")[2], "sun\n" + "y" * (dbmod.NOTE_MAX + 50))
+
+    def test_new_lines_that_do_not_fit_are_left_out(self):
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, note="windy")
+        own = "x" * (dbmod.NOTE_MAX - 5)
+        self.db.set_note(key, own)
+        self.assertEqual(self.batch("b2", key, note="new props\nwindy")[2], own)
+
+    def test_a_word_of_another_day_replaces_nothing(self):
+        """A batch collected the day after and dated back says that day's words, or none: it adds, it takes nothing."""
+        key = self.made("2026-10-04-s0123456789")
+        self.batch("b1", key, tags=["race"], note="windy", made="2026-10-04")
+        self.assertEqual(self.batch("b2", key, made="2026-10-05")[1:], (["race"], "windy"))
+        self.assertEqual(self.batch("b3", key, tags=["gear"], note="late", made="2026-10-05")[1:], (["race", "gear"], "windy\nlate"))
+
+    def test_a_batch_says_its_place_before_its_session_is_there(self):
+        self.db.set_batch("b1", status="running")
+        key = self.db.file_batch("b1", self.db.arrival(self.D, place="park")["session"], place="park")
+        b = self.db.batch("b1")
+        self.assertEqual((b["session"], b.get("place")), (key, "park"))
+        self.made(key)                                                                       # there, and at no place: the pilot's word
+        self.assertNotIn("place", self.db.batches()[0])
+        self.db.describe(key, place="field")
+        self.assertEqual(self.db.batch("b1")["place"], "field")
+        self.assertNotIn("said", self.db.batch("b1"))
+
+    def test_arriving_makes_no_session(self):
+        self.db.arrive("2026-10-04-s0123456789", place="park", tags=["x"], note="n")
+        self.assertEqual((self.db.sessions(), self.db.places()), ([], []))
 
 
 class OldDatabaseTest(unittest.TestCase):
@@ -507,6 +795,35 @@ class MergeTest(_Scratch):
         self.session_with_clip(b, "2026-10-14_002.mp4")
         sessions.store().describe(a, place="park")
         self.assertEqual(edits.merge_sessions(a, b)["place"], "park")
+
+    def test_what_both_said_is_no_devices_to_take_back(self):
+        """One of the two copies was the pilot's: a device's next word at the place takes neither."""
+        for device_in, n in (("a", 0), ("b", 1)):
+            a, b = f"2026-10-1{n}-a", f"2026-10-1{n}-b"
+            self.session_with_clip(a, f"2026-10-1{n}_001.mp4")
+            self.session_with_clip(b, f"2026-10-1{n}_002.mp4")
+            db, dev, own = sessions.store(), *((a, b) if device_in == "a" else (b, a))
+            says = {"made": "2026-10-10"}
+            for batch in (f"b{n}1", f"b{n}2"):
+                db.set_batch(batch, device="phone")
+            db.file_batch(f"b{n}1", dev)
+            db.arrive(dev, batch=f"b{n}1", tags=["Race", "gear"], note="windy", **says)
+            db.describe(own, tags=["race"])
+            db.set_note(own, "windy")
+            edits.merge_sessions(a, b)
+            db.file_batch(f"b{n}2", b)
+            db.arrive(b, batch=f"b{n}2", **says)
+            s = db.load(b)
+            self.assertEqual(([t.casefold() for t in s["tags"]], s["note"]), (["race"] * 2, "windy"), device_in)    # each its own spelling; gear was the device's alone
+
+    def test_a_note_both_have_is_there_once(self):
+        """Two batches of one day said the same of two places: merged, it is not said twice."""
+        a, b, c = "2026-10-14-a", "2026-10-14-b", "2026-10-14-c"
+        for i, (s, note) in enumerate(((a, "windy"), (b, "windy"), (c, "windy, cold"))):
+            self.session_with_clip(s, f"2026-10-14_00{i + 1}.mp4")
+            sessions.store().set_note(s, note)
+        self.assertEqual(edits.merge_sessions(a, b)["note"], "windy")
+        self.assertEqual(edits.merge_sessions(c, b)["note"], "windy\nwindy, cold")
 
 
     def test_a_merge_brings_no_place_back_to_the_list(self):

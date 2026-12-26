@@ -28,11 +28,29 @@ The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the c
 | `GET /drop/batches` | | this device's batches and their status |
 | `POST /drop/batches/<batch>/retry` | | a failed batch of this device's, tried again |
 | `GET /drop/device` | | who the token is, the quota and what is staged |
-| `GET /drop/events` | | what the recent sessions were called |
+| `GET /drop/events` | | [what to offer for the next batch](#what-a-device-offers): the places' names, the tags |
 
 - Every request carries `Authorization: Bearer <token>`. Without a valid token every path under `/drop/` answers 401.
 - The tus requests carry `Tus-Resumable: 1.0.0`.
 - A body comes with its `Content-Length`: a chunked one is refused.
+
+
+## What a device offers
+
+`GET /drop/events` answers with the names a device offers the pilot for the next batch, 20 of each at most:
+
+| Key | What it is |
+|---|---|
+| `events` | the names for where it was flown: the pilot's places, then what the sessions without a place are called after their date |
+| `tags` | the sessions' tags, the latest session's first, each once |
+
+- The places come in this order: the ones flown at last first, then the ones never flown at, in the pilot's order.
+- `events` never says `unsorted`, never an id, and never a place's name twice.
+- A place and a tag are said once whatever their case.
+- A server from before places answers with `events` alone, what its sessions were called.
+- What the device sends back is the batch's [sidecar](ingest.md#the-sidecar): `place`, `tags` and `note`
+  (with `day_tags` and `day_note` where they differ from the day's), and `session` holding the place for a server from
+  before places.
 
 ## From staging to the inbox
 
@@ -52,7 +70,7 @@ tab, in `acroscope inbox` and in `GET /api/inbox`. Its row says what the server 
 | `clips`, `logs` | the declared files of each kind |
 | `bytes`, `declared` | the bytes here, of the bytes declared |
 | `current` | the file arriving now, `{name, bytes, declared}`, or none |
-| `planned` | the session the sidecar plans, once the sidecar is here whole |
+| `planned` | the session the sidecar plans, once the sidecar is here whole: `<date> · <place>` when it says a place, else the key its name makes |
 | `last`, `quiet`, `expires` | when something last came, for how many seconds nothing has, and when the batch is dropped if nothing does |
 
 - The sidecar is no file of the counts.

@@ -834,6 +834,41 @@ class ConfigPageTest(unittest.TestCase):
         self.assertEqual(db.share("u" * 24)["state"], "revoked")
         self.assertIsNone(page.query_selector(".shrow [data-down]"))
 
+    def test_a_key_of_a_date_and_an_id_is_said_in_words(self):
+        """#127: the lists that name sessions say one keyed by a date and an id by its day and its place."""
+        from acroscope.store.db import Db
+        root = Path(self.tmp.name)
+        db, keys = Db(root / "t.db"), ["2026-07-11-s0000000001", "2026-07-11-s0000000002", "2026-07-11-s0000000003"]
+        for k in keys:
+            (root / "data" / "videos" / k).mkdir(parents=True)
+            (root / "data" / "videos" / k / "2026-07-11_001.mp4").write_bytes(b"x")
+            self.api.refresh(k, probe_videos=False)
+            self.api.tag(k, "2026-07-11_001.mp4", 1, 2, "a roll", ["roll"])
+        for k in keys[:2]:
+            self.api.describe(k, place="mill")
+        self.addCleanup(lambda: [db.delete_session(k) for k in keys] + [shutil.rmtree(p) for p in (root / "data" / "trash").glob(f"*/{keys[0]}")])
+        self.addCleanup(lambda: db.delete_place("mill"))
+        said = ["2026-07-11 · mill", "2026-07-11 · mill (2)", "2026-07-11 · no place"]
+        db.add_share("k" * 24, keys[1], "2026-07-11_001.mp4", "m01", 1, 2, "x", "2099-01-01T00:00:00+00:00")
+        self.addCleanup(lambda: db.c.execute("DELETE FROM shares WHERE token = ?", ("k" * 24,)))
+        # the words are made alike in the player and here
+        cut = lambda f: (t := (Path(__file__).parent.parent / "acroscope" / "static" / f).read_text())[t.index("// The words for each session"):t.index("  return out;\n};\n", t.index("// The words for each session"))]
+        self.assertEqual(cut("index.html"), cut("config.html"))
+        page = self.open("/config#detection")
+        options = "els => els.filter(o => o.value.startsWith('2026-07-11')).map(o => [o.value, o.textContent.replace(/ \\(\\d+ moments\\)/, '')]).sort()"
+        self.assertEqual(page.eval_on_selector_all("#evalSession option", options), [list(x) for x in zip(keys, said)])
+        page.click("#tabs [data-tab=osd]")
+        page.wait_for_selector("#oDump")
+        page.evaluate("() => { osdNew(); renderOsd(); }")
+        self.assertEqual(page.eval_on_selector_all("#oSession option", options), [list(x) for x in zip(keys, said)])
+        page.click("#tabs [data-tab=shares]")
+        page.wait_for_selector(f".shrow[data-token={'k' * 24}]")
+        self.assertIn("2026-07-11 · mill (2) ›", page.inner_text(f".shrow[data-token={'k' * 24}]"))
+        self.api.delete_clip(keys[0], "001")
+        page.click("#tabs [data-tab=bin]")
+        page.wait_for_function("() => /→ 2026-07-11 · mill ·/.test($('#binList').textContent)")
+        self.assertNotRegex(page.inner_text("#binList"), r"-s[0-9a-f]{10}")
+
     # ---- devices --------------------------------------------------------------------------------------------------
 
     def drop_status(self, token: str) -> int:

@@ -41,7 +41,7 @@ an empty database does it at start) and not read afterwards.
 
 ## What a session says of itself
 
-A session is described by fields, beside the key its folder is named by (`<date>-<name>`):
+A session is described by fields, beside the key its folder is named by:
 
 | Field | How many | What it is |
 |---|---|---|
@@ -55,11 +55,17 @@ A session is described by fields, beside the key its folder is named by (`<date>
   Editing or merging those sessions does not bring it back. Named again, in any case, it has those sessions again.
 - **A place's and a tag's name** is one line of at most 40 characters, without a comma, and without a `.` or `..`
   between slashes.
-- **A batch that says only a name** (the companion app's event, the laptop's script) makes `<date>-<name>` as before.
-  When the name is one of the places, as ingest cleans it and in any case, the new session is there.
-  A session that was there already keeps what it has, no place included.
+- **The key** is `<date>-<name>` for a session a name made, and `<date>-<id>` for one a batch that says its place
+  made (`s` and ten hex digits). Either way its first ten characters are its date.
+- **A key of a date and an id** is not shown for a name: the player and the lists say the day and the place
+  (`2026-10-04 · park`, the second of one day and place `2026-10-04 · park (2)`). The key itself, which is the folder's
+  name, is in the head of the picker's form, in the tooltips and in the CLI.
+- **Which session a batch joins**, and what the session takes from it, is in
+  [The session a batch joins](ingest.md#the-session-a-batch-joins).
 - **A merge** leaves the session merged into its place, or gives it the other's when it has none, and adds the
   other's tags to its own.
+- **A note both had** is there once after a merge. What both had, a tag or a note, is no longer a device's to take back
+  (see [The session a batch joins](ingest.md#the-session-a-batch-joins)).
 
 The session list shows more, counted and never stored:
 

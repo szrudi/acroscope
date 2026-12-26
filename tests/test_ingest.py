@@ -764,6 +764,119 @@ clock.fix_clock = fix""")
         self.assertEqual([v.get("timescale") for v in vids], [None, 2.0])          # 001 done before the crash, 002 by the retry
         self.assertGreater(vids[1]["duration"], vids[0]["duration"] * 1.8)
 
+    def test_a_batch_that_says_its_place(self):
+        """#127: a sidecar that says where it was flown (the companion app's) makes a session keyed by its date and
+        an id, with the place, the tags and the note on it. The next batch of that day and place joins it, whichever
+        comes first and whatever each brings: one of logs alone makes the session with its place too, and one that
+        says only the place's name (the laptop's script) finds it."""
+        quiet = "ingest._cli = lambda *a: 0"                             # no decode, no automatch: not what this is about
+        def batch(name, sidecar, clip=None, log=None):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            if clip:
+                shutil.copy(clip, b / clip.name) if clip.exists() else make_clip(b / clip.name)
+            if log:
+                (b / log).write_bytes(b"x")
+            (b / "import.json").write_text(json.dumps(sidecar))
+            (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+            r = self.run_patched(name, quiet)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return b
+        db = Db(self.root / "t.db")
+        day = {"date": "2026-10-11", "imported_at": "2026-10-11T10:00:00+02:00"}
+        batch("b0", {**day, "place": "City Park", "session": "City Park", "tags": ["race-practice"], "note": "windy"}, log="BTFL_first.bbl")
+        (key,) = [s["session"] for s in db.sessions()]
+        self.assertRegex(key, r"^2026-10-11-s[0-9a-f]{10}$")
+        s = db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"], s["blackbox"]), ("City Park", ["race-practice"], "windy", ["BTFL_first.bbl"]))
+        self.assertEqual([p["name"] for p in db.places()], ["City Park"])
+        src = self.root / "VID0001.mov"
+        make_clip(src)
+        batch("b1", {**day, "place": "city park", "session": "city park", "tags": ["with-friends", "race-practice"], "note": "second pack"}, clip=src)
+        self.assertEqual([s["session"] for s in db.sessions()], [key])                          # the same session, however the place was typed
+        s = db.load(key)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("City Park", ["race-practice", "with-friends"], "windy\nsecond pack"))
+        (v,) = s["videos"]
+        self.assertEqual(v["name"], "2026-10-11_001")
+        self.assertTrue((self.data / "videos" / key / v["file"]).exists() and (self.data / "originals" / key).is_dir())
+        self.assertEqual([b["session"] for b in db.batches()], [key, key])
+        batch("b2", {**day, "session": "city-park"}, log="BTFL_late.bbl")                       # only a name, and it is the place's
+        self.assertEqual([s["session"] for s in db.sessions()], [key])
+        self.assertEqual(db.load(key)["blackbox"], ["BTFL_first.bbl", "BTFL_late.bbl"])
+        batch("b3", {**day, "session": "gear test"}, log="BTFL_other.bbl")                      # a name that is no place: the key it always made
+        self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-gear-test", key])
+        self.assertEqual((db.load("2026-10-11-gear-test")["place"], [p["name"] for p in db.places()]), (None, ["City Park"]))
+        said = self.cli("inbox").stdout.splitlines()                                             # the inbox: the key, and the place it says nothing of
+        self.assertEqual([l.split("-> ")[1] for l in said if "-> " in l], [f"{key} (City Park)"] * 3 + ["2026-10-11-gear-test"])
+        r = self.cli("sessions", "2026-10-11 city park", "--json")                              # found by its day and its place
+        self.assertEqual((r.returncode, json.loads(r.stdout)["session"]), (0, key), r.stderr)
+
+    def test_a_run_stopped_between_a_log_and_its_words(self):
+        """#127: the log is recorded, and then the run dies: the retry finds nothing left to file, and the session
+        has its place, tags and note all the same. What the pilot changed before a retry stays."""
+        b = self.data / "inbox" / "b0"
+        b.mkdir(parents=True)
+        (b / "BTFL_first.bbl").write_bytes(b"x")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["race"], "note": "windy"}))
+        (b / ".done").write_text("")
+        quiet = "ingest._cli = lambda *a: 0"
+        r = self.run_patched("b0", quiet + "\nfrom acroscope.store.db import Db\ndef dies(*a, **k): raise OSError('database is locked')\nDb._arrive = dies")
+        self.assertNotEqual(r.returncode, 0)
+        db = Db(self.root / "t.db")
+        db.retry_batch("b0")
+        r = self.run_patched("b0", quiet)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (s,) = db.sessions()
+        s = db.load(s["session"])
+        self.assertEqual((s["place"], s["tags"], s["note"], s["blackbox"]), ("park", ["race"], "windy", ["BTFL_first.bbl"]))
+
+    def test_a_session_renamed_while_its_batch_is_taken(self):
+        """#127: minutes pass between two clips, and the pilot renames the session: the next clip goes where the first
+        went, and no session is made again under the old key."""
+        b = self.two_clip_batch("b0")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["race"], "imported_at": "half \ud83d"}))
+        (b / ".done").write_text("")
+        r = self.run_patched("b0", """ingest._cli = lambda *a: 0
+from acroscope.store import edits, sessions
+real, n = encode.compress, [0]
+def compress(src, dst, pct=None):
+    n[0] += 1
+    if n[0] == 2:
+        (s,) = sessions.store().sessions()
+        edits.rename_session(s["session"], "2026-10-11-renamed")
+    return real(src, dst, pct)
+encode.compress = compress""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-renamed"])
+        s = db.load("2026-10-11-renamed")
+        self.assertEqual((s["place"], s["tags"], len(s["videos"])), ("park", ["race"], 2))
+        for v in s["videos"]:
+            self.assertTrue((self.data / "videos" / "2026-10-11-renamed" / v["file"]).exists() and (self.data / v["original"]).exists(), v)
+        self.assertEqual([p.name for p in (self.data / "videos").iterdir()], ["2026-10-11-renamed"])
+
+    def test_a_session_renamed_between_a_clips_record_and_its_files(self):
+        b = self.two_clip_batch("b0")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park"}))
+        (b / ".done").write_text("")
+        r = self.run_patched("b0", """ingest._cli = lambda *a: 0
+from acroscope.store import edits
+from acroscope.store.db import Db
+real, n = Db.record_ingested, [0]
+def record(self, *a, **k):
+    real(self, *a, **k)
+    n[0] += 1
+    if n[0] == 2:
+        (s,) = self.sessions()
+        edits.rename_session(s["session"], "2026-10-11-renamed")
+Db.record_ingested = record""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual([s["session"] for s in db.sessions()], ["2026-10-11-renamed"])
+        self.assertEqual([p.name for p in (self.data / "videos").iterdir()], ["2026-10-11-renamed"])
+        for v in db.load("2026-10-11-renamed")["videos"]:
+            self.assertTrue((self.data / "videos" / "2026-10-11-renamed" / v["file"]).exists() and (self.data / v["original"]).exists(), v)
+
     def two_clip_batch(self, name: str) -> Path:
         b = self.data / "inbox" / name
         b.mkdir(parents=True)
