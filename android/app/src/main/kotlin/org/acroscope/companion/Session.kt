@@ -121,6 +121,12 @@ class Session(private val g: Graph) {
     @Volatile private var watch: Pair<SerialPort, Blackbox>? = null
     /** The screen is there: someone can see it, and the phone lets a job of the app's into the foreground. */
     val watched = MutableStateFlow(false)
+    /** The phone lets the app run in the background ([Graph.background]), as last looked at: what the settings show. */
+    val background = MutableStateFlow(false)
+    /** The phone refused a job the foreground with the screen away, though it lets the app run in the background (the
+     *  day's time for foreground uploads is used up, as a rule). It is not asked again until the screen was there,
+     *  which is also what gives that time back. */
+    @Volatile var refused = false
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
     private var watching: Job? = null
@@ -264,6 +270,7 @@ class Session(private val g: Graph) {
      *  while someone can see them. */
     fun watch(on: Boolean): Job {
         if (watched.value != on) log(if (on) "the screen is there" else "the screen was left")
+        if (on) refused = false
         watched.value = on
         away = !on
         watching?.cancel()
@@ -276,6 +283,14 @@ class Session(private val g: Graph) {
                 held?.rest()                                // the erase stays on offer, on a line opened when asked
             }
         }.also { watching = it }
+    }
+
+    /** Whether the phone lets the app run in the background, read again: when the screen comes, and when the phone's
+     *  question about it closes. */
+    fun lookAtBackground() {
+        val now = g.background()
+        if (now != background.value) log(if (now) "the phone lets the app run in the background (battery use: unrestricted)" else "the phone no longer lets the app run in the background")
+        background.value = now
     }
 
     /** One reading of the quad's temperature and of how much log its flash holds, unless a save or an erase has its

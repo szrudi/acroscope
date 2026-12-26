@@ -2,6 +2,7 @@ package org.acroscope.companion
 
 import android.app.Application
 import android.content.Context
+import android.os.PowerManager
 import org.acroscope.companion.core.ActivityLog
 import org.acroscope.companion.core.Collector
 import org.acroscope.companion.core.Drop
@@ -22,6 +23,9 @@ class Graph(
     val clock: () -> ZonedDateTime = ZonedDateTime::now,
     /** Where the activity log is kept; a test keeps it in memory. */
     logFile: File? = null,
+    /** The phone lets the app run in the background whenever it has something to do (its battery use is set to
+     *  "Unrestricted"): asked each time, since the pilot changes it in the phone's settings. */
+    val background: () -> Boolean = { false },
 ) {
     /** What the app did, said by whichever part of it acts: the screen, and the jobs that run with it closed. */
     val log = ActivityLog(logFile, clock, { store.now.settings })
@@ -41,7 +45,8 @@ class App : Application() {
     private fun real(): Graph {
         // the state (with the token) and the activity log in the app's own storage, the footage where there is room
         val files = getExternalFilesDir(null) ?: filesDir
-        return Graph(Store(File(filesDir, "state"), files), SafCards(this), UsbQuads(this), WorkRunner(this), logFile = File(filesDir, "state/activity.log"))
+        return Graph(Store(File(filesDir, "state"), files), SafCards(this), UsbQuads(this), WorkRunner(this), logFile = File(filesDir, "state/activity.log"),
+            background = { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) })
             .also { it.log.say("the app started: version ${BuildConfig.VERSION_NAME}") }   // a line each time the phone starts the app's process, for a job too
     }
 }

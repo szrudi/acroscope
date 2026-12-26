@@ -124,7 +124,9 @@ class World(val drop: FakeDrop = FakeDrop(), val cards: FakeCards = FakeCards(),
     val root: File = Files.createTempDirectory("world").toFile()
     val runner = InlineRunner()
     val pairings = mutableListOf<Pairing>()
-    val graph = Graph(Store(File(root, "state"), File(root, "files")), cards, quads, runner, drop = { pairings += it; drop }, clock = { clock }).also { runner.graph = it }
+    /** The phone lets the app run in the background (its battery use is "Unrestricted"), as its settings say now. */
+    @Volatile var background = false
+    val graph = Graph(Store(File(root, "state"), File(root, "files")), cards, quads, runner, drop = { pairings += it; drop }, clock = { clock }, background = { background }).also { runner.graph = it }
     val store get() = graph.store
     val session get() = graph.session
 

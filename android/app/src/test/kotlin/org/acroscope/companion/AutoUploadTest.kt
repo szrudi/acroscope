@@ -60,6 +60,13 @@ class AutoUploadTest {
         return w.store.now.batches.single().id
     }
 
+    /** One more clip collected, into a batch of its own, to go up. */
+    private fun pending2() {
+        w.card(FakeFile("VID00001.mov", movie(100)), FakeFile("VID00002.mov", movie(200)))
+        w.session.collectNow(TREE) { false }
+        w.runner.ran.clear()
+    }
+
     /**
      * The phone as a job that asks for the foreground meets it: it lets the job in, or refuses as it refuses an app
      * that is not in front. `asked`: what was asked for, and the server's calls made before it.
@@ -211,6 +218,79 @@ class AutoUploadTest {
         assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
         assertEquals(emptyList(), notes())
+    }
+
+    // An app the phone lets run in the background (battery use "Unrestricted") is given the foreground with the screen
+    // away too: a run that starts in a pocket, or starts again there after its network broke, then goes on as one
+    // that started with the screen there does.
+    @Test
+    fun `let run in the background, a run that starts with the screen away is in the foreground from its first byte`() {
+        val id = pending()
+        w.background = true
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone, attempt = 1))
+        val asked = phone.asked.single()
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, asked.foregroundServiceType)
+        assertEquals(emptyList(), phone.before)                                  // before any word with the server
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(listOf("upload by itself: started, try 2, the screen away, the phone lets the app run in the background", "upload by itself: in the foreground"),
+            logged().filter { it.startsWith("upload by itself: ") }.take(2))
+    }
+
+    // Refused all the same (the day's time for foreground uploads is used up, as a rule), the job is one WorkManager
+    // lists as in the foreground and no longer stops: sending on, it would send on over a network that costs.
+    @Test
+    fun `refused the foreground in the background, a run sends nothing and is tried again, then as the ordinary job the phone can stop`() {
+        val id = pending()
+        w.background = true
+        val no = Phone(refuses = true)
+        assertEquals(Result.retry(), auto(no))
+        assertEquals(1, no.asked.size)
+        assertEquals(emptyList(), w.drop.calls.toList())                         // not a word with the server
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        assertEquals(listOf("upload by itself: started, try 1, the screen away, the phone lets the app run in the background",
+            "upload by itself: the phone refused it the foreground (the app is not in front)",
+            "upload by itself: not run now, to be tried again as an ordinary job"), logged().takeLast(3))
+        val phone = Phone()                                                      // would let it in: it is not asked again
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: started, try 1, the screen away" in logged(), logged().toString())
+    }
+
+    @Test
+    fun `once the screen was there again, a run in the background asks the phone again`() {
+        pending()
+        w.background = true
+        assertEquals(Result.retry(), auto(Phone(refuses = true)))
+        ended { w.session.watch(true).cancel(); w.session.watch(false).join() }  // the pilot opened the app, and left it
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(1, phone.asked.size)
+    }
+
+    @Test
+    fun `refused with the screen there, a run still goes up, also where the phone lets the app run in the background`() {
+        val id = pending()
+        w.background = true
+        w.session.watched.value = true
+        assertEquals(Result.success(), auto(Phone(refuses = true)))              // the screen left that instant: a pilot is at it
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        w.session.watched.value = false
+        val phone = Phone()
+        pending2()
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(1, phone.asked.size)                                        // and the next run in a pocket asks as it would have
+    }
+
+    @Test
+    fun `the button's upload, refused the foreground in the background, still goes up`() {
+        val id = pending()
+        w.background = true
+        val phone = Phone(refuses = true)
+        assertEquals(Result.success(), ended { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(phone).build().doWork() })
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)             // the pilot pressed it: it is not put off
     }
 
     @Test
