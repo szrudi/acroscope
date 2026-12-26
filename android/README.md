@@ -111,6 +111,9 @@ What it does now (0.3):
     not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
+  - **Kept when the app is closed**: what the phone did not give is stored with the app's state. A later try for
+    which the phone starts the app anew asks for nothing either: the phone would refuse it like the last, and the
+    try would be lost to the asking.
   - **Asked again**: once the app was opened, which is also what gives that time back.
   - **A flaw in the phone's count** (seen on Android 17; the same code is in 15 and 16): a job put in the
     foreground with the app in front books all the time the phone has been awake since it was switched on. A run
