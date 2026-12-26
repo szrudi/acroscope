@@ -1,5 +1,6 @@
 """The player end to end in a headless browser: a real `acroscope serve` child on a scratch data dir and database,
-driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi's: 412 x 927 CSS px).
+driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi's: 412 x 927 CSS px), upright and on
+its side.
 
 Needs `scripts/browser-setup.sh` once (Playwright in the venv, the browser and its libraries under ~/.cache, no
 root); skipped where the browser is not there, so the suite still runs anywhere. What a browser cannot stand in for:
@@ -32,6 +33,7 @@ except ImportError:
 
 LIBS = Path(os.environ.get("ACROSCOPE_BROWSER_LIBS", "~/.cache/acroscope-browser")).expanduser() / "usr" / "lib" / "x86_64-linux-gnu"
 PHONE = {"viewport": {"width": 412, "height": 927}, "is_mobile": True, "has_touch": True}
+LANDSCAPE = {"viewport": {"width": 927, "height": 412}, "is_mobile": True, "has_touch": True}      # the same phone on its side
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 
 
@@ -246,6 +248,118 @@ class PlayerTest(unittest.TestCase):
                         }""", [tab, rows, hide])
                         self.assertGreater(r["height"], 20)
                         self.assertAlmostEqual(r["bottom"], r["inner"], delta=1)
+
+    # ---- the phone on its side (#134) ---------------------------------------------------------------------------
+
+    # every box as the page has it; `spill` is each part's own content against its own width
+    LAND = """() => { const r = q => { const b = (typeof q === 'string' ? document.querySelector(q) : q).getBoundingClientRect();
+        return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const pane = {clips: '#clips', logs: '#logs', inbox: '#inbox', moments: '#moments', sugg: '#sugg'}[document.body.dataset.tab];
+      return {inner: [innerWidth, innerHeight], video: r('#v'), strip: r('#strip'), read: r('.rorow'), status: r('#status'), head: r('header'), session: r('#session'),
+              config: r('#toConfig'), title: r('header h1'), tabs: r('#mtabs'), tab: [...document.querySelectorAll('#mtabs span')].map(r), pane: r(pane),
+              rail: r('.mctl'), buttons: [...document.querySelectorAll('.mctl button')].map(b => ({act: b.dataset.act, ...r(b)})),
+              canvas: [strip.height, Math.round(strip.clientHeight * devicePixelRatio)],
+              spill: ['header', '#session', '#mtabs', pane, '.mctl', '.rorow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
+
+    def test_on_its_side_the_picture_has_the_height(self):
+        """A phone on its side (927 x 412). The picture takes the height (it had 140 px of the 412, less than upright),
+        the strip and the readout sit under it at its width, and the status line is written at the readout's end. The
+        session's button, the tabs and the open tab's list are a column at the left edge (a list had 0 to 7 px), the
+        seven buttons a rail at the right one, a thumb's worth each. Nothing spills, whichever tab is open."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; readout(); }")
+        page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+        for tab in ("moments", "clips", "sugg", "logs", "inbox"):
+            page.tap(f"#mtabs [data-mtab={tab}]")                      # a tap where the tab is drawn: nothing lies over it
+            b = page.evaluate(self.LAND)
+            with self.subTest(tab=tab):
+                self.assertEqual(b["inner"], [927, 412])
+                self.assertEqual(page.evaluate("() => document.body.dataset.tab"), tab)
+                v, col = b["video"], b["head"]
+                self.assertGreaterEqual(v["height"], 300, b)                                   # the picture: the height is what a 16:9 one lacks here
+                self.assertGreaterEqual(v["width"], 520, b)
+                self.assertGreaterEqual(v["top"], 0, b)
+                self.assertAlmostEqual(col["left"], 0, delta=1, msg=b)                         # the column, at the left edge
+                self.assertGreaterEqual(col["width"], 280, b)
+                self.assertLessEqual(col["right"], v["left"], b)
+                for part in ("session", "config"):                                             # the session's button and the way to /config, in it
+                    self.assertGreater(b[part]["width"], 30, (part, b))
+                    self.assertTrue(b[part]["left"] >= col["left"] and b[part]["right"] <= col["right"] and b[part]["bottom"] <= col["bottom"], (part, b))
+                self.assertGreaterEqual(b["session"]["height"], 30, b)
+                self.assertEqual(b["title"]["width"], 0, b)                                    # the name has no room here
+                self.assertGreaterEqual(b["tabs"]["top"], col["bottom"] - 1, b)                # the tabs under it
+                self.assertTrue(b["tabs"]["left"] >= col["left"] - 0.5 and b["tabs"]["right"] <= col["right"] + 0.5, b)
+                self.assertGreaterEqual(b["tabs"]["height"], 34, b)
+                self.assertTrue(all(t["left"] >= b["tabs"]["left"] - 0.5 and t["right"] <= b["tabs"]["right"] + 0.5 and t["width"] > 20 for t in b["tab"]), b)
+                self.assertGreaterEqual(b["pane"]["top"], b["tabs"]["bottom"] - 1, b)          # and the list to the bottom
+                self.assertTrue(b["pane"]["left"] >= col["left"] - 0.5 and b["pane"]["right"] <= col["right"] + 0.5, b)
+                self.assertGreaterEqual(b["pane"]["width"], 280, b)
+                self.assertGreaterEqual(b["pane"]["height"], 240, b)
+                self.assertTrue(400 <= b["pane"]["bottom"] <= 412.5, b)                         # to the bottom edge: no band left under it
+                for part in ("strip", "read"):                                                 # under the picture, at its width
+                    self.assertAlmostEqual(b[part]["left"], v["left"], delta=1, msg=(part, b))
+                    self.assertAlmostEqual(b[part]["right"], v["right"], delta=1, msg=(part, b))
+                self.assertGreaterEqual(b["strip"]["top"], v["bottom"], b)
+                self.assertGreaterEqual(b["strip"]["height"], 40, b)
+                self.assertEqual(b["canvas"][0], b["canvas"][1], b)                            # drawn at the height it is shown at
+                self.assertGreaterEqual(b["read"]["top"], b["strip"]["bottom"], b)
+                self.assertGreaterEqual(b["read"]["height"], 16, b)
+                self.assertTrue(400 <= b["read"]["bottom"] <= 412.5, b)
+                st = b["status"]                                                               # the status line: at the readout's end, one line
+                self.assertTrue(st["left"] >= v["left"] and st["right"] <= v["right"] + 0.5, b)
+                self.assertTrue(st["top"] >= b["strip"]["bottom"] and st["bottom"] <= 412.5 and 10 <= st["height"] <= 22, b)
+                self.assertGreater(st["width"], 100, b)
+                rail = b["rail"]                                                               # the rail, at the right edge
+                self.assertGreaterEqual(rail["left"], v["right"], b)
+                self.assertLessEqual(rail["right"], 927.5, b)
+                self.assertEqual([x["act"] for x in sorted(b["buttons"], key=lambda x: x["top"])], ["sticks", "loop", "in", "out", "tag", "prev", "next"])
+                for x in b["buttons"]:
+                    self.assertTrue(x["width"] >= 44 and x["height"] >= 44 and x["top"] >= 0 and x["bottom"] <= 412.5, x)
+                for q, sw, cw in b["spill"]:
+                    self.assertLessEqual(sw, cw, (q, b))
+        page.evaluate("() => { $('#status').textContent = '' }")                                # nothing to say: nothing over the readout's end
+        self.assertEqual(page.evaluate(self.LAND)["status"]["width"], 0)
+
+    def test_only_a_phone_on_its_side_is_laid_out_so(self):
+        """The layout is for a screen that is wide, short and the phone's kind: a short desktop window keeps its three
+        columns, and a phone-sized window that is upright, or wide but tall enough for the upright layout (a small
+        tablet), keeps the tab bar along its bottom edge."""
+        where = "() => { const t = document.getElementById('mtabs').getBoundingClientRect(); return {top: t.top, bottom: t.bottom, width: t.width, inner: [innerWidth, innerHeight], aside: document.querySelector('aside').getBoundingClientRect().width}; }"
+        for size, kind in (((927, 412), "side"), ((1440, 480), "desktop"), ((900, 700), "upright"), ((412, 500), "upright"), ((927, 520), "side"), ((927, 521), "upright")):
+            with self.subTest(size=size):
+                page = self.open(self.SHARE, {"viewport": {"width": size[0], "height": size[1]}})
+                t = page.evaluate(where)
+                if kind == "side":
+                    self.assertLess(t["bottom"], 120, t)                                   # the tabs at the top of the column
+                    self.assertLess(t["width"], 0.5 * size[0], t)
+                elif kind == "upright":
+                    self.assertAlmostEqual(t["bottom"], size[1], delta=1, msg=t)           # along the bottom edge, the screen's width
+                    self.assertAlmostEqual(t["width"], size[0], delta=1, msg=t)
+                else:
+                    self.assertEqual(t["width"], 0, t)                                     # the desktop has no tab bar, and its clips at the left
+                    self.assertAlmostEqual(t["aside"], 260, delta=1, msg=t)
+
+    def test_turning_the_phone_keeps_the_place(self):
+        """Turning the phone lays the same page out anew: the clip stays where it was, the open tab and a moment being
+        typed stay open, and the strip is drawn again at its new size; turning back brings the upright layout back."""
+        page = self.open(self.SHARE, PHONE)
+        page.tap("#mtabs [data-mtab=clips]")
+        page.evaluate("() => { window.__same = 1; v.pause(); v.currentTime = 2.5; tagNow(); $('#edTitle').value = 'half way'; }")
+        state = "() => ({t: v.currentTime, tab: document.body.dataset.tab, same: window.__same, editor: $('#editor').classList.contains('open'), title: $('#edTitle').value, " \
+                "tabs: document.getElementById('mtabs').getBoundingClientRect().bottom, canvas: [strip.width, strip.height, Math.round(strip.clientWidth * devicePixelRatio), Math.round(strip.clientHeight * devicePixelRatio)]})"
+        for size, side in (((927, 412), True), ((412, 927), False), ((927, 412), True)):
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.wait_for_function("w => innerWidth === w", arg=size[0])
+            page.wait_for_timeout(100)
+            st = page.evaluate(state)
+            with self.subTest(size=size):
+                self.assertEqual((st["t"], st["tab"], st["same"], st["editor"], st["title"]), (2.5, "clips", 1, True, "half way"), st)
+                self.assertEqual(st["canvas"][:2], st["canvas"][2:], st)
+                if side:
+                    self.assertLess(st["tabs"], 120, st)
+                else:
+                    self.assertAlmostEqual(st["tabs"], 927, delta=1, msg=st)
 
     def test_the_inbox_says_what_became_of_a_batch_since(self):
         """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab

@@ -214,6 +214,46 @@
   body.phone .readout:has(.msg) { display:block; white-space:normal }   /* a message (cannot play, file missing) still wraps: it is read, not glanced at */
   body.phone .snote { display:none } body.phone #editor, body.phone #sharebox { position:fixed; left:0; right:0; bottom:46px; max-height:70vh; overflow:auto; z-index:4; border-radius:8px 8px 0 0 }
   body.phone #shOut iframe { height:62vh }
+  /* a phone on its side (#134): the picture as tall as the screen lets it, the strip and the readout under it at its
+     width; the session's button, the tabs and the open tab's list in a column at one edge, the buttons in a rail at
+     the other, a thumb each. The same page laid out anew, so turning the phone keeps the clip's place and what is
+     open. Short and wide as well as the phone's kind: a taller screen has room for the upright layout */
+  @media (orientation: landscape) and (max-height: 520px) {
+    /* which edge holds what: the column at the left, the rail at the right. The mirror is this rule alone: the tracks
+       and the areas' names the other way round, and the three values under them swapped left for right */
+    body.phone { --col:300px; --rail:48px; --gap:6px;
+      --il:env(safe-area-inset-left, 0px); --ir:env(safe-area-inset-right, 0px); --ib:env(safe-area-inset-bottom, 0px);
+      --cols:var(--col) minmax(0, 1fr) var(--rail);
+      --areas:"head video rail" "tabs video rail" "chips video rail" "list video rail" "list strip rail" "list read rail";
+      --pad:0 calc(var(--gap) + var(--ir)) var(--ib) var(--il);          /* the rail keeps a gap to its edge, the column sits on its own */
+      --edge:0 1px 0 0;                                                   /* the column's line, towards the picture */
+      --status:calc(var(--rail) + 2 * var(--gap) + var(--ir) + 4px) }     /* from the right edge to the readout's end */
+    body.phone { grid-template-columns:var(--cols); grid-template-rows:auto auto auto minmax(0, 1fr) auto auto; grid-template-areas:var(--areas); column-gap:var(--gap); padding:var(--pad) }
+    body.phone main, body.phone .center { display:contents }   /* the header, the picture, the lists and the tabs: all parts of the one grid */
+    body.phone::after { content:''; grid-area:1 / head / -1 / head; z-index:11; pointer-events:none; border:0 solid var(--line); border-width:var(--edge) }
+    /* the column: the session's button (the header never hides here: it costs the picture nothing), the tabs, the list */
+    body.phone header, body.phone.hide-head header { grid-area:head; display:flex; flex-wrap:nowrap; min-height:44px; padding:4px 8px; gap:6px; z-index:9 }
+    body.phone header h1 { display:none } body.phone header #session { flex:1 }
+    body.phone .mtabs { grid-area:tabs; margin:0; padding:0; border-top:0; border-bottom:1px solid var(--line) }
+    body.phone .mtabs span { flex:1 1 auto; padding:10px 2px; font-size:11px; letter-spacing:.3px }
+    body.phone #tagbar { grid-area:chips; flex-wrap:nowrap; overflow-x:auto; padding:6px 8px; background:var(--panel); border-bottom:1px solid var(--line) }   /* the tags that filter: one row that scrolls, over the lists they filter */
+    body.phone #tagbar > * { flex:none; white-space:nowrap }
+    body.phone:not([data-tab=moments]):not([data-tab=sugg]) #tagbar { display:none }
+    body.phone aside, body.phone .right { grid-area:list }
+    /* the picture, the strip, the readout; the status line at the readout's end, where it moves nothing as it comes and goes */
+    body.phone .vwrap { grid-area:video; min-height:0; margin-top:var(--gap) }
+    body.phone video { width:100%; height:100%; max-height:none }
+    body.phone .swipe-hint { width:var(--gap) }
+    body.phone #strip { grid-area:strip; height:44px; margin-top:var(--gap) }
+    body.phone .rorow, body.phone .rorow:has(.readout:empty) { grid-area:read; display:flex; min-height:21px; margin-top:4px }
+    body.phone header #status { position:fixed; z-index:3; right:var(--status); bottom:calc(4px + var(--ib)); width:auto; max-width:44%; padding-left:10px; background:var(--bg); font-size:11.5px; line-height:16px }
+    body.phone header #status:empty { display:none }
+    /* the rail: what is pressed most at the bottom, where the thumb rests */
+    body.phone .mctl { grid-area:rail; flex-direction:column; margin:var(--gap) 0 }
+    body.phone .mctl button { padding:0; min-height:0; font-size:13px }
+    body.phone .mctl [data-act=sticks] { order:1 } body.phone .mctl [data-act=loop] { order:2 } body.phone .mctl [data-act=in] { order:3 } body.phone .mctl [data-act=out] { order:4 }
+    body.phone .mctl [data-act=tag] { order:5 } body.phone .mctl [data-act=prev] { order:6 } body.phone .mctl [data-act=next] { order:7 }
+  }
   @media (pointer: coarse) {
     .clip { padding:12px 14px } .m { padding:10px 12px } .arm { padding:7px 12px 7px 18px; font-size:13px }
     button.small, a.btn { padding:6px 10px; font-size:13px } .chip { padding:6px 12px; font-size:13px } .tagbar { gap:6px 8px }
@@ -1041,7 +1081,7 @@ function readout() {
 }
 
 function drawStrip() {
-  const W = strip.width = strip.clientWidth * devicePixelRatio, H = strip.height = 54 * devicePixelRatio;
+  const W = strip.width = strip.clientWidth * devicePixelRatio, H = strip.height = strip.clientHeight * devicePixelRatio;   // its box: the stylesheet says how tall
   ctx.clearRect(0, 0, W, H);
   const D = v.duration || (S && clip && S.videos.find(x => x.file === clip)?.duration) || 0; if (!D) return;
   const X = t => Math.max(0, Math.min(W, t / D * W));
