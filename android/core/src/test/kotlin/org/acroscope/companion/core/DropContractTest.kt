@@ -22,7 +22,9 @@ import kotlin.test.assertTrue
 /**
  * The client against the server it is for: a real `acroscope serve` child on a scratch data dir, a device paired
  * through its API, and what the client sent looked at on the server's disk. Needs the repo's Python
- * (`ACROSCOPE_PYTHON`, else `.venv/bin/python` at the repo's root); skipped where there is none.
+ * (`ACROSCOPE_PYTHON`, else `.venv/bin/python` at the repo's root); skipped where there is none. The test that takes
+ * a batch through ingest needs ffprobe on the PATH too, as the server does wherever it runs: where there is none it
+ * fails, in ingest's own words.
  */
 class DropContractTest {
     companion object {

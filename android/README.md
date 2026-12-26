@@ -160,6 +160,8 @@ phone without losing what it holds.
 
 - `:core:test`: the logic, and the client against the server (set `ACROSCOPE_PYTHON` to a Python that has
   acroscope's dependencies, else `.venv/bin/python` at the repo's root is used; without one those tests skip).
+  One of them takes a batch through the server's ingest, which looks at every clip with ffprobe: it needs ffprobe
+  on the PATH, as the server does, and fails without it.
 - `:app:testDebugUnitTest`: the screen driven as a pilot drives it, under Robolectric, with stand-ins for the card,
   the quad and the server (`ScreenTest`); the upload by itself (`AutoUploadTest`); the activity started with a link
   and told of a plug (`MainActivityTest`); and the manifest's USB device filter, matched the way Android matches
