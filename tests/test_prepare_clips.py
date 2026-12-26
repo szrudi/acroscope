@@ -446,8 +446,10 @@ class TakeTest(_Clips):
         other = clip("GOOD", 5)
         st = os.lstat(f)
         f.unlink()
+        f.with_name("in-its-way").write_bytes(b"")                          # so the next file is not given the inode back
         f.write_bytes(other)                                                # as long, written when the first was: another file all the same
         os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        f.with_name("in-its-way").unlink()
         self.hand_in("VID0001.mov")
         self.ingest()
         self.assertEqual(len(self.compressed), 2)
