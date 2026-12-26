@@ -29,6 +29,9 @@ Everything acroscope knows about a session is in one SQLite database, owned by t
 and codec, its blackbox files, the matches (video <-> arm + offset), the moments, the notes. `ACROSCOPE_DB` names the
 file.
 
+It also keeps what outlives a clip: the [fingerprint](ingest.md#a-clips-fingerprint) of every clip a batch brought,
+so a card is never asked for a clip twice.
+
 The server walks the data dir in the background: at start, every 5 minutes, and on `refresh`.
 
 - New session folders and clips are registered.

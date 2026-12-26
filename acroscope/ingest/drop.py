@@ -19,6 +19,12 @@ One process stages (the server); `expire` also runs from housekeeping, on batche
 What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
 staged batch is listed to a device: it hears of the batches it handed in, and of the staging only the total held
 against the quota (`usage`).
+
+One thing a device hears of a batch that is not its own (`known`, #135): of the clips it asks about by their
+fingerprint (`fingerprints`), which the server has and which are on their way to it. A fingerprint is made from a
+clip's bytes, so a device can ask only about clips it holds, and the answer names no batch, device or file. The
+devices are one pilot's: two of them reading the same card must not send a clip twice, nor keep on the card one the
+other sent.
 """
 import errno
 import json
@@ -30,7 +36,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import intake
+from . import fingerprints, intake
 from .. import ingest
 from ..store import db as dbmod, sessions
 from ..config import CACHE_DIR, DATA_DIR, DROP_DIR, DROP_MIN_FREE, DROP_QUOTA
@@ -71,6 +77,7 @@ class Busy(Refused):
 
 _meta = threading.Lock()         # held for every look at and change to what is declared
 _busy: dict[Path, object] = {}   # the staged files a piece is arriving on, each with the way to stop its sender (or None)
+_prints: dict[Path, tuple] = {}   # the staged clips read for their fingerprint: file -> ((size, when written), fingerprint)
 
 
 # ---- names -------------------------------------------------------------------------------------------------------
@@ -277,6 +284,7 @@ def create(device: str, batch: str, name: str, length: int) -> int:
             raise Full(f"no room on the server's disk for {name} ({length} bytes)")
         (d / "files").mkdir(parents=True, exist_ok=True)
         os.close(os.open(d / "files" / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))
+        _prints.pop(d / "files" / name, None)           # another file from here on, whatever was read under the name
         _save_lengths(d, {**mine, name: length})
     return 0
 
@@ -445,6 +453,8 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
         target = ingest.INBOX_DIR / batch
         if _taken(batch, device):
             raise Conflict(f"{batch}: a batch by that id was already handed in")
+        # read before anything changes: a clip that cannot be read refuses the commit whole
+        prints = {name: _print(files / name) for name in want if intake.CLIP_RE.match(name)}
         _save_lengths(d, {name: lengths[name] for name in want})     # first: whatever fails next, nothing gone is still declared
         for f in files.iterdir():
             if f.name not in want:
@@ -454,10 +464,62 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
             f.flush()
             os.fsync(f.fileno())
         db.set_batch(batch, device=device, committed_at=ingest.now().isoformat())    # noted before the move; the commit that moves it writes last
+        db.set_fingerprints(batch, prints)      # its clips' too: from the move on they are found there, not in the staging (known)
         ingest.INBOX_DIR.mkdir(parents=True, exist_ok=True)
         os.rename(files, target)         # onto a name that turned up meanwhile: a full folder or a link refuses, as it should
         _clear(d)
     return _status(batch)
+
+
+# ---- which clips the server has -----------------------------------------------------------------------------------
+
+def _print(f: Path) -> str:
+    """A staged clip's fingerprint, read once for as long as the file stays as it is. Under the lock: create, the one
+    way another file comes under a name, drops what was read of the one before."""
+    st = os.lstat(f)
+    key = (st.st_size, st.st_mtime_ns)
+    if _prints.get(f, (None, None))[0] != key:
+        _prints[f] = (key, fingerprints.of(f))
+    return _prints[f][1]
+
+
+def _staged_prints() -> set[str]:
+    """The fingerprints of the clips staged whole, every device's. One short of its length has none yet (its last
+    bytes are part of it), nor has one a piece is arriving on. Read under the lock every change to the staging
+    holds, and what is no longer staged is forgotten."""
+    out, here = set(), set()
+    with _meta:
+        for d, lengths in _all_staged().items():
+            for name, length in lengths.items():
+                f = d / "files" / name
+                if not intake.CLIP_RE.match(name) or f in _busy:
+                    continue
+                try:
+                    if os.lstat(f).st_size == length:
+                        out.add(_print(f))
+                        here.add(f)
+                except OSError:                         # gone while this looked (dropped from beside the server), or not to be read
+                    pass
+        for f in set(_prints) - here:
+            del _prints[f]
+    return out
+
+
+def known(asked) -> dict:
+    """Of the clips a device asks about by their fingerprints, the ones the server has (`have`: ingest is done with
+    the batch that brought the clip, whatever became of the clip since) and the ones on their way to it
+    (`arriving`: staged whole by any device, or in a batch ingest is not done with), each in the order asked. One in
+    neither is not here: for its device to send.
+
+    The staging is read before the database: a commit takes a clip out of the first and into the second, so a
+    question that meets one finds the clip in one of them."""
+    if not isinstance(asked, list) or not all(fingerprints.ok(f) for f in asked):
+        raise ValueError('the question is {"fingerprints": [...]}, each one the 64 hex digits of a clip\'s fingerprint, in lower case')
+    asked = list(dict.fromkeys(asked))
+    staged = _staged_prints()
+    noted = sessions.store().fingerprints(asked)
+    return {"have": [f for f in asked if noted.get(f) == "have"],
+            "arriving": [f for f in asked if noted.get(f) == "arriving" or (f in staged and f not in noted)]}
 
 
 def batches_of(device: str) -> list[dict]:

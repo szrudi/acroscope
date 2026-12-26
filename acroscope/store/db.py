@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS devices (
 -- (`asked_at`, to the microsecond; the server's turn brings it in, `error` when that failed)
 CREATE TABLE IF NOT EXISTS bin (
   path TEXT PRIMARY KEY, session TEXT, clip TEXT, binned_at TEXT, asked_at TEXT, error TEXT);
+-- a clip's fingerprint (#135; ingest.fingerprints: its size, its first MiB and its last, as the companion app works
+-- it out on the card), by the batch that brought the clip and its name there; `batch` '' and the clip's file for one
+-- held from before that no batch noted. Written when the bytes are the server's own (a drop's commit, ingest's take)
+-- and kept whatever becomes of the clip: deleted, its bin emptied, its session gone, it still went up
+CREATE TABLE IF NOT EXISTS fingerprints (
+  batch TEXT NOT NULL, source TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  PRIMARY KEY (batch, source));
+CREATE INDEX IF NOT EXISTS fingerprints_by_value ON fingerprints (fingerprint);
 """
 
 # The tag vocabulary a new database starts with: categories with a colour, tags with the colour the player used
@@ -1075,6 +1083,59 @@ class Db:
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)
+
+    # ---- fingerprints -------------------------------------------------------------------------------------------
+
+    def note_fingerprint(self, batch: str, source: str, fingerprint: str) -> None:
+        """The fingerprint of a clip a batch brought, over the one noted under that name before (another file
+        pushed over it). `batch` '' and the clip's file for a clip no batch noted."""
+        self.c.execute("INSERT OR REPLACE INTO fingerprints (batch, source, fingerprint) VALUES (?, ?, ?)", (batch, source, fingerprint))
+
+    def set_fingerprints(self, batch: str, prints: dict[str, str]) -> None:
+        """What a batch brings as its commit names it, {source: fingerprint}, in place of what a commit before it
+        noted: one cut short before the batch moved, since when the device took a clip out. In one transaction."""
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            self.c.execute("DELETE FROM fingerprints WHERE batch = ?", (batch,))
+            self.c.executemany("INSERT INTO fingerprints (batch, source, fingerprint) VALUES (?, ?, ?)",
+                               [(batch, source, fingerprint) for source, fingerprint in prints.items()])
+            self.c.execute("COMMIT")
+        except BaseException:
+            self.c.execute("ROLLBACK")
+            raise
+
+    def fingerprints(self, asked) -> dict[str, str]:
+        """Of the fingerprints `asked`, the ones noted: 'have' for a clip a batch that is done took in, and for one
+        held from before that no batch noted; 'arriving' for one that only batches still on their way bring. A done
+        batch has what it noted as its own (batch_clips): a clip it never took in is not had by its being done."""
+        out: dict[str, str] = {}
+        asked = list(asked)
+        for i in range(0, len(asked), 500):
+            part = asked[i:i + 500]
+            for r in self.c.execute(
+                    "SELECT f.fingerprint, "
+                    "MAX(f.batch = '' OR (COALESCE(b.status, '') = 'done' AND bc.batch IS NOT NULL)) AS have, "
+                    "MAX(f.batch != '' AND COALESCE(b.status, '') != 'done') AS arriving "
+                    "FROM fingerprints f LEFT JOIN batches b ON b.id = f.batch "
+                    "LEFT JOIN batch_clips bc ON bc.batch = f.batch AND bc.source = f.source "
+                    f"WHERE f.fingerprint IN ({', '.join('?' * len(part))}) GROUP BY f.fingerprint", part):
+                if r["have"] or r["arriving"]:
+                    out[r["fingerprint"]] = "have" if r["have"] else "arriving"
+        return out
+
+    def unprinted(self) -> list[tuple[str, str, str]]:
+        """The clips with no fingerprint noted, each with where its bytes as they came would be, under the data dir:
+        (batch, source, place), by the batch's note of the clip, or ('', the clip's file) for one no batch noted.
+        A clip in a session by its original; one ingest put in trash/ (too short to keep, unreadable) by its place
+        there; a deleted one in the Bin by where its original went."""
+        noted = {(r["batch"], r["source"]) for r in self.c.execute("SELECT batch, source FROM fingerprints")}
+        by_file = {r["file"]: (r["batch"], r["source"]) for r in self.c.execute("SELECT batch, source, file FROM batch_clips WHERE file != ''")}
+        out = [(r["batch"], r["source"], r["trash"]) for r in self.c.execute("SELECT batch, source, trash FROM batch_clips WHERE trash IS NOT NULL")]
+        kept = [(r["file"], r["original"]) for r in self.c.execute("SELECT file, original FROM videos WHERE original IS NOT NULL")]
+        kept += [(b["clip"]["row"]["file"], b["clip"]["original"]) for b in self.bin_rows().values()
+                 if (b["clip"] or {}).get("original") and (b["clip"].get("row") or {}).get("file")]
+        out += [(*by_file.get(file, ("", file)), place) for file, place in kept]
+        return [x for x in out if x[:2] not in noted]
 
     def expired_originals(self, before: str) -> list[tuple[str, str, str]]:
         return [(r["session"], r["file"], r["original"]) for r in self.c.execute(

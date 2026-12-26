@@ -98,14 +98,16 @@ put together on the same day (`imported_at`), brings them up to date:
    - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
    fails no longer keeps its log out. See [A log's way in](#a-logs-way-in).
-3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
+3. **Each clip's fingerprint is noted** as the clip is taken out of the inbox, from the bytes as they came: see
+   [A clip's fingerprint](#a-clips-fingerprint).
+4. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
    cannot read is [rebuilt](#an-unfinished-recording) when it is a recording that never finished, else
    [set aside](#an-unreadable-clip). The other clips go on.
-4. **Numbered** `<date>_NNN`, continuing the day's sequence over all its sessions, in card order.
-5. **Compressed**, the no-signal stretches cut, and verified against the kept stretches: see
+5. **Numbered** `<date>_NNN`, continuing the day's sequence over all its sessions, in card order.
+6. **Compressed**, the no-signal stretches cut, and verified against the kept stretches: see
    [Compression](#compression).
-6. **Re-timed** when the DVR stamped the wrong frame rate: see [A wrong clock](#a-wrong-clock).
-7. **Matched** to the arms in the log: see [Matching](#matching).
+7. **Re-timed** when the DVR stamped the wrong frame rate: see [A wrong clock](#a-wrong-clock).
+8. **Matched** to the arms in the log: see [Matching](#matching).
 
 The session comes with the first clip or log kept, its folders with the first clip: a batch of short clips makes
 none, nor does one whose clips all failed to encode.
@@ -127,6 +129,19 @@ none, nor does one whose clips all failed to encode.
 - Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
 - Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
 - The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.
+
+## A clip's fingerprint
+
+What tells one recording from every other (#135): SHA-256 over the clip's size, its first MiB and its last MiB, as
+the companion app works it out on the card. With it [the drop](drop.md#which-clips-the-server-has) tells a device
+which clips the server has.
+
+- It is taken from the server's own copy of the clip, before the clip is probed, rebuilt or compressed.
+- It is kept in the database by the batch and the name the clip came under (the `fingerprints` table).
+- It stays when the clip is deleted, when its bin is emptied and when its original goes after its 90 days.
+- A copy pushed over a clip a run failed on has its own: the retry notes that one in place of the first.
+- The clips held from before get theirs from the nightly housekeeping, each from its original or from the bin's
+  copy as it came.
 
 ## A clip too short to keep
 

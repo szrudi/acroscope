@@ -4,9 +4,11 @@ name: android
 on:
   push:
     branches: [main]
-    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", ".github/workflows/android.yml"]
+    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", "acroscope/ingest/fingerprints.py",
+            "tests/data/fingerprints.json", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", ".github/workflows/android.yml"]
+    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", "acroscope/ingest/fingerprints.py",
+            "tests/data/fingerprints.json", ".github/workflows/android.yml"]
 
 permissions:
   contents: read
@@ -26,6 +28,10 @@ jobs:
           python-version: "3.13"
       # the client is tested against a real `acroscope serve`; orangebox's wheel exits 1 after installing (see the Dockerfile)
       - run: pip install orangebox==0.5.0 || true; python -c "import orangebox"
+      # one of those tests takes a batch through the server's ingest, which looks at every clip with ffprobe: the server
+      # has ffmpeg wherever it runs (the Dockerfile installs it), the runner's image has none
+      - name: ffmpeg, as the server has it
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffprobe -hide_banner -version
       - uses: gradle/actions/setup-gradle@v4
       - name: tests and a debug build
         working-directory: android

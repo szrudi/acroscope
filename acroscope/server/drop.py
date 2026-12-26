@@ -9,12 +9,14 @@
     DELETE  /drop/batches/<batch>/files/<name>   take it back (tus termination)
     POST    /drop/batches/<batch>/commit         {"files": {name: bytes}}: the batch into the inbox
     POST    /drop/batches/<batch>/retry          a failed batch of this device's, tried again
+    POST    /drop/fingerprints                   {"fingerprints": [...]}: which of these clips the server has, or is getting
 
 Every request carries the device's token (Authorization: Bearer); without one, with a wrong or a revoked one, the
 answer is 401 whatever the path. The files go by tus 1.0.0 (core, creation, termination), so an upload cut off
 anywhere goes on from the last byte that arrived. Nothing here reads a file back or lists what is staged: a device
-is told about its own batches, their status and their names, and nothing else. What is checked about names, sizes
-and room is ingest.drop's; this module is the HTTP around it.
+is told about its own batches, their status and their names, and of a clip whose fingerprint it sends whether the
+server has it (#135), and nothing else. What is checked about names, sizes and room is ingest.drop's; this module is
+the HTTP around it.
 """
 import base64
 import errno
@@ -32,7 +34,9 @@ TUS = "1.0.0"
 STALL = 60                 # seconds a sender may stay silent in the middle of a request before it is let go
 DRAIN = 2 << 20            # bytes of a refused request's body read and thrown away, so the answer arrives
 DRAIN_WAIT = 2             # seconds that may take: a sender in no hurry, or with nothing more to send, is answered anyway
-MAX_JSON = 1 << 20         # bytes a commit's manifest may have
+MAX_JSON = 1 << 20         # bytes a commit's manifest may have, or a question about clips (some 15 000 fingerprints)
+MANIFEST = 'a commit carries the manifest: {"files": {name: bytes}}'
+QUESTION = 'the question is {"fingerprints": [...]}'
 
 
 class _Answer(Exception):
@@ -133,16 +137,17 @@ def _tus(h) -> None:
         raise _Answer(412, f"this server speaks tus {TUS}", {"Tus-Version": TUS})
 
 
-def _json_body(h):
+def _json_body(h, form: str = MANIFEST):
+    """The request's body as JSON; `form` is what it should have been, said when it is not."""
     n = h._drop_unread
     if n > MAX_JSON:
-        raise _Answer(413, f"a manifest has at most {MAX_JSON} bytes")
+        raise _Answer(413, f"{'a manifest' if form == MANIFEST else 'a question'} has at most {MAX_JSON} bytes")
     raw = h.rfile.read(n)
     h._drop_unread = 0
     try:
         return json.loads(raw)
     except (ValueError, RecursionError):           # not JSON, or brackets nested without end
-        raise _Answer(400, 'a commit carries the manifest: {"files": {name: bytes}}') from None
+        raise _Answer(400, form) from None
 
 
 def _route(h, device: dict, parts: list[str]) -> None:
@@ -161,6 +166,9 @@ def _route(h, device: dict, parts: list[str]) -> None:
         return _send(h, 200, staging.labels())
     if parts == ["batches"] and method == "GET":
         return _send(h, 200, staging.batches_of(device["id"]))
+    if parts == ["fingerprints"] and method == "POST":
+        asked = _json_body(h, QUESTION)
+        return _send(h, 200, staging.known(asked.get("fingerprints") if isinstance(asked, dict) else None))
     if len(parts) == 3 and parts[0] == "batches" and method == "POST":
         batch = parts[1]
         if parts[2] == "files":                                         # tus creation
