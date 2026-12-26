@@ -80,7 +80,7 @@ Chrome.
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
 | [Data layout](docs/data.md) | The data dir, the database, the cache, a CLI on another machine, the settings. |
 | [The player and the configuration page](docs/player.md) | The screen, the keys, the tabs; the configuration page's six tabs. |
-| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand. |
+| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand, replaying a change on recorded clips. |
 | [OSD profiles](docs/osd-profiles.md) | A layout from a Betaflight dump, a font and a grid. |
 | [Tricks](docs/tricks.md) | The trick engine, the tricks file, your own layer over it, the commands to tune with. |
 | [Sharing a trick](docs/sharing.md) | A moment on a secret link: the bundle, the panel, where it is served, how private it is. |
