@@ -4,9 +4,11 @@ name: android
 on:
   push:
     branches: [main]
-    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", ".github/workflows/android.yml"]
+    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", "acroscope/ingest/fingerprints.py",
+            "tests/data/fingerprints.json", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", ".github/workflows/android.yml"]
+    paths: ["android/**", "acroscope/ingest/drop.py", "acroscope/server/drop.py", "acroscope/ingest/fingerprints.py",
+            "tests/data/fingerprints.json", ".github/workflows/android.yml"]
 
 permissions:
   contents: read
