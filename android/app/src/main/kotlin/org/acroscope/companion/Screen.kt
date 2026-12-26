@@ -169,8 +169,8 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                                 Text("Activity log")
                                 Dim("what the app did, to read, and to share when something went wrong")
                             }
-                            // what is being typed is kept first: the list, and the note's field in it, make way for the log
-                            TextButton({ focus.clearFocus(); logShown = true }, Modifier.testTag("log-open")) { Text("Show") }
+                            // the list makes way for the log, and a field in it lets go of what was being typed, which keeps it
+                            TextButton({ logShown = true }, Modifier.testTag("log-open")) { Text("Show") }
                         }
                         TextButton({ settings = false }, Modifier.testTag("settings-done")) { Text("Done") }
                     }
