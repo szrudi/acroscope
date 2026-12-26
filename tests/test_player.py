@@ -361,6 +361,35 @@ class PlayerTest(unittest.TestCase):
                 else:
                     self.assertAlmostEqual(st["tabs"], 927, delta=1, msg=st)
 
+    def test_on_its_side_a_moments_buttons_come_with_the_moment(self):
+        """In the column a moment's four buttons show with the moment that is on, a row across its card under the
+        words, and on no other row (a row of them under every thumbnail took a third of the list). Upright and on
+        the desktop every row keeps its own."""
+        rows = """() => [...document.querySelectorAll('#moments .m')].map(m => { const box = q => m.querySelector(q).getBoundingClientRect(), a = box('.act'), r = m.getBoundingClientRect();
+            const bs = [...m.querySelectorAll('.act button')].map(b => b.getBoundingClientRect());
+            return {id: m.dataset.id, on: m.classList.contains('on'), act: a.height, lines: new Set(bs.map(b => Math.round(b.top))).size, least: Math.min(...bs.map(b => Math.min(b.width, b.height))),
+                    under: a.top - Math.max(box('.t').bottom, box('img').bottom), margins: [a.left - r.left, r.right - a.right], inside: a.bottom <= r.bottom + 0.5 && r.right <= innerWidth}; })"""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_selector("#moments .m .act button", state="attached")
+        self.assertEqual([(r["id"], r["on"], r["act"]) for r in page.evaluate(rows)], [("m01", False, 0), ("m02", False, 0)])
+        page.tap("#moments .m[data-id=m02] .ttl")
+        page.wait_for_selector("#moments .m[data-id=m02].on")
+        by = {r["id"]: r for r in page.evaluate(rows)}
+        self.assertEqual((by["m01"]["on"], by["m01"]["act"]), (False, 0), by)
+        on = by["m02"]
+        self.assertEqual(on["lines"], 1, on)                                                # one row of four
+        self.assertGreaterEqual(on["least"], 34, on)                                        # a thumb's worth each
+        self.assertGreaterEqual(on["under"], 0, on)                                         # under the thumbnail and the words
+        self.assertTrue(on["inside"] and all(0 <= m <= 16 for m in on["margins"]), on)      # across the card, inside it
+        page.tap("#moments .m.on [data-edit]")                                              # and they are pressed where they are drawn
+        page.wait_for_selector("#editor.open")
+        self.assertEqual(page.input_value("#edTitle"), "late")
+        for size in (PHONE, DESKTOP):
+            with self.subTest(size=size["viewport"]["width"]):
+                page = self.open(self.SHARE, size)
+                page.wait_for_selector("#moments .m .act button", state="attached")
+                self.assertTrue(all(r["act"] > 20 and not r["on"] for r in page.evaluate(rows)), page.evaluate(rows))
+
     def test_the_inbox_says_what_became_of_a_batch_since(self):
         """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab
         says them, the clips by the names they came in under."""
