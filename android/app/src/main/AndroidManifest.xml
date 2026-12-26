@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- to put the phone's own question, whether the app may run in the background (battery use "Unrestricted"): the
+         pilot's choice in Settings, so that an upload by itself that starts in a pocket is not held back -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- No backup: the state holds the device's token, and the footage is gigabytes that are going to the server anyway.
          Cleartext is allowed because a server at home may have no certificate; Pairing.parse takes http only for

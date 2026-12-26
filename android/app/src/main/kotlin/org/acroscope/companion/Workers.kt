@@ -16,19 +16,24 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.acroscope.companion.core.Auto
 import org.acroscope.companion.core.Next
 import org.acroscope.companion.core.Stops
+import org.acroscope.companion.core.UploadResult
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -96,6 +101,11 @@ private fun notification(context: Context, title: String, work: Work): Notificat
 }
 
 private const val UPLOAD = 2
+/** How often a job's progress is put into its notification: each one is work for the phone, and for a watch on it. */
+private const val SHOW_MS = 3000L
+/** How long a job that asked for the foreground waits to see itself in it, and how often it looks meanwhile. */
+private const val GIVEN_MS = 2000L
+private const val LOOK_MS = 50L
 private const val UPLOADING = "Uploading to acroscope"
 
 /**
@@ -103,39 +113,73 @@ private const val UPLOADING = "Uploading to acroscope"
  * the foreground from the moment the screen is there, at its start or later. That is what keeps it going with the
  * screen off: an ordinary job is stopped, and its network taken away, minutes after the phone goes to sleep.
  *
- * With the screen away it does not ask. The phone gives the foreground only to an app in front, and WorkManager
- * lists a job as in the foreground before it asks the phone: one refused stays listed, and a job so listed is no
- * longer stopped (not when the phone dozes, not when its network is no longer the one it waited for).
+ * With the screen away it asks only where the phone lets the app run in the background (its battery use set to
+ * "Unrestricted", the pilot's choice in the settings): to such an app the phone gives the foreground from the
+ * background too, so a run that starts in a pocket, or starts again there after its network broke, goes on like one
+ * that started with the screen there. Otherwise it does not ask. The phone gives the foreground only to an app in
+ * front, and WorkManager lists a job as in the foreground before it asks the phone: one refused stays listed, and a
+ * job so listed is no longer stopped (not when the phone dozes, not when its network is no longer the one it waited
+ * for). So a job refused with the screen away answers `refused` in place of running, when it has one (the upload by
+ * itself, which may only send over a network that costs nothing), and none asks that way again until the screen was
+ * there ([Session.refused], kept with the state: an app the phone starts anew for a later try does not ask either).
+ *
+ * WorkManager takes the ask and puts it to the phone afterwards, in the app's main thread, and a no it gets there it
+ * keeps to itself. So a job that asked looks at the phone ([Graph.foreground]) until it is in the foreground, and
+ * one that is not after [GIVEN_MS] was refused like one told so. The phone also stops a job in the foreground once
+ * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
+ * background until the app was in front: after such a stop none asks either.
  *
  * The activity log hears of the job as `what`: that it started (which try, the screen there or away), whether the
  * phone let it into the foreground, and why the phone stopped it. This is what no screen shows.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
-private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, run: () -> T): T {
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: () -> T): T {
     val manager = applicationContext.getSystemService(NotificationManager::class.java)
-    val there = applicationContext.graph.session.watched
-    val log = applicationContext.graph.log
-    suspend fun ask(work: Work) {
-        try {
-            setForeground(ForegroundInfo(id, notification(applicationContext, title, work), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-            log.say("$what: in the foreground")
-        } catch (e: IllegalStateException) {
-            // refused all the same (the screen left this instant, or the phone's settings forbid it): it runs on, shown by hand
-            log.say("$what: the phone refused it the foreground (${e.message ?: e.javaClass.simpleName})")
-        }
+    val graph = applicationContext.graph
+    val session = graph.session
+    val there = session.watched
+    val log = graph.log
+    suspend fun ask(work: Work): Boolean = try {
+        setForeground(ForegroundInfo(id, notification(applicationContext, title, work), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+        val given = withTimeoutOrNull(GIVEN_MS) { while (!graph.foreground()) delay(LOOK_MS); true } ?: false
+        log.say(if (given) "$what: in the foreground" else "$what: the phone did not give it the foreground (not in it ${GIVEN_MS / 1000} s after it was asked for)")
+        given
+    } catch (e: CancellationException) {
+        throw e                                 // the job was stopped while it asked: no answer of the phone's
+    } catch (e: IllegalStateException) {
+        // refused all the same (the screen left this instant, or the phone's settings forbid it): shown by hand
+        log.say("$what: the phone refused it the foreground (${e.message ?: e.javaClass.simpleName})")
+        false
     }
     val atStart = there.value
-    log.say("$what: started, try ${runAttemptCount + 1}, the screen ${if (atStart) "there" else "away"}")
-    if (atStart) ask(first)                     // before the first byte
+    val allowed = !atStart && graph.background()
+    val let = allowed && !session.refused
+    log.say("$what: started, try ${runAttemptCount + 1}, the screen ${if (atStart) "there" else "away"}" + when {
+        let -> ", the phone lets the app run in the background"
+        allowed -> ", the foreground not asked for: the phone did not give it since the screen was last there"
+        else -> ""
+    })
     try {
+        val given = (atStart || let) && ask(first)  // before the first byte
+        if (let && !given) {
+            session.refused = true
+            if (refused != null) {
+                log.say("$what: not run now, to be tried again as an ordinary job")
+                return refused()
+            }
+        }
         return withContext(Dispatchers.IO) {
-            val asking = if (atStart) null else launch { there.first { it }; ask(shown.first().takeIf { it is Work.Running } ?: first) }
-            val posting = launch { shown.sample(1000).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
+            val asking = if (atStart || given) null else launch { there.first { it }; ask(shown.first().takeIf { it is Work.Running } ?: first) }
+            val posting = launch { shown.sample(SHOW_MS).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
             try { run() } finally { posting.cancel(); asking?.cancel() }
         }
     } finally {
         manager.cancel(id)                      // the ongoing one, posted by hand while the job is not in the foreground; a job stopped ends here too
-        if (isStopped) log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
+        if (isStopped) {
+            log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
+            // the day's time in the foreground is over: the phone gives it to none in the background until the app was in front
+            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) session.refused = true
+        }
     }
 }
 
@@ -167,15 +211,17 @@ class UploadWorker(context: Context, params: WorkerParameters) : Job(context, pa
 
 /**
  * The upload by itself. It runs when the phone is on an unmetered network, like the button's upload and under its
- * notification: in the foreground once the screen is there, an ordinary job until then (a run in a pocket is one
- * from start to end); a run the phone cuts short, or one that finds no server (not at home), is tried again later
- * with what went up kept; what only the pilot can put right is said in a notification and not tried again.
+ * notification: in the foreground once the screen is there, or from its start where the phone lets the app run in
+ * the background, an ordinary job otherwise (a run in a pocket is then one from start to end); a run the phone cuts
+ * short, or one that finds no server (not at home), is tried again later with what went up kept; what only the pilot
+ * can put right is said in a notification and not tried again.
  */
 class AutoUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
         if (!Auto.wanted(g.store.now)) return Result.success()                  // before the foreground: no notification for nothing
-        val result = inForeground(UPLOAD, UPLOADING, "upload by itself", Work.Running("connecting", 0, 0), g.session.upload) { g.session.uploadNow { isStopped } }
+        val result = inForeground<UploadResult?>(UPLOAD, UPLOADING, "upload by itself", Work.Running("connecting", 0, 0), g.session.upload, refused = { null }) { g.session.uploadNow { isStopped } }
+            ?: return Result.retry()
         val next = Auto.next(result)
         g.log.say("upload by itself: " + when (next) { Next.LATER -> "to be tried again later"; Next.DONE -> "done"; Next.PILOT -> "left for the pilot to put right" })
         return when (next) {

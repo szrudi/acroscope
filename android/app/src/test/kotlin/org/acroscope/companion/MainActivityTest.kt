@@ -12,6 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The activity itself, as Android starts it: with a link, turned round, and told of a plug while it is in front. */
 @RunWith(RobolectricTestRunner::class)
@@ -48,6 +49,26 @@ class MainActivityTest {
         assertEquals(listOf(Intent.ACTION_SEND, "text/plain"), listOf(send.action, send.type))
         assertEquals("acroscope companion 0.3.20\n2026-12-12 09:05:07 collect started\n", send.getStringExtra(Intent.EXTRA_TEXT))
         assertNull(send.data)                                                  // text in the intent itself: no file is handed out
+    }
+
+    @Test
+    fun `the question to run in the background is the phone's own, about this app, and the app may put it`() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val ask = activity.backgroundQuestion()
+        assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, ask.action)
+        assertEquals("package:${activity.packageName}", ask.dataString)
+        val asked = activity.packageManager.getPackageInfo(activity.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!
+        assertTrue(android.Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in asked, asked.toList().toString())   // without it the phone does not ask
+        val page = activity.appSettingsPage()
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, page.action)
+        assertEquals("package:${activity.packageName}", page.dataString)
+    }
+
+    @Test
+    fun `the app starts looking at whether the phone lets it run in the background`() {
+        w.background = true
+        Robolectric.buildActivity(MainActivity::class.java).setup()
+        until { w.session.background.value }
     }
 
     @Test

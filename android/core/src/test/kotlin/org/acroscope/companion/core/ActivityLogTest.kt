@@ -195,7 +195,7 @@ class ActivityLogTest {
         assertEquals("the app may not run in the background (11)", Stops.say(11))
         assertEquals("the pilot stopped it (13)", Stops.say(13))
         assertEquals("the app asked for it again or took it back (1)", Stops.say(1))
-        assertEquals("the time a foreground upload gets in a day is used up (-128)", Stops.say(-128))
+        assertEquals("the day's time for jobs in the foreground is used up, by the phone's count (-128)", Stops.say(-128))   // its count, which can be wrong
         assertEquals("no reason given (-512)", Stops.say(-512))
         assertEquals("reason 99", Stops.say(99))
     }

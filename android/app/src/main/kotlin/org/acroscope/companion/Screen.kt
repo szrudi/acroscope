@@ -88,10 +88,13 @@ internal val Scheme = darkColorScheme(
  * asks the pilot for a card's folder, `pickLogs` for saved logs, `beforeJob` runs before a collect or an upload
  * starts (the notification permission), `openStorage` shows the phone's own storage screen, where a card is ejected
  * (an app may not eject one), `alarm` makes itself felt and heard once: it is called again and again while a quad on
- * USB is too warm, `share` hands a text (the activity log) to whatever app the pilot picks.
+ * USB is too warm, `share` hands a text (the activity log) to whatever app the pilot picks, `allowBackground` brings
+ * up the phone's question whether the app may run in the background, and `appSettings` the phone's page for the app,
+ * where that is taken back.
  */
 @Composable
-fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob: () -> Unit = {}, openStorage: () -> Unit = {}, alarm: () -> Unit = {}, share: (String) -> Unit = {}) {
+fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob: () -> Unit = {}, openStorage: () -> Unit = {}, alarm: () -> Unit = {}, share: (String) -> Unit = {},
+           allowBackground: () -> Unit = {}, appSettings: () -> Unit = {}) {
     val focus = LocalFocusManager.current
     val heat by g.session.heat.collectAsStateWithLifecycle()
     val hot = Heat.hot(heat)
@@ -128,6 +131,7 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
     var settings by rememberSaveable { mutableStateOf(false) }
     var logShown by rememberSaveable { mutableStateOf(false) }
     val logged by g.log.lines.collectAsStateWithLifecycle()
+    val background by g.session.background.collectAsStateWithLifecycle()
     val list = rememberLazyListState()                                                  // kept while the log is shown in the list's place
     var allSent by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<String?>(null) }
@@ -160,6 +164,17 @@ fun Screen(g: Graph, openCard: (Intent) -> Unit, pickLogs: () -> Unit, beforeJob
                         if (pairing) PairFields(onPair = { g.session.pair(it); pairing = false }, onClose = { pairing = false })
                         if (state.settings.pairing != null) {
                             Toggle("Upload by itself", "when the phone is on Wi-Fi that costs nothing and the server answers", state.settings.autoUpload, "auto", g.session::setAuto)
+                            // the phone's own setting, shown as it is: only the pilot changes it, in the phone's question or its settings
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Upload in the background")
+                                    Dim(if (background) "the phone lets the app run in the background: an upload by itself goes on with the app closed, under its notification"
+                                        else "the phone holds back an upload by itself that starts with the app closed, or starts again there after the network broke; allowed to run in the background, it goes on",
+                                        Modifier.testTag("background"))
+                                }
+                                if (background) TextButton(appSettings, Modifier.testTag("background-settings")) { Text("Phone settings") }
+                                else TextButton(allowBackground, Modifier.testTag("background-ask")) { Text("Allow…") }
+                            }
                             Toggle("Free the card by itself", "at the end of Start: the clips the server has are deleted from the card", state.settings.autoFree, "auto-free", g.session::setAutoFree)
                         }
                         Toggle("Erase the quad by itself", "at Start, right after its log is saved: the log is then only on the phone until it goes up", state.settings.autoErase, "auto-erase", g.session::setAutoErase)

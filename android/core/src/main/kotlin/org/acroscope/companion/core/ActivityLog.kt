@@ -152,7 +152,7 @@ object Stops {
         14 -> "the phone was busy with its own work"
         15 -> "the phone changed its guess of when the app is opened next"
         16 -> "it ran out of time and was given up"
-        -128 -> "the time a foreground upload gets in a day is used up"
+        -128 -> "the day's time for jobs in the foreground is used up, by the phone's count"
         -256 -> "not stopped"
         -512 -> "no reason given"
         else -> return "reason $reason"

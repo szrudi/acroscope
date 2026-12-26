@@ -119,12 +119,17 @@ class FakeDrop : Drop {
     override fun declare(batch: String, name: String, length: Long) = call("declare $batch $name")
 }
 
-/** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. */
-class World(val drop: FakeDrop = FakeDrop(), val cards: FakeCards = FakeCards(), val quads: FakeQuads = FakeQuads(), var clock: ZonedDateTime = ZonedDateTime.now()) {
-    val root: File = Files.createTempDirectory("world").toFile()
+/** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. On another one's
+ *  `root` it is the app started anew: what that one stored, and nothing else of it. */
+class World(val drop: FakeDrop = FakeDrop(), val cards: FakeCards = FakeCards(), val quads: FakeQuads = FakeQuads(), var clock: ZonedDateTime = ZonedDateTime.now(),
+            val root: File = Files.createTempDirectory("world").toFile()) {
     val runner = InlineRunner()
     val pairings = mutableListOf<Pairing>()
-    val graph = Graph(Store(File(root, "state"), File(root, "files")), cards, quads, runner, drop = { pairings += it; drop }, clock = { clock }).also { runner.graph = it }
+    /** The phone lets the app run in the background (its battery use is "Unrestricted"), as its settings say now. */
+    @Volatile var background = false
+    /** The phone has the jobs' service in the foreground, whenever it is looked at: a job that asked is in it. */
+    @Volatile var foreground = true
+    val graph = Graph(Store(File(root, "state"), File(root, "files")), cards, quads, runner, drop = { pairings += it; drop }, clock = { clock }, background = { background }, foreground = { foreground }).also { runner.graph = it }
     val store get() = graph.store
     val session get() = graph.session
 
