@@ -331,6 +331,24 @@ class SessionAutomatchTest(unittest.TestCase):
         self.assertIn("ambiguous", err)
         self.assertNotIn(" matched", err)
 
+    def test_a_clip_left_for_a_hand_match_gets_no_line(self):
+        """#67: a clip ambiguous in the plan and left alone is said on stderr and nowhere else. Its "0 matched" on
+        stdout would be read as its outcome, by a person and by the player's button, which counts those lines. The
+        clip beside it that the plan is sure of still gets its lines, and the result list has all three."""
+        self.ambiguous_two()
+        self.ARMS.append(50.0)
+        self.RUNS["2026-10-05_004.mp4"] = 50.0
+        self.db.upsert_video(self.S, "2026-10-05_004.mp4", 300.0, name="2026-10-05_004")
+        out, err = self.run_cli()
+        self.assertEqual([l.split(":")[0] for l in out.splitlines() if not l.startswith(" ")], ["2026-10-05_004.mp4"])
+        self.assertIn("1 arm runs, 1 matched", out.splitlines()[0])
+        self.assertEqual([l.split(":")[0] for l in err.splitlines() if "left for a hand match" in l], ["2026-10-05_001.mp4", "2026-10-05_002.mp4"])
+        seen = []
+        res = automatch.run(self.S, log=lambda m: None, each=seen.append)
+        self.assertEqual([(r["clip"][-7:-4], bool(r.get("ambiguous")), len(r["matches"])) for r in res["results"]],
+                         [("001", True, 0), ("002", True, 0), ("004", False, 1)])
+        self.assertEqual([r["clip"][-7:-4] for r in seen], ["004"])
+
     def test_ambiguous_clips_keep_json_whole(self):
         """Review on #41: the ambiguity line went to stdout before the JSON. Each ambiguous clip is a result like the
         others (its run, its window), with ambiguous set and no matches."""
