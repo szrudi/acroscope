@@ -125,8 +125,12 @@ class Session(private val g: Graph) {
     val background = MutableStateFlow(false)
     /** The phone gave a job no foreground with the screen away, though it lets the app run in the background, or it
      *  stopped one because the app has had its day's time in the foreground, after which it gives none there. It is
-     *  not asked again until the screen was there, which is also what gives that time back. */
-    @Volatile var refused = false
+     *  not asked again until the screen was there, which is also what gives that time back. It is kept with the
+     *  state (`State.foregroundRefused`): a later try can find the app gone and be started in a new one, which the
+     *  phone refuses like the last, and which would lose that try to asking. */
+    var refused: Boolean
+        get() = g.store.now.foregroundRefused
+        set(no) { g.store.update { it.copy(foregroundRefused = no) } }
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
     private var watching: Job? = null

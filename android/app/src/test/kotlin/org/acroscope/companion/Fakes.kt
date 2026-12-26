@@ -119,9 +119,10 @@ class FakeDrop : Drop {
     override fun declare(batch: String, name: String, length: Long) = call("declare $batch $name")
 }
 
-/** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. */
-class World(val drop: FakeDrop = FakeDrop(), val cards: FakeCards = FakeCards(), val quads: FakeQuads = FakeQuads(), var clock: ZonedDateTime = ZonedDateTime.now()) {
-    val root: File = Files.createTempDirectory("world").toFile()
+/** The app with a scratch store, a card and a server that are stand-ins, and jobs that run inline. On another one's
+ *  `root` it is the app started anew: what that one stored, and nothing else of it. */
+class World(val drop: FakeDrop = FakeDrop(), val cards: FakeCards = FakeCards(), val quads: FakeQuads = FakeQuads(), var clock: ZonedDateTime = ZonedDateTime.now(),
+            val root: File = Files.createTempDirectory("world").toFile()) {
     val runner = InlineRunner()
     val pairings = mutableListOf<Pairing>()
     /** The phone lets the app run in the background (its battery use is "Unrestricted"), as its settings say now. */

@@ -121,7 +121,7 @@ private const val UPLOADING = "Uploading to acroscope"
  * job so listed is no longer stopped (not when the phone dozes, not when its network is no longer the one it waited
  * for). So a job refused with the screen away answers `refused` in place of running, when it has one (the upload by
  * itself, which may only send over a network that costs nothing), and none asks that way again until the screen was
- * there ([Session.refused]).
+ * there ([Session.refused], kept with the state: an app the phone starts anew for a later try does not ask either).
  *
  * WorkManager takes the ask and puts it to the phone afterwards, in the app's main thread, and a no it gets there it
  * keeps to itself. So a job that asked looks at the phone ([Graph.foreground]) until it is in the foreground, and

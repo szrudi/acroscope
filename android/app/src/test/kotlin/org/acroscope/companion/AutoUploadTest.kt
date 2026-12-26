@@ -44,12 +44,18 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 class AutoUploadTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val w = World()
+    private var w = World()
 
     @Before
     fun install() {
         (context as App).graph = w.graph
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
+    }
+
+    /** The app as the phone starts it anew for a job: what the last one stored and nothing else of it, the screen away. */
+    private fun anew() {
+        w = World(w.drop, w.cards, w.quads, w.clock, w.root).also { it.background = w.background }
+        (context as App).graph = w.graph
     }
 
     private fun pending(): String {
@@ -412,6 +418,60 @@ class AutoUploadTest {
         ended { w.session.watch(true).cancel(); w.session.watch(false).join() }  // the pilot opened the app, and left it
         val phone = Phone()
         assertEquals(Result.success(), auto(phone))
+        assertEquals(1, phone.asked.size)
+    }
+
+    // A later try can find the app gone (swiped out, or put away by the phone) and be started in a new one. That one
+    // knows what the phone refused the last: it would ask, wait for an answer that does not come, and lose the try.
+    @Test
+    fun `not given the foreground, the next try asks for none in an app the phone started anew either`() {
+        val id = pending()
+        w.background = true
+        w.foreground = false
+        assertEquals(Result.retry(), auto(Phone()))
+        anew()
+        val phone = Phone()                                                      // would let it in: it is not asked
+        assertEquals(Result.success(), auto(phone, attempt = 1))
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: started, try 2, the screen away, $UNASKED" in logged(), logged().toString())
+    }
+
+    @Test
+    fun `stopped for the day's time in the foreground, the next try asks for none in an app the phone started anew either`() {
+        val id = pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way, in the foreground
+            worker.stop(WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        w.drop.hold = null
+        anew()
+        val next = Phone()
+        assertEquals(Result.success(), auto(next, attempt = 1))
+        assertEquals(emptyList<ForegroundInfo>(), next.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: started, try 2, the screen away, $UNASKED" in logged(), logged().toString())
+    }
+
+    @Test
+    fun `the screen there gives the ask back to an app started anew, and to the one started after it`() {
+        pending()
+        w.background = true
+        assertEquals(Result.retry(), auto(Phone(refuses = true)))
+        anew()
+        ended { w.session.watch(true).cancel(); w.session.watch(false).join() }  // the pilot opened the app, and left it
+        anew()                                                                   // and swiped it out
+        val phone = Phone()
+        assertEquals(Result.success(), auto(phone, attempt = 1))
         assertEquals(1, phone.asked.size)
     }
 
