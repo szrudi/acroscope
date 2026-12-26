@@ -257,7 +257,8 @@ def refresh(session: str, probe_videos: bool = True) -> dict:
                 db.set_video_fields(session, f, duration=info["duration"], codec=info["codec"])
     if not s["blackbox"] and db.exists(session):
         out = db.detached(session)                      # taken out by hand: not back by their date
-        db.set_blackbox(session, [b.name for b in blackbox.all_bbls() if blackbox.bbl_date(b) == session[:10] and b.stat().st_size and b.name not in out])
+        # the session may go while the logs are listed (a rename, a merge): only one that is still there gets them
+        db.set_blackbox_if_there(session, [b.name for b in blackbox.all_bbls() if blackbox.bbl_date(b) == session[:10] and b.stat().st_size and b.name not in out])
     return db.load(session)
 
 
