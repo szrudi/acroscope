@@ -1,5 +1,6 @@
 """The player end to end in a headless browser: a real `acroscope serve` child on a scratch data dir and database,
-driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi's: 412 x 927 CSS px).
+driven by Chromium through Playwright, at a desktop size and at a phone's (Rudi's: 412 x 927 CSS px), upright and on
+its side.
 
 Needs `scripts/browser-setup.sh` once (Playwright in the venv, the browser and its libraries under ~/.cache, no
 root); skipped where the browser is not there, so the suite still runs anywhere. What a browser cannot stand in for:
@@ -32,6 +33,7 @@ except ImportError:
 
 LIBS = Path(os.environ.get("ACROSCOPE_BROWSER_LIBS", "~/.cache/acroscope-browser")).expanduser() / "usr" / "lib" / "x86_64-linux-gnu"
 PHONE = {"viewport": {"width": 412, "height": 927}, "is_mobile": True, "has_touch": True}
+LANDSCAPE = {"viewport": {"width": 927, "height": 412}, "is_mobile": True, "has_touch": True}      # the same phone on its side
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 
 
@@ -246,6 +248,327 @@ class PlayerTest(unittest.TestCase):
                         }""", [tab, rows, hide])
                         self.assertGreater(r["height"], 20)
                         self.assertAlmostEqual(r["bottom"], r["inner"], delta=1)
+
+    # ---- the phone on its side (#134) ---------------------------------------------------------------------------
+
+    # every box as the page has it; `spill` is each part's own content against its own width
+    LAND = """() => { const r = q => { const b = (typeof q === 'string' ? document.querySelector(q) : q).getBoundingClientRect();
+        return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const pane = {clips: '#clips', logs: '#logs', inbox: '#inbox', moments: '#moments', sugg: '#sugg'}[document.body.dataset.tab];
+      return {inner: [innerWidth, innerHeight], video: r('#v'), strip: r('#strip'), read: r('.rorow'), status: r('#status'), head: r('header'), session: r('#session'),
+              config: r('#toConfig'), title: r('header h1'), chips: r('#tagbar'), tabs: r('#mtabs'), tab: [...document.querySelectorAll('#mtabs span')].map(r), pane: r(pane),
+              rail: r('.mctl'), buttons: [...document.querySelectorAll('.mctl button')].map(b => ({act: b.dataset.act, ...r(b)})),
+              canvas: [strip.height, Math.round(strip.clientHeight * devicePixelRatio)],
+              spill: ['header', '#session', '#mtabs', pane, '.mctl', '.rorow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
+
+    def test_on_its_side_the_picture_has_the_height(self):
+        """A phone on its side (927 x 412). The picture takes the height (it had 140 px of the 412, less than upright),
+        the strip and the readout sit under it at its width, and the status line is written at the readout's end. The
+        session's button, the tabs and the open tab's list are a column at the left edge (a list had 0 to 7 px), the
+        seven buttons a rail at the right one, a thumb's worth each. Nothing spills, whichever tab is open."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; readout(); }")
+        page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+        for tab in ("moments", "clips", "sugg", "logs", "inbox"):
+            page.tap(f"#mtabs [data-mtab={tab}]")                      # a tap where the tab is drawn: nothing lies over it
+            b = page.evaluate(self.LAND)
+            with self.subTest(tab=tab):
+                self.assertEqual(b["inner"], [927, 412])
+                self.assertEqual(page.evaluate("() => document.body.dataset.tab"), tab)
+                v, col = b["video"], b["head"]
+                self.assertGreaterEqual(v["height"], 300, b)                                   # the picture: the height is what a 16:9 one lacks here
+                self.assertGreaterEqual(v["width"], 520, b)
+                self.assertGreaterEqual(v["top"], 0, b)
+                self.assertAlmostEqual(col["left"], 0, delta=1, msg=b)                         # the column, at the left edge
+                self.assertGreaterEqual(col["width"], 280, b)
+                self.assertLessEqual(col["right"], v["left"], b)
+                for part in ("session", "config"):                                             # the session's button and the way to /config, in it
+                    self.assertGreater(b[part]["width"], 30, (part, b))
+                    self.assertTrue(b[part]["left"] >= col["left"] and b[part]["right"] <= col["right"] and b[part]["bottom"] <= col["bottom"], (part, b))
+                self.assertGreaterEqual(b["session"]["height"], 30, b)
+                self.assertEqual(b["title"]["width"], 0, b)                                    # the name has no room here
+                self.assertGreaterEqual(b["tabs"]["top"], col["bottom"] - 1, b)                # the tabs under it
+                self.assertTrue(b["tabs"]["left"] >= col["left"] - 0.5 and b["tabs"]["right"] <= col["right"] + 0.5, b)
+                self.assertGreaterEqual(b["tabs"]["height"], 34, b)
+                self.assertTrue(all(t["left"] >= b["tabs"]["left"] - 0.5 and t["right"] <= b["tabs"]["right"] + 0.5 and t["width"] > 20 for t in b["tab"]), b)
+                chips = b["chips"]                                                             # the tags that filter, over the two lists they filter
+                self.assertEqual(chips["height"] > 30, tab in ("moments", "sugg"), b)
+                self.assertTrue(chips["height"] == 0 or (chips["top"] >= b["tabs"]["bottom"] - 1 and chips["bottom"] <= b["pane"]["top"] + 1 and chips["left"] >= col["left"] and chips["right"] <= col["right"] + 0.5), b)
+                self.assertGreaterEqual(b["pane"]["top"], b["tabs"]["bottom"] - 1, b)          # and the list to the bottom
+                self.assertTrue(b["pane"]["left"] >= col["left"] - 0.5 and b["pane"]["right"] <= col["right"] + 0.5, b)
+                self.assertGreaterEqual(b["pane"]["width"], 280, b)
+                self.assertGreaterEqual(b["pane"]["height"], 240, b)
+                self.assertTrue(400 <= b["pane"]["bottom"] <= 412.5, b)                         # to the bottom edge: no band left under it
+                for part in ("strip", "read"):                                                 # under the picture, at its width
+                    self.assertAlmostEqual(b[part]["left"], v["left"], delta=1, msg=(part, b))
+                    self.assertAlmostEqual(b[part]["right"], v["right"], delta=1, msg=(part, b))
+                self.assertGreaterEqual(b["strip"]["top"], v["bottom"], b)
+                self.assertGreaterEqual(b["strip"]["height"], 40, b)
+                self.assertEqual(b["canvas"][0], b["canvas"][1], b)                            # drawn at the height it is shown at
+                self.assertGreaterEqual(b["read"]["top"], b["strip"]["bottom"], b)
+                self.assertGreaterEqual(b["read"]["height"], 16, b)
+                self.assertTrue(400 <= b["read"]["bottom"] <= 412.5, b)
+                st = b["status"]                                                               # the status line: at the readout's end, one line
+                self.assertTrue(st["left"] >= v["left"] and st["right"] <= v["right"] + 0.5, b)
+                self.assertTrue(st["top"] >= b["strip"]["bottom"] and st["bottom"] <= 412.5 and 10 <= st["height"] <= 22, b)
+                self.assertGreater(st["width"], 100, b)
+                rail = b["rail"]                                                               # the rail, at the right edge
+                self.assertGreaterEqual(rail["left"], v["right"], b)
+                self.assertLessEqual(rail["right"], 927.5, b)
+                self.assertEqual([x["act"] for x in sorted(b["buttons"], key=lambda x: x["top"])], ["sticks", "loop", "in", "out", "tag", "prev", "next"])
+                for x in b["buttons"]:
+                    self.assertTrue(x["width"] >= 44 and x["height"] >= 44 and x["top"] >= 0 and x["bottom"] <= 412.5, x)
+                for q, sw, cw in b["spill"]:
+                    self.assertLessEqual(sw, cw, (q, b))
+        page.evaluate("() => { $('#status').textContent = ''; $('#readout').innerHTML = ''; }")   # nothing to say: nothing over the readout's end,
+        quiet = page.evaluate(self.LAND)
+        self.assertEqual(quiet["status"]["width"], 0)
+        self.assertEqual((quiet["read"]["height"], quiet["strip"]["top"], quiet["video"]["height"]), (b["read"]["height"], b["strip"]["top"], b["video"]["height"]), quiet)   # and a readout with nothing to read keeps its line: the picture does not jump
+
+    def test_only_a_phone_on_its_side_is_laid_out_so(self):
+        """The layout is for a screen that is wide, short and the phone's kind: a short desktop window keeps its three
+        columns, and a phone-sized window that is upright, or wide but tall enough for the upright layout (a small
+        tablet), keeps the tab bar along its bottom edge."""
+        where = "() => { const t = document.getElementById('mtabs').getBoundingClientRect(); return {top: t.top, bottom: t.bottom, width: t.width, inner: [innerWidth, innerHeight], aside: document.querySelector('aside').getBoundingClientRect().width}; }"
+        for size, kind in (((927, 412), "side"), ((1440, 480), "desktop"), ((900, 700), "upright"), ((412, 500), "upright"), ((927, 520), "side"), ((927, 521), "upright")):
+            with self.subTest(size=size):
+                page = self.open(self.SHARE, {"viewport": {"width": size[0], "height": size[1]}})
+                t = page.evaluate(where)
+                if kind == "side":
+                    self.assertLess(t["bottom"], 120, t)                                   # the tabs at the top of the column
+                    self.assertLess(t["width"], 0.5 * size[0], t)
+                elif kind == "upright":
+                    self.assertAlmostEqual(t["bottom"], size[1], delta=1, msg=t)           # along the bottom edge, the screen's width
+                    self.assertAlmostEqual(t["width"], size[0], delta=1, msg=t)
+                else:
+                    self.assertEqual(t["width"], 0, t)                                     # the desktop has no tab bar, and its clips at the left
+                    self.assertAlmostEqual(t["aside"], 260, delta=1, msg=t)
+                    page.keyboard.press("t")                                               # nor is it on its side to the script: a moment's form opens on its title
+                    page.wait_for_selector("#editor.open")
+                    self.assertEqual(page.evaluate("() => document.activeElement.id"), "edTitle")
+
+    def test_turning_the_phone_keeps_the_place(self):
+        """Turning the phone lays the same page out anew: the clip stays where it was, the open tab and a moment being
+        typed stay open, and the strip is drawn again at its new size; turning back brings the upright layout back."""
+        page = self.open(self.SHARE, PHONE)
+        page.tap("#mtabs [data-mtab=clips]")
+        page.evaluate("() => { window.__same = 1; v.pause(); v.currentTime = 2.5; tagNow(); $('#edTitle').value = 'half way'; }")
+        state = "() => ({t: v.currentTime, tab: document.body.dataset.tab, same: window.__same, editor: $('#editor').classList.contains('open'), title: $('#edTitle').value, " \
+                "tabs: document.getElementById('mtabs').getBoundingClientRect().bottom, canvas: [strip.width, strip.height, Math.round(strip.clientWidth * devicePixelRatio), Math.round(strip.clientHeight * devicePixelRatio)]})"
+        for size, side in (((927, 412), True), ((412, 927), False), ((927, 412), True)):
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.wait_for_function("w => innerWidth === w", arg=size[0])
+            page.wait_for_timeout(100)
+            st = page.evaluate(state)
+            with self.subTest(size=size):
+                self.assertEqual((st["t"], st["tab"], st["same"], st["editor"], st["title"]), (2.5, "clips", 1, True, "half way"), st)
+                self.assertEqual(st["canvas"][:2], st["canvas"][2:], st)
+                if side:
+                    self.assertLess(st["tabs"], 120, st)
+                else:
+                    self.assertAlmostEqual(st["tabs"], 927, delta=1, msg=st)
+
+    def test_on_its_side_a_moments_buttons_come_with_the_moment(self):
+        """In the column a moment's four buttons show with the moment that is on, a row across its card under the
+        words, and on no other row (a row of them under every thumbnail took a third of the list). Upright and on
+        the desktop every row keeps its own."""
+        rows = """() => [...document.querySelectorAll('#moments .m')].map(m => { const box = q => m.querySelector(q).getBoundingClientRect(), a = box('.act'), r = m.getBoundingClientRect();
+            const bs = [...m.querySelectorAll('.act button')].map(b => b.getBoundingClientRect());
+            return {id: m.dataset.id, on: m.classList.contains('on'), act: a.height, lines: new Set(bs.map(b => Math.round(b.top))).size, least: Math.min(...bs.map(b => Math.min(b.width, b.height))),
+                    under: a.top - Math.max(box('.t').bottom, box('img').bottom), margins: [a.left - r.left, r.right - a.right], inside: a.bottom <= r.bottom + 0.5 && r.right <= innerWidth}; })"""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_selector("#moments .m .act button", state="attached")
+        self.assertEqual([(r["id"], r["on"], r["act"]) for r in page.evaluate(rows)], [("m01", False, 0), ("m02", False, 0)])
+        page.tap("#moments .m[data-id=m02] .ttl")
+        page.wait_for_selector("#moments .m[data-id=m02].on")
+        by = {r["id"]: r for r in page.evaluate(rows)}
+        self.assertEqual((by["m01"]["on"], by["m01"]["act"]), (False, 0), by)
+        on = by["m02"]
+        self.assertEqual(on["lines"], 1, on)                                                # one row of four
+        self.assertGreaterEqual(on["least"], 34, on)                                        # a thumb's worth each
+        self.assertGreaterEqual(on["under"], 0, on)                                         # under the thumbnail and the words
+        self.assertTrue(on["inside"] and all(0 <= m <= 16 for m in on["margins"]), on)      # across the card, inside it
+        page.tap("#moments .m.on [data-edit]")                                              # and they are pressed where they are drawn
+        page.wait_for_selector("#editor.open")
+        self.assertEqual(page.input_value("#edTitle"), "late")
+        for size in (PHONE, DESKTOP):
+            with self.subTest(size=size["viewport"]["width"]):
+                page = self.open(self.SHARE, size)
+                page.wait_for_selector("#moments .m .act button", state="attached")
+                self.assertTrue(all(r["act"] > 20 and not r["on"] for r in page.evaluate(rows)), page.evaluate(rows))
+
+    # a form that has the column: its box against the column's and the picture's, what it holds against itself
+    FORM = """q => { const r = e => { const b = e.getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const f = document.querySelector(q), hit = e => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
+      return {form: r(f), video: r(v), strip: r(strip), w: [f.scrollWidth, f.clientWidth], h: [f.scrollHeight, f.clientHeight], focus: document.activeElement.tagName,
+              buttons: [...f.querySelectorAll('button')].filter(b => b.offsetParent).map(b => ({text: b.textContent, hit: hit(b), ...r(b)})),
+              fields: [...f.querySelectorAll('input:not([type=checkbox]), textarea, select')].filter(e => e.offsetParent).map(e => ({id: e.id, ...r(e)})), seen: hit(v) && hit(strip)}; }"""
+
+    def in_the_column(self, b):
+        f = b["form"]
+        self.assertTrue(abs(f["left"]) <= 1 and f["top"] <= 1 and f["bottom"] >= 400 and f["bottom"] <= 412.5 and f["width"] >= 280, b)   # the column, top to bottom
+        self.assertLessEqual(f["right"], b["video"]["left"], b)                             # beside the picture, not over it
+        self.assertTrue(b["seen"] and b["strip"]["right"] > b["strip"]["left"] + 400, b)    # the picture and the strip stay in sight
+        self.assertLessEqual(b["w"][0], b["w"][1], b)                                       # nothing spills sideways
+        for part in b["fields"] + b["buttons"]:
+            self.assertTrue(part["left"] >= f["left"] and part["right"] <= f["right"] + 0.5, (part, b))
+
+    def test_on_its_side_a_form_takes_the_column(self):
+        """A moment's form and the share panel take the column's place (as a sheet over the bottom they covered the
+        picture, the strip and the buttons, 243 px of the 412): the picture and the strip stay in sight for in, out
+        and now, and save and cancel stay at the bottom of the column however many tags there are. The form does not
+        call the keyboard up, which would cover the tags; a tap on the title does. Upright it opens on the title."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; }")
+        page.tap(".mctl [data-act=tag]")
+        page.wait_for_selector("#editor.open")
+        b = page.evaluate(self.FORM, "#editor")
+        self.in_the_column(b)
+        self.assertNotIn(b["focus"], ("INPUT", "TEXTAREA"), b)                              # no keyboard until a field is tapped
+        self.assertEqual([x["text"] for x in b["buttons"]], ["now", "now", "save", "cancel"])
+        self.assertTrue(all(x["hit"] and x["height"] >= 30 for x in b["buttons"]), b)
+        self.assertTrue(all(x["width"] >= 60 for x in b["fields"]), b)
+        page.evaluate("() => { v.currentTime = 4.25; }")
+        page.tap("#editor .row:first-child button >> nth=1")                                # out: now, read off the picture beside it
+        self.assertEqual(page.input_value("#edOut"), page.evaluate("() => fmt(4.25)"))
+        page.evaluate("""() => { $('#edTags').insertAdjacentHTML('afterbegin', Array.from({length: 60}, (_, i) => `<span class="chip">tag-${i}</span>`).join('')) }""")
+        b = page.evaluate(self.FORM, "#editor")                                             # more tags than the column is tall: the form scrolls,
+        self.in_the_column(b)
+        self.assertGreater(b["h"][0], b["h"][1], b)
+        for x in b["buttons"][-2:]:                                                         # save and cancel stay where they were
+            self.assertTrue(x["hit"] and 360 <= x["top"] and x["bottom"] <= 412.5, (x, b))
+        page.tap("#edTitle")
+        self.assertEqual(page.evaluate("() => document.activeElement.id"), "edTitle")
+        page.tap("#editor button:text-is('cancel')")
+        page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        page.tap("#moments .m[data-id=m01] .ttl")                                           # the share panel, from the moment's own buttons
+        page.tap("#moments .m.on [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        page.wait_for_selector("#shThumbs img")
+        b = page.evaluate(self.FORM, "#sharebox")
+        self.in_the_column(b)
+        publish = next(x for x in b["buttons"] if x["text"] == "publish")
+        self.assertTrue(publish["hit"] and publish["bottom"] <= 412.5 and publish["top"] >= 300, b)   # at the bottom of the column, whatever is above
+        upright = self.open(self.SHARE, PHONE)
+        upright.tap(".mctl [data-act=tag]")
+        upright.wait_for_selector("#editor.open")
+        self.assertEqual(upright.evaluate("() => document.activeElement.id"), "edTitle")
+
+    def test_on_its_side_a_question_is_asked_over_the_picture(self):
+        """A question (a clip's new session, a name) is asked at the top of the picture, beside the column: along the
+        bottom edge the keyboard it calls up would cover it."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.evaluate("() => { window.__said = ask('move 001 to which session?', '2026-10-04-share'); }")
+        page.wait_for_selector("#askbox.open")
+        b = page.evaluate(self.FORM, "#askbox")
+        f, v = b["form"], b["video"]
+        self.assertTrue(f["top"] <= v["top"] + 1 and f["bottom"] <= 0.4 * 412, b)           # the top of the screen
+        self.assertTrue(f["left"] >= v["left"] - 1 and f["right"] <= v["right"] + 1 and f["width"] >= 400, b)   # over the picture, not the column
+        self.assertLessEqual(b["w"][0], b["w"][1], b)
+        self.assertEqual(b["focus"], "INPUT", b)                                            # a question is for typing
+        self.assertTrue(all(x["hit"] and x["left"] >= f["left"] and x["right"] <= f["right"] for x in b["buttons"]) and len(b["buttons"]) == 2, b)
+        self.assertGreaterEqual(b["fields"][0]["width"], 160, b)
+        page.tap("#askCancel")
+        self.assertIsNone(page.evaluate("() => window.__said"))
+        self.assertFalse(page.is_visible("#askbox"))
+
+    # the side's one rule the other way round: all a change of sides would write
+    OTHER_SIDE = """@media (orientation: landscape) and (max-height: 520px) { body.phone {
+      --cols:var(--rail) minmax(0, 1fr) var(--col);
+      --areas:"rail video head" "rail video tabs" "rail video chips" "rail video list" "rail strip list" "rail read list";
+      --pad:0 var(--ir) var(--ib) calc(var(--gap) + var(--il)); --edge:0 0 0 1px; --status:calc(var(--col) + var(--gap) + var(--ir) + 4px);
+      --pk-cols:minmax(0, 1fr) var(--col); --pk-areas:"yh month" "year month" "ym month" "list month" } }"""
+
+    def test_which_edge_has_the_lists_is_one_rule(self):
+        """Which edge the lists are on is said in one rule (the tracks, the areas' names, three values). With that rule
+        the other way round, here as a style of the test's own, the column is at the right edge and the rail at the
+        left, and a form, a question, the status line and the picker's month go with them: a `left` or a `right`
+        written anywhere else in the layout would leave its part behind."""
+        page = self.open(self.SHARE, LANDSCAPE)
+        page.add_style_tag(content=self.OTHER_SIDE)
+        page.wait_for_function("() => v.readyState >= 1")
+        page.evaluate("() => { v.currentTime = 2.5; readout(); $('#status').textContent = 'decoding blackbox in the background, arms appear when done…'; }")
+        b = page.evaluate(self.LAND)
+        v, col, rail = b["video"], b["head"], b["rail"]
+        self.assertTrue(col["width"] >= 280 and abs(col["right"] - 927) <= 1, b)             # the column at the right edge,
+        self.assertTrue(0 <= rail["left"] <= 8 and rail["right"] <= v["left"] and v["right"] <= col["left"], b)   # the rail at the left, the picture between
+        self.assertTrue(v["height"] >= 300 and v["width"] >= 520, b)
+        for part in ("session", "tabs", "chips", "pane"):
+            self.assertTrue(b[part]["left"] >= col["left"] - 0.5 and b[part]["right"] <= col["right"] + 0.5 and b[part]["width"] > 100, (part, b))
+        for part in ("strip", "read"):
+            self.assertAlmostEqual(b[part]["left"], v["left"], delta=1, msg=(part, b))
+            self.assertAlmostEqual(b[part]["right"], v["right"], delta=1, msg=(part, b))
+        st = b["status"]                                                                     # the status line: still the readout's end
+        self.assertTrue(st["left"] >= v["left"] and v["right"] - 12 <= st["right"] <= v["right"] + 0.5 and st["width"] > 100, b)
+        self.assertTrue(all(x["width"] >= 44 and x["left"] >= rail["left"] and x["right"] <= rail["right"] for x in b["buttons"]), b)
+        for q, sw, cw in b["spill"]:
+            self.assertLessEqual(sw, cw, (q, b))
+        self.assertEqual(page.evaluate("() => { const e = getComputedStyle(document.body, '::after'); return [e.borderLeftWidth, e.borderRightWidth]; }"), ["1px", "0px"])   # the column's line: towards the picture
+        page.tap(".mctl [data-act=tag]")                                                     # a moment's form: where the column is
+        page.wait_for_selector("#editor.open")
+        f = page.evaluate(self.FORM, "#editor")
+        self.assertTrue(abs(f["form"]["left"] - col["left"]) <= 1 and abs(f["form"]["right"] - 927) <= 1 and f["form"]["top"] <= 1 and f["form"]["bottom"] >= 400 and f["seen"], f)
+        self.assertTrue(all(x["hit"] for x in f["buttons"]) and len(f["buttons"]) == 4, f)
+        page.tap("#editor button:text-is('cancel')")
+        page.evaluate("() => { window.__said = ask('move 001 to which session?', '2026-10-04-share'); }")   # a question: over the picture
+        page.wait_for_selector("#askbox.open")
+        q = page.evaluate(self.FORM, "#askbox")["form"]
+        self.assertTrue(q["left"] >= v["left"] - 1 and q["right"] <= v["right"] + 1 and q["width"] >= 400 and q["top"] <= v["top"] + 1, q)
+        page.tap("#askCancel")
+        page.tap("#session")                                                                 # the picker: the month under the session's button
+        page.wait_for_selector(".pk-row.sel")
+        k = page.evaluate(self.PICKER)
+        self.assertTrue(k["button"], k)
+        for part in ("nav", "dow", "grid", "chips"):
+            self.assertTrue(k[part]["left"] >= col["left"] and k[part]["right"] <= col["right"] and k[part]["top"] >= col["bottom"] and k[part]["bottom"] <= 412.5, (part, k))
+        for part in ("yh", "year", "ym", "list"):                                            # the year and the list at the left of it
+            self.assertTrue(k[part]["left"] >= 0 and k[part]["right"] <= col["left"] and k[part]["width"] >= 500, (part, k))
+        self.assertTrue(all(d["left"] >= k["grid"]["left"] - 0.5 and d["right"] <= k["grid"]["right"] + 0.5 and d["bottom"] <= k["grid"]["bottom"] + 0.5 for d in k["cells"]), k)
+        for sel, sw, cw in k["widths"]:
+            self.assertLessEqual(sw, cw, (sel, k))
+
+    def test_on_its_side_the_gestures(self):
+        """On its side the header is in the column and never hides, so a drag up over the strip hides nothing, and a
+        header hidden before the phone turned does not switch the pull off. The pull to refresh is as long as upright
+        (22 % of the screen's longer side, 204 px: of the 412 px height it would be 91, and 90 fired by accident). A
+        swipe on the picture still turns to the next clip."""
+        page = self.open("2026-10-16-swipe", LANDSCAPE)
+        drag = """([q, dy]) => { const el = document.querySelector(q), r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+          const t = yy => new Touch({identifier: 1, target: el, clientX: x, clientY: yy});
+          const fire = (type, yy) => el.dispatchEvent(new TouchEvent(type, {bubbles: true, touches: type === 'touchend' ? [] : [t(yy)], changedTouches: [t(yy)]}));
+          fire('touchstart', y);
+          for (let d = 10; d <= Math.abs(dy); d += 10) fire('touchmove', y + Math.sign(dy) * d);
+          window.__release = () => fire('touchend', y + dy);     // a separate call: the release may reload the page
+          return document.getElementById('ptr').textContent; }"""
+        page.evaluate(drag, ["#strip", -80])
+        page.evaluate("() => window.__release()")
+        self.assertFalse(page.evaluate("() => document.body.classList.contains('hide-head')"))
+        self.assertGreater(page.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 30)
+        clip = page.evaluate("() => clip")
+        page.evaluate(self.SWIPE, [-150, 0, None, 1])                                        # to the left on the picture: the next clip
+        page.wait_for_function("c => clip !== c", arg=clip)
+        self.assertEqual(page.evaluate("() => clipNum(clip)"), "002")
+        page.evaluate("() => { document.body.classList.add('hide-head'); window.__before = 1; }")   # hidden upright, before the turn: it shows here
+        self.assertGreater(page.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 30)
+        self.assertEqual(page.evaluate(drag, ["header", 180]), "↓ pull to refresh")
+        page.evaluate("() => { setTimeout(window.__release, 100); }")
+        page.wait_for_timeout(400)
+        self.assertEqual(page.evaluate("() => window.__before"), 1)                          # no reload
+        self.assertEqual(page.evaluate(drag, ["header", 220]), "↻ release to refresh")
+        with page.expect_navigation():
+            page.evaluate("() => { setTimeout(window.__release, 100); }")
+        page.wait_for_load_state("load")
+        page.wait_for_function("() => typeof S !== 'undefined' && S && S.session")
+        self.assertIsNone(page.evaluate("() => window.__before"))
+        upright = self.open("2026-10-16-swipe", PHONE)                                       # upright the drag still hides the header, and a hidden header has no pull
+        upright.evaluate(drag, ["#strip", -80])
+        upright.evaluate("() => window.__release()")
+        self.assertTrue(upright.evaluate("() => document.body.classList.contains('hide-head')"))
+        self.assertEqual(upright.evaluate("() => document.querySelector('header').getBoundingClientRect().height"), 0)
+        upright.evaluate(drag, ["header", 260])
+        self.assertFalse(upright.evaluate("() => document.getElementById('ptr').classList.contains('on')"))
 
     def test_the_inbox_says_what_became_of_a_batch_since(self):
         """A batch's clips deleted since, the ones too short to keep and the failure a retry answered: the inbox tab
@@ -1814,6 +2137,110 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(page.evaluate("() => [S.session, $('#askInput').value, PK.open]"), ["2026-09-21", "2026-09-21", False])
         page.keyboard.press("Escape")
         self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
+
+    PICKER = """() => { const r = q => { const b = (typeof q === 'string' ? document.querySelector(q) : q).getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+      const s = document.getElementById('session'), sb = s.getBoundingClientRect(), list = document.getElementById('pkList'), cells = [...document.querySelectorAll('#pkGrid .pk-day')].filter(d => d.offsetParent);
+      return {picker: r('#picker'), head: r('header'), yh: r('#pkYearHead'), year: r('#pkYear'), ym: r('#pkYearMonths'), nav: r('.pk-nav'), prev: r('#pkPrev'), next: r('#pkNext'), dow: r('.pk-dow'),
+              grid: r('#pkGrid'), days: [...document.querySelectorAll('#pkGrid button.pk-day')].map(r), cells: cells.map(r), weeks: new Set(cells.map(d => Math.round(d.getBoundingClientRect().top))).size,
+              chips: r('#pkChips'), chip: r('.pk-chip'), list: r(list), rows: [...document.querySelectorAll('.pk-row')].map(r), sel: r('.pk-row.sel'), edit: r('.pk-edit'),
+              button: s.contains(document.elementFromPoint(sb.left + sb.width / 2, sb.top + sb.height / 2)), scrolled: [document.getElementById('picker').scrollTop, list.scrollTop],
+              widths: ['#pkList', '#pkGrid', '#pkYear', '.pk-nav', '.pk-dow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
+
+    def test_on_its_side_the_picker_has_the_screen(self):
+        """On its side the picker has the whole screen (under the header its calendar alone was taller than the panel:
+        the year off the top, 16 px of list). The month is in the column under the session's button, which stays
+        where it is and closes the picker; the year runs across the top beside it, the month's sessions are listed
+        under the year, and the places and tags are one row at the column's foot. Five weeks or six, a day is a
+        thumb's worth; the open session's row is in sight without the picker itself having scrolled."""
+        for s, weeks in (("2026-09-12-hall", 5), ("2026-08-30-older", 6)):
+            with self.subTest(session=s):
+                page = self.pick(s, LANDSCAPE)
+                b = page.evaluate(self.PICKER)
+                col = b["head"]
+                self.assertTrue(abs(b["picker"]["left"]) <= 1 and abs(b["picker"]["top"]) <= 1 and abs(b["picker"]["right"] - 927) <= 1 and abs(b["picker"]["bottom"] - 412) <= 1, b)
+                self.assertTrue(b["button"], b)                                                  # the session's button over it, to close it
+                self.assertEqual(b["weeks"], weeks, b)
+                for part in ("nav", "dow", "grid", "chips"):                                     # the month: in the column, under the button
+                    self.assertTrue(b[part]["left"] >= col["left"] and b[part]["right"] <= col["right"] and b[part]["top"] >= col["bottom"] and b[part]["bottom"] <= 412.5, (part, b))
+                self.assertTrue(b["nav"]["bottom"] <= b["dow"]["top"] and b["dow"]["bottom"] <= b["grid"]["top"] + 0.5 and b["grid"]["bottom"] <= b["chips"]["top"], b)
+                self.assertLessEqual(b["chips"]["height"], 50, b)                                # one row that scrolls
+                for d in b["cells"]:                                                             # every day inside the month, the last week's too,
+                    self.assertTrue(d["top"] >= b["grid"]["top"] - 0.5 and d["bottom"] <= b["grid"]["bottom"] + 0.5, (d, b))
+                for d in b["days"]:                                                              # and one with a session a thumb's worth
+                    self.assertGreaterEqual(min(d["width"], d["height"]), 34, (d, b))
+                for k in ("prev", "next"):
+                    self.assertGreaterEqual(min(b[k]["width"], b[k]["height"]), 36, (k, b))
+                self.assertGreaterEqual(b["chip"]["height"], 36, b)
+                for part in ("yh", "year", "ym", "list"):                                        # the year and the list: beside the column
+                    self.assertTrue(b[part]["left"] >= col["right"] and b[part]["right"] <= 927.5 and b[part]["top"] >= 0, (part, b))
+                self.assertGreaterEqual(b["year"]["width"], 500, b)
+                self.assertTrue(b["yh"]["bottom"] <= b["year"]["top"] + 0.5 and b["year"]["bottom"] <= b["ym"]["top"] + 1 and b["ym"]["bottom"] <= b["list"]["top"] + 1, b)
+                self.assertTrue(b["list"]["height"] >= 230 and b["list"]["width"] >= 500 and 400 <= b["list"]["bottom"] <= 412.5, b)
+                self.assertTrue(all(r["left"] >= b["list"]["left"] and r["right"] <= b["list"]["right"] for r in b["rows"]), b)
+                self.assertTrue(b["sel"]["top"] >= b["list"]["top"] - 0.5 and b["sel"]["bottom"] <= b["list"]["bottom"] + 0.5, b)   # the open session's row, in sight
+                self.assertEqual(b["scrolled"][0], 0, b)                                         # by the list's own scroll
+                self.assertGreaterEqual(min(b["edit"]["width"], b["edit"]["height"]), 40, b)
+                for q, sw, cw in b["widths"]:
+                    self.assertLessEqual(sw, cw, (q, b))
+        short = self.pick("2026-08-30-older", {"viewport": {"width": 640, "height": 320}, "is_mobile": True, "has_touch": True})
+        b = short.evaluate(self.PICKER)                                                          # a shorter phone: six weeks share what there is, over the chips
+        self.assertEqual(b["weeks"], 6, b)
+        self.assertTrue(all(d["bottom"] <= b["grid"]["bottom"] + 0.5 for d in b["cells"]) and b["grid"]["bottom"] <= b["chips"]["top"] and b["chips"]["bottom"] <= 320.5, b)
+        self.assertEqual(b["scrolled"][0], 0, b)
+        page = self.pick("2026-09-12-hall", LANDSCAPE)
+        page.tap("#pkGrid button.pk-day >> nth=0")                                               # a day is pressed where it is drawn: the 5th's session under the mark
+        self.assertTrue(page.evaluate("() => document.querySelector('.pk-row.sel').dataset.s.startsWith('2026-09-05')"))
+        page.tap("#session")                                                                     # and the button closes it
+        self.assertFalse(page.is_visible("#picker"))
+        self.assertEqual(page.get_attribute("#session", "aria-expanded"), "false")
+
+    def test_the_picker_follows_the_phone_as_it_turns(self):
+        """An open picker is laid out anew when the phone turns: under the header upright, over the whole screen on
+        its side, whichever way it was opened; on its side the status line is not written over it."""
+        page = self.pick("2026-09-12-hall", PHONE)
+        page.evaluate("() => { $('#status').textContent = 'decoding blackbox in the background, arms appear when done…' }")
+        where = "() => ({top: document.getElementById('picker').getBoundingClientRect().top, head: document.querySelector('header').getBoundingClientRect().bottom, month: $('#pkMonth').textContent, " \
+                "status: getComputedStyle(document.getElementById('status')).display, hidden: document.getElementById('picker').hidden})"
+        for size, side in (((927, 412), True), ((412, 927), False), ((927, 412), True)):
+            page.set_viewport_size({"width": size[0], "height": size[1]})
+            page.wait_for_function("w => innerWidth === w", arg=size[0])
+            page.wait_for_timeout(100)
+            w = page.evaluate(where)
+            with self.subTest(size=size):
+                self.assertEqual((w["month"], w["hidden"]), ("September 2026", False), w)
+                if side:
+                    self.assertEqual((w["top"], w["status"]), (0, "none"), w)
+                else:
+                    self.assertAlmostEqual(w["top"], w["head"], delta=1.5, msg=w)
+                    self.assertNotEqual(w["status"], "none", w)
+
+    def test_on_its_side_the_form_is_the_upper_half(self):
+        """A session's form on its side: alone beside the column (the year, the list and the month go, as upright), the
+        date beside its heading and the note beside the place and the tags, so that it ends above the middle of the
+        screen's lower half, where a keyboard comes up. Its fields and buttons fit; cancel brings the picker back."""
+        s = "2026-09-27-edit"
+        page = self.pick(s, LANDSCAPE)
+        page.tap(f".pk-row[data-s='{s}'] .pk-edit")
+        box = page.evaluate("""() => { const r = e => e.getBoundingClientRect().toJSON(), ed = document.querySelector('.pk-ed');
+            return {month: document.getElementById('pkGrid').getBoundingClientRect().height, year: document.getElementById('pkYear').getBoundingClientRect().height, ed: r(ed), head: r(document.querySelector('header')),
+                    parts: [...ed.querySelectorAll('input, textarea, button')].map(e => ({id: e.id, ...r(e)})), w: [ed.scrollWidth, ed.clientWidth], focus: document.activeElement.id}; }""")
+        ed = box["ed"]
+        self.assertEqual((box["month"], box["year"]), (0, 0), box)
+        self.assertTrue(ed["left"] >= box["head"]["right"] and ed["right"] <= 927.5 and 0 <= ed["top"] <= 12, box)
+        self.assertLessEqual(ed["bottom"], 412 * 0.62, box)
+        self.assertLessEqual(box["w"][0], box["w"][1], box)
+        for part in box["parts"]:
+            self.assertTrue(part["left"] >= ed["left"] and part["right"] <= ed["right"] and part["top"] >= ed["top"] and part["bottom"] <= ed["bottom"], part)
+        width = {p["id"]: p["width"] for p in box["parts"]}
+        for field in ("pkPlace", "pkTags", "pkNote", "pkDate"):
+            self.assertGreaterEqual(width[field], 180, field)
+        self.assertAlmostEqual(width["pkPlace"], width["pkNote"], delta=12, msg=box)         # two halves alike
+        self.assertAlmostEqual(width["pkDate"], width["pkNote"], delta=1, msg=box)
+        for button in ("pkSave", "pkCancel", "pkRename"):
+            self.assertGreaterEqual(next(p for p in box["parts"] if p["id"] == button)["height"], 40, button)
+        self.assertEqual(box["focus"], "pkPlace", box)                                       # as upright: the place is what is typed first
+        page.tap("#pkCancel")
+        self.assertTrue(page.is_visible("#pkGrid") and page.is_visible("#pkYear") and page.is_visible(f".pk-row[data-s='{s}']"))
 
     def test_the_form_on_the_phone(self):
         """On the phone the form has the picker to itself, right under the header wherever its row was in the list:
