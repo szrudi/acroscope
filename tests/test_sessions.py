@@ -301,6 +301,63 @@ class EditGuardsTest(_Scratch):
         self.assertTrue((sessions.VIDEOS_DIR / A / "2026-10-09_001.mp4").exists())
 
 
+class ByHandTest(_Scratch):
+    """#67: what a log attached by hand and a match set by hand with --boot leave in the store. The store is this
+    machine's own: SERVER_URL is pinned empty (unset, ACROSCOPE_URL means the URL file, and a client hands the name
+    over as typed for its server to resolve)."""
+    S = "2026-10-16-x"
+    LOG = "BTFL_BLACKBOX_LOG_TEST_20261015_094754.bbl"                # of another day: the date rule attaches nothing here
+    CLIP = "c0ffee0002.mp4"
+    UPTIMES = {1: 100.0, 2: 130.0, 3: 150.0, 4: 260.0}               # one power cycle; where each arm starts on the FC's clock
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(sessions, "SERVER_URL", "")
+        p.start()
+        self.addCleanup(p.stop)
+        blackbox.BLACKBOX_DIR.mkdir()
+        (blackbox.BLACKBOX_DIR / self.LOG).write_bytes(b"H Product:Blackbox flight data recorder")
+        sessions.store().upsert_video(self.S, self.CLIP, 300.0, "h264")
+
+    def test_a_log_attached_by_a_fragment_goes_in_under_its_files_name(self):
+        """A log is attached under its file's name whatever was typed for it (a fragment, such as its time): the
+        matches, the date rule and the player all go by that name. A name no file answers to is refused, not stored."""
+        self.assertEqual(manual.attach(self.S, "20261015_094754"), [self.LOG])
+        self.assertEqual(sessions.load(self.S)["blackbox"], [self.LOG])
+        with self.assertRaisesRegex(FileNotFoundError, "20261015_111111: 0 blackbox files match"):
+            manual.attach(self.S, "20261015_111111")
+        self.assertEqual(sessions.load(self.S)["blackbox"], [self.LOG])
+
+    def boot(self, known: tuple, arm: int) -> dict:
+        """`match --boot` on `arm`, with the `known` arms matched on the clip before it, each at its true place: the
+        clip's clock runs 0.3 % fast of the FC's, video = 1.003 x uptime - 90. {arm: (offset, note)} as stored after."""
+        at = lambda i: round(1.003 * self.UPTIMES[i] - 90, 2)
+        index = {"file": self.LOG, "boots": [{"first": 1, "last": 4, "arms": list(self.UPTIMES)}],
+                 "arms": [{"index": i, "uptime_start": u, "length": 20.0} for i, u in self.UPTIMES.items()]}
+        sessions.store().unmatch(self.S, self.CLIP)
+        for i in known:
+            sessions.store().set_match(self.S, self.CLIP, self.LOG, i, at(i), "by hand")
+        with mock.patch.object(blackbox, "index_bbl", lambda b, **k: index):
+            first = manual.set_match(self.S, self.CLIP, self.LOG, arm, at(arm), "by hand", boot=True)[0]
+        self.assertEqual((first["arm"], first["offset"], first["note"]), (arm, at(arm), "by hand"))       # the named arm first, as given
+        return {m["arm"]: (m["offset"], m["note"]) for m in sessions.load(self.S)["matches"]}
+
+    def test_a_boots_other_arms_follow_the_clips_clock(self):
+        """`match --boot` places the boot's other arms from the FC's uptime. A clip's clock runs a few tenths of a
+        percent off the FC's (#4): with three arms of the boot matched on the clip over a minute (the named one
+        counts), the others go along their line, and the note says by how much the clocks differ."""
+        got = self.boot(known=(1, 2), arm=4)                                       # at 100, 130 and 260 s of uptime
+        self.assertEqual(got[3], (60.45, "derived from arm 4 via uptime (boot 1-4, clock +0.30 %)"))     # 1.003 x 150 - 90; second for second it is 60.78
+
+    def test_too_little_to_tell_a_clock_by(self):
+        """Two arms are a line whatever they are, and three within a minute say little of a few tenths of a percent:
+        the others are placed second for second from the named arm, and no clock is claimed."""
+        got = self.boot(known=(1,), arm=4)                                         # two arms, 160 s apart
+        self.assertEqual(got[3], (60.78, "derived from arm 4 via uptime (boot 1-4)"))                    # 170.78 - (260 - 150)
+        got = self.boot(known=(1, 2), arm=3)                                       # three arms within 50 s
+        self.assertEqual(got[4], (170.45, "derived from arm 3 via uptime (boot 1-4)"))                   # 60.45 + (260 - 150)
+
+
 class DateChecksTest(_Scratch):
     """#124: a date is a real day written YYYY-MM-DD, wherever one comes in."""
 
