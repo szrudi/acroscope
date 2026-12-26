@@ -27,10 +27,11 @@ MIDDLE = {
 
 
 def make_clip(path: Path, middle: str = "static") -> None:
-    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio."""
+    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio. 13 s to the
+    sample: the silence has its own end (ffmpeg's -shortest ends a sound with no end somewhere past the picture)."""
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     f"testsrc=d=3:s=160x120:r=30[a];{MIDDLE[middle]}[b];testsrc=d=3:s=160x120:r=30[c];[a][b][c]concat=n=3:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=13", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -71,14 +72,14 @@ def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), 
 
 def make_breakup_clip(path: Path) -> None:
     """A signal that breaks up all through a flight: 2 s of bars and 6 s of static, seven times, then 2 s of bars.
-    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original."""
+    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original. 58 s to the sample."""
     parts = []
     for i in range(7):
         parts += [f"testsrc=d=2:s=160x120:r=30[b{i}]", f"{MIDDLE['static'].replace('d=7', 'd=6')}[s{i}]"]
     labels = "".join(f"[b{i}][s{i}]" for i in range(7))
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     ";".join(parts) + f";testsrc=d=2:s=160x120:r=30[e];{labels}[e]concat=n=15:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=58", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -150,6 +151,26 @@ class _Scratch(unittest.TestCase):
 
     def cli(self, *args):
         return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=self.env, capture_output=True, text=True)
+
+
+def clip_lengths(path: Path) -> dict:
+    """What ffprobe counts in a clip: its length in seconds, the picture's frames and the sound's samples (PCM)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,nb_frames", "-of", "json",
+                          str(path)], capture_output=True, text=True, check=True).stdout
+    j = json.loads(out)
+    return {"seconds": float(j["format"]["duration"]), **{x["codec_type"]: int(x["nb_frames"]) for x in j["streams"]}}
+
+
+class ClipMakersTest(unittest.TestCase):
+    """#66: the clips these tests cut and time are as long as they say, to the frame and to the sample, however busy
+    the machine is: the sound ends with the picture, and a test that measures a cut or a duration measures ingest."""
+    def test_a_made_clip_ends_with_its_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for make, seconds in ((make_clip, 13), (make_breakup_clip, 58)):
+                with self.subTest(make=make.__name__):
+                    clip = Path(tmp) / f"{make.__name__}.mov"
+                    make(clip)
+                    self.assertEqual(clip_lengths(clip), {"seconds": float(seconds), "video": seconds * 30, "audio": seconds * 48000})
 
 
 class InboxOrderTest(_Scratch):
@@ -323,7 +344,7 @@ class IngestTest(_Scratch):
             with self.subTest(k=k):
                 src = self.root / f"c{k}.mp4"
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=4:s=160x120:r=60", "-f", "lavfi",
-                                "-i", "anullsrc=r=32000:cl=mono", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+                                "-i", "anullsrc=r=32000:cl=mono:d=4", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
                 rt = {"layout": "x", "rows": [{"t": t / 2, "top": round(t / 2 * k + 1.3, 2), "bottom": int(t / 2 * k + 1.3)} for t in range(8)]}
                 with mock.patch.object(clock, "clock_fit", return_value=k), mock.patch.object(ingest.osd, "read_timers", return_value=rt):
                     got = clock.fix_clock(src, [[0.0, 4.0]], log=lambda m: None)
@@ -369,8 +390,8 @@ class IngestTest(_Scratch):
                 src, dst = self.root / f"{middle}.mov", self.root / f"{middle}.mp4"
                 make_clip(src, middle)
                 res = encode.compress(src, dst)
-                self.assertEqual([s for s, e in res["kept"]], [s for s, e in kept], res)
-                self.assertTrue(all(abs(e - k[1]) <= 0.5 for (s, e), k in zip(res["kept"], kept)), res)   # -shortest: ends a little past 13 s
+                self.assertEqual(res["kept"], kept, res)
+                self.assertEqual(res["source_duration"], 13.0, res)
 
     def test_a_batchs_name_is_the_place_of_the_session_it_makes(self):
         """#127: the place comes with the session, whichever file makes it: a batch of logs alone too. A batch that
@@ -435,11 +456,8 @@ class IngestTest(_Scratch):
         v = s["videos"][0]
         self.assertTrue(v["file"].startswith("c") and v["file"].endswith(".mp4"))
         self.assertEqual(v["codec"], "h264")
-        # the 7 s of grey cut, 1 s of padding kept; the clip's end lands a little past 13 s (ffmpeg's -shortest with audio)
-        self.assertEqual(v["cuts"][0], [0, 4.0])
-        self.assertEqual(v["cuts"][1][0], 9.0)
-        self.assertTrue(13.0 <= v["cuts"][1][1] <= 13.5, v["cuts"])
-        self.assertAlmostEqual(v["duration"], 8.0, delta=1.5)
+        self.assertEqual(v["cuts"], [[0, 4.0], [9.0, 13.0]])                       # the 7 s of grey cut, 1 s of padding kept
+        self.assertAlmostEqual(v["duration"], 8.0, delta=0.1)
         self.assertTrue(v["original"].startswith("originals/2026-10-11-Test-Flight/") and v["original_until"])
         self.assertTrue((self.data / v["original"]).exists())
         self.assertTrue((self.data / "videos" / "2026-10-11-Test-Flight" / v["file"]).exists())
@@ -521,10 +539,9 @@ class IngestTest(_Scratch):
         r = self.cli("recut", S, "001")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
-        self.assertEqual(res["cuts"][0][0], 0.0)
-        self.assertEqual(len(res["cuts"]), 1)                                 # nothing cut now
+        self.assertEqual(res["cuts"], [[0.0, 13.0]])                          # nothing cut now
         s = db.load(S)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual(json.loads(json.dumps(s["videos"][0]["cuts"])), res["cuts"])
         ms = {m["title"]: (m["start"], m["end"]) for m in s["moments"]}
         self.assertEqual(ms, {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
@@ -580,7 +597,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (4.4, 6.6), "after the cut": (22.0, 24.2)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -591,7 +608,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 1.0)
         s = db.load(S)
         self.assertIsNone(s["videos"][0].get("timescale"))
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -616,7 +633,7 @@ class IngestTest(_Scratch):
         rows = osd_rows(v["cuts"], 2.2)
         self.assertGreater(clock.clock_fit(rows), 4.0)                   # what a fit without the stretches would re-time by
         self.assertEqual(v["timescale"], 2.2)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=0.5)
 
         # the recut reads the clock again, through the same kept stretches: the OSD at 2.0x this time, so a recut that
         # read it is told apart from one that could not and kept the stored 2.2 (the stand-in missed: #65's sweep)
@@ -624,7 +641,7 @@ class IngestTest(_Scratch):
         self.assertAlmostEqual(res["timescale"], 2.0, delta=0.05)
         v = db.load(S)["videos"][0]
         self.assertAlmostEqual(v["timescale"], 2.0, delta=0.05)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=0.5)
 
     def test_recut_keeps_the_clock_it_cannot_read(self):
         """Review on #30: a re-timed clip (timescale 2.2) recut where the OSD cannot be read keeps its clock: the new
@@ -647,7 +664,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual([(m["start"], m["end"]) for m in s["moments"]], [(11.0, 13.2)])
 
     def test_the_clock_reading_goes_with_the_clip(self):
