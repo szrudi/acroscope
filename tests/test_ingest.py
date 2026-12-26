@@ -183,6 +183,30 @@ class IngestTest(_Scratch):
         self.assertEqual(gone, ["2026-10-01"])
         self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-05", "2026-10-11", "not-a-date"])
 
+    def test_a_trash_day_goes_the_day_after_its_last(self):
+        """A deleted clip waits TRASH_DAYS: seven days on, its day's folder is still there, and the day after it goes."""
+        t = self.data / "trash"
+        for day in ("2026-10-03", "2026-10-04"):
+            (t / day / "2026-10-01-x").mkdir(parents=True)
+            (t / day / "2026-10-01-x" / "c1.mp4").write_bytes(b"x")
+        self.assertEqual(upkeep.TRASH_DAYS, 7)
+        gone = upkeep.cleanup_trash(root=t, today="2026-10-11", log=lambda m: None)
+        self.assertEqual(gone, ["2026-10-03"])
+        self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-04"])
+
+    def test_housekeeping_keeps_a_week_of_backups(self):
+        """The nightly copy of the database in state/: today's, and with it the seven newest are kept."""
+        state = self.data / "state"
+        state.mkdir()
+        old = [f"acroscope-2026-09-{d:02}.db" for d in range(1, 10)]                # nine nights before
+        for name in old:
+            (state / name).write_bytes(b"an older copy")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = f"acroscope-{datetime.now(timezone.utc):%Y-%m-%d}.db"
+        self.assertEqual(Path(json.loads(r.stdout)["backup"]).name, today)
+        self.assertEqual(sorted(p.name for p in state.iterdir()), [*old[3:], today])
+
     def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
         """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
         two (2026-09-28 and 2026-10-01, both past their week) were emptied as if housekeeping had put them there."""
@@ -2255,6 +2279,36 @@ class HostileInboxTest(_Scratch):
         self.assertEqual(db.batches()[0]["status"], "failed")
         with self.assertRaises(ValueError):
             intake.plain_name("a/b")
+
+    def test_a_folders_own_names_are_no_file_names(self):
+        """`.` and `..` have no slash in them and are their own basename: named in a manifest they would be the batch
+        folder and the inbox. A name that only starts with a dot is a file's (.done is one)."""
+        for name in (".", ".."):
+            with self.assertRaisesRegex(ValueError, "not a plain file name", msg=name):
+                intake.plain_name(name)
+        self.assertEqual(intake.plain_name(".done"), ".done")
+
+    def test_a_file_swapped_after_the_look_is_not_taken(self):
+        """The push user owns the batch folder until the move: a file that was a plain one when the batch was looked
+        at can be a link, or have a second name, by the time it is taken. Neither is kept, and what a link points
+        at is left as it was."""
+        b = self.data / "inbox" / "swap"
+        b.mkdir(parents=True)
+        target = self.root / "roots-own"
+        target.write_text("not the push user's")
+        target.chmod(0o600)
+        swaps = {"a link": lambda clip: (clip.unlink(), clip.symlink_to(target)),
+                 "a second name": lambda clip: os.link(clip, b.parent / "kept-by-the-push-user")}
+        for what, swap in swaps.items():
+            with self.subTest(what):
+                clip, dst = b / "VID0001.mov", self.root / "taken" / what / "VID0001.mov"
+                clip.write_bytes(b"a clip")
+                self.assertEqual(intake.batch_entries(b), [clip])               # the look: one plain file
+                swap(clip)
+                with self.assertRaisesRegex(ValueError, "VID0001.mov: was swapped for a link or hard-linked"):
+                    intake._take(clip, dst)
+                self.assertFalse(os.path.lexists(dst))
+                self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("not the push user's", 0o600))
 
 
 class BinTest(_Scratch):
