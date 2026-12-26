@@ -98,6 +98,20 @@ What it does now (0.3):
   the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
   the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
   only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
+- **Upload in the background** (in Settings, once the app is paired): whether the phone lets the app run in the
+  background, as the phone says it, with **Allow…** for the phone's own question ("Let app always run in
+  background?") and, once allowed, **Phone settings** for the page where it is taken back (the app's battery use).
+  - **Why**: the phone gives a job the foreground (which is what keeps an upload going with the screen off) only
+    while the app is in front, or to an app it lets run in the background. Without that, an upload by itself that
+    starts with the app closed, or starts again there after the network broke, is an ordinary job: the phone holds
+    it back and pauses it, and it goes on when the app is opened.
+  - **Allowed**: such a run asks for the foreground at its start and goes on under its notification, like one that
+    started with the screen there.
+  - **Refused all the same** (the phone gives foreground uploads six hours a day): that run sends nothing and is
+    tried again as the ordinary job, which the phone can stop when the Wi-Fi goes. The phone is asked again once
+    the app was opened.
+  - **The app changes nothing here itself**: the answer is yours, in the phone's question or its settings.
+- **A job's notification** shows its progress every few seconds, not at every step.
 - **Erase the quad by itself** (in Settings): **Start** erases the quad's flash right after it saved and checked the
   log, before it copies the clips, so the quad can come off USB (where it only warms) while they copy. It is the
   button's erase: on the line that saved the log, or, with the app left meanwhile, on a new one to the same quad
@@ -122,13 +136,14 @@ What it does now (0.3):
     what the server answered, what the server said of a batch since, a pairing, and what you switched or changed.
   - **The jobs write to it too**, also with the app closed: a job's start (which try, the screen there or away),
     whether the phone let it into the foreground, why the phone stopped it, and each start of the app's process.
+    Whether the phone lets the app run in the background is said when it changes.
   - **What is never in it**: the device's token, a pairing code, anything of a file's content.
   - **Of the server's address, its host name only**: no scheme, port or path, and no IP address beside a name or in
     place of one (a server paired by its address is called by that address).
   - **A batch is said by its id**, as the server's own log says it: never by its place, tags or note.
   - **Bounded**: 100 000 characters, some thousand lines; past that the oldest lines go. It is one file in the
     app's own storage, beside the state.
-- **The version** is the last line of the screen (`version 0.3.20-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.21-debug` on a debug build), taken from the build.
 
 Not yet: a QR code for pairing.
 

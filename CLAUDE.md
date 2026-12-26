@@ -96,7 +96,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   runs, in the foreground like it while the screen is or was there (`inForeground` asks at the run's start or when
   the screen comes, `Session.watched`: an ordinary job is paused when the phone dozes, two minutes after the screen
   goes off, and one that asks with the screen away is refused and then no longer stopped by WorkManager, which
-  lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
+  lists it as in the foreground before it asks; with the screen away it asks only where the phone lets the app run
+  in the background, `Graph.background`, the pilot's answer to the phone's own question, which the app never
+  changes, and an upload by itself refused then sends nothing in that run and is tried again without asking,
+  `Session.refused`, so that it stays a job the phone stops when the Wi-Fi goes); a stop lets go of the piece on its way at once (`DropClient.call`'s
   `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
   from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree; the activity log
