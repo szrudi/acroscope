@@ -121,7 +121,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '
 const api = (p, o) => fetch(p, o).then(async r => { try { return await r.json(); } catch { return {error: `${r.status} ${r.statusText || ''}: not an answer from acroscope`.trim()}; } },
                                       e => ({error: 'no answer from the server: ' + e.message}));
 const get = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined;   // a name like any other, never one every object has (constructor, __proto__)
-let D = null, DC = null, L = {version: 1}, ETAG = null, TAGS = {categories: [], tags: []}, SESS = [], craft = null, tab = null, openTricks = new Set();
+let D = null, DC = null, L = {version: 1}, ETAG = null, TAGS = {categories: [], tags: []}, SESS = [], PLACED = new Map(), craft = null, tab = null, openTricks = new Set();
 // D: the library in force for any quad; DC: for the quad chosen on the detection tab (craft; null is all quads)
 
 function err(msg) { const e = $('#err'); e.textContent = msg || ''; e.classList.toggle('on', !!msg); }
@@ -339,7 +339,7 @@ function renderDetection() {
       `<h2>examples</h2><p class="hint">every trick's examples (a real log, an arm, a moment) run against the logs on the server</p>` +
       `<div class="row"><button id="checkBtn">check the examples</button><span id="checkOut" class="dim"></span></div><div id="checkList" class="list"></div>` +
       `<h2>against a session's moments</h2><p class="hint">found, missed (with the arm and time, for <code>acroscope tricks explain</code>), and detections on no tagged moment</p>` +
-      `<div class="row"><select id="evalSession">${SESS.map(s => `<option value="${esc(s.session)}">${esc(s.session)} (${s.moments} moments)</option>`).join('')}</select><button id="evalBtn" ${SESS.length ? '' : 'disabled'}>evaluate</button><span id="evalOut" class="dim"></span></div><div id="evalList"></div>`) +
+      `<div class="row"><select id="evalSession">${SESS.map(s => `<option value="${esc(s.session)}">${esc(says(s.session))} (${s.moments} moments)</option>`).join('')}</select><button id="evalBtn" ${SESS.length ? '' : 'disabled'}>evaluate</button><span id="evalOut" class="dim"></span></div><div id="evalList"></div>`) +
     fold('advanced', 'tricks file and raw layer',
       `<h2>tricks file</h2><p class="hint">everything set here as a tricks file (TOML): give it to another pilot, keep it, or bring one in. Import replaces your overrides, or merges over them.</p>` +
       `<div class="row"><a class="btn" id="exportLink" href="/api/tricks/export" download="acroscope-tricks.toml">export tricks.toml</a>` +
@@ -432,12 +432,12 @@ function renderShares() {
   const fmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60); return m + ':' + (t - m * 60).toFixed(1).padStart(4, '0'); };
   const day = x => x ? esc(new Date(x).toLocaleDateString()) : '';          // the reader's day, not the UTC date's first ten characters
   const load = async () => {
-    const r = await api('/api/shares?all=' + ($('#shAll').checked ? 1 : 0));
+    const [r] = await Promise.all([api('/api/shares?all=' + ($('#shAll').checked ? 1 : 0)), loadSays()]);
     if (r.error) { err(r.error); return; }
     $('#shBase').textContent = r.public ? `links on ${r.base}` : 'no public URL on the server (ACROSCOPE_SHARE_URL): the bundles are folders in the data dir only';
     const rows = (r.shares || []).slice().reverse();
     $('#shList').innerHTML = rows.map(x => `<div class="shrow" data-token="${esc(x.token)}"><span class="st ${esc(x.state)}">${esc(x.state === 'active' ? 'up' : x.state)}</span>` +
-      `<span class="what"><b>${esc(x.title || x.text || x.token)}</b> <span class="dim">${esc(x.session)} › ${esc(x.clip)} ${fmt(x.start)}–${fmt(x.end)}${x.text && x.text !== x.title ? ' · ' + esc(x.text) : ''}</span>` +
+      `<span class="what"><b>${esc(x.title || x.text || x.token)}</b> <span class="dim">${esc(says(x.session))} › ${esc(x.clip)} ${fmt(x.start)}–${fmt(x.end)}${x.text && x.text !== x.title ? ' · ' + esc(x.text) : ''}</span>` +
       `<span class="dim">${x.state === 'active' ? (x.expires_at ? 'until ' + day(x.expires_at) : 'never expires') : day(x.revoked_at || x.expires_at)} · made ${day(x.created_at)}</span></span>` +
       `<span class="act"><a class="btn" data-moment href="${esc(x.moment ? `/?${new URLSearchParams({session: x.session, clip: x.clip, m: x.moment, share: 1})}` : `/?${new URLSearchParams({session: x.session, clip: x.clip, t: x.start})}`)}" title="the moment in the player, with its share panel">${x.moment ? 'moment' : 'clip'}</a>` +
       `${x.state === 'active' && x.url ? `<a class="btn" href="${esc(x.url)}" target="_blank" rel="noopener">open</a><button class="small" data-copy="${esc(x.url)}">copy</button>` : ''}` +
@@ -522,10 +522,33 @@ function renderPlaces() {
 // in a child (POST /api/osd/probe: probe, fit, fonts) and keeps the profiles as one document (/api/osd/doc).
 let OSD = null, ODOC = {doc: {}, etag: null}, OE = null, OSESS = null, oSeq = 0;
 const ofmt = v => v === null || v === undefined ? '–' : (() => { const m = Math.floor(v / 60), s = v - m * 60; return `${m}:${(Number.isInteger(s) ? String(s).padStart(2, '0') : s.toFixed(1).padStart(4, '0'))}`; })();
+// a session where a list names one, as the player says it: its key, unless that is a date and an id, which says nothing;
+// then its day and its place. One that is gone says its day.
+const idKeyed = k => /^\d{4}-\d{2}-\d{2}-s[0-9a-f]{10}$/.test(k);
+const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + ' · ' + (place || 'no place') : k;
+// The words for each session keyed by an id, by its key: the second of one day and place is "(2)", and no two are
+// the same, however they are spaced or cased (the player and the configuration page have this alike).
+const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
+const wordsOf = list => {                               // [[key, place]] -> Map(key -> words)
+  const out = new Map(), used = new Set();
+  for (const [k, place] of list.filter(([k]) => idKeyed(k)).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const says = placed(k, place);
+    let w = says;
+    for (let n = 2; used.has(norm(w)); n++) w = `${says} (${n})`;
+    used.add(norm(w)); out.set(k, w);
+  }
+  return out;
+};
+const says = k => idKeyed(k) ? wordsOf([...PLACED]).get(k) || k.slice(0, 10) : k;
+async function loadSays() {
+  const r = await api('/api/sessions');
+  if (!r.error) PLACED = new Map(r.map(s => [s.session, s.place || '']));
+  return r;
+}
 async function loadOsd() {
   // a failed answer is said and nothing is kept: the next visit asks again (OSD stays null)
   const [osd, doc] = await Promise.all([api('/api/osd'), api('/api/osd/doc')]);
-  const sess = OSESS ? null : await api('/api/sessions');
+  const sess = OSESS ? null : await loadSays();
   const failed = [osd, doc, sess].find(x => x && x.error);
   if (failed) { err(failed.error); return false; }
   [OSD, ODOC] = [osd, doc];
@@ -648,7 +671,7 @@ async function renderOsd() {
       `<input type="file" id="oMcm" accept=".mcm" style="display:none"><button class="small" id="oRankBtn" ${p && OE.video ? '' : 'disabled'}>which font fits this frame?</button></span>` +
     `<b>grid</b><span class="row" style="margin:0">x <input type="number" id="oX" value="${g.x}"> y <input type="number" id="oY" value="${g.y}"> cell <input type="number" id="oCw" value="${g.cw}"> × <input type="number" id="oCh" value="${g.ch}">` +
       `<button class="small" id="oFit" ${p && OE.video ? '' : 'disabled'}>fit to this frame</button></span>` +
-    `<b>frame</b><span class="row" style="margin:0"><select id="oSession">${OSESS.map(s => `<option ${s === OE.session ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>` +
+    `<b>frame</b><span class="row" style="margin:0"><select id="oSession">${OSESS.map(s => `<option value="${esc(s)}" ${s === OE.session ? 'selected' : ''}>${esc(says(s))}</option>`).join('')}</select>` +
       `<select id="oClip">${clips.map(c => `<option value="${esc(c.file)}" ${c.file === OE.video ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` +
       ` at <input type="number" id="oT" step="0.5" min="0" value="${OE.t}"> s <button class="small" data-dt="-1">−1 s</button><button class="small" data-dt="1">+1 s</button><button class="small" data-dt="10">+10 s</button></span>` +
     `</div><div id="oWarn">${(L?.warnings || []).map(w => `<div>${esc(w)}</div>`).join('')}</div>` +
@@ -794,7 +817,7 @@ async function loadBin(poll) {
   const open = $('#binList video');
   if (poll && open && !open.paused && !open.ended) return;
   const seq = ++binSeq;
-  const items = await api('/api/bin');
+  const [items] = await Promise.all([api('/api/bin'), poll ? null : loadSays()]);
   if (seq !== binSeq || !$('#binList')) return;
   if (!Array.isArray(items)) { err(binErr = items.error || 'the bin could not be read'); return; }   // nothing taken for gone
   if (binErr && $('#err').textContent === binErr) err('');
@@ -802,7 +825,7 @@ async function loadBin(poll) {
   const here = new Set(items.map(it => it.id));
   const back = [...binAsked.values()].filter(it => !here.has(it.id));
   binAsked = new Map(items.filter(it => it.asked && !it.error).map(it => [it.id, it]));
-  if (back.length) status(back.map(it => `${it.name} is back in ${it.session}`).join(' · '));
+  if (back.length) status(back.map(it => `${it.name} is back in ${says(it.session)}`).join(' · '));
   const watching = open && open.closest('[data-bin]')?.dataset.bin;
   const n = (k, w) => `${k} ${w}${k === 1 ? '' : (w === 'match' ? 'es' : 's')}`;
   const size = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(b < 1e8 ? 1 : 0)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`;
@@ -815,7 +838,7 @@ async function loadBin(poll) {
       : `deleted ${esc(it.day)}` + (it.moments || it.matches ? `, with ${[it.moments && n(it.moments, 'moment'), it.matches && n(it.matches, 'match')].filter(Boolean).join(' and ')}` : '');
     const left = it.left ? `${n(it.left, 'day')} left` : 'last day';
     return `<div class="binit" data-bin="${esc(it.id)}"><div class="shrow"><span class="st ${st[0]}">${st[1]}</span>` +
-      `<span class="what"><b>${esc(it.name)}</b><span class="dim">${why}</span><span class="dim">→ ${esc(it.session)} · ${left} · ${size(it.size)}</span>` +
+      `<span class="what"><b>${esc(it.name)}</b><span class="dim">${why}</span><span class="dim">→ ${esc(says(it.session))} · ${left} · ${size(it.size)}</span>` +
       (it.error ? `<span class="bad">${esc(it.error)}</span>` : '') + `</span>` +
       `<span class="act">` + (broken ? '' : `<button class="small" data-play="${esc(it.id)}" title="play it here">▶</button>` +
       (coming ? '' : `<button class="small" data-back="${esc(it.id)}">bring back</button>`)) + `</span></div></div>`;
@@ -873,7 +896,7 @@ setPhone();
   const OLD = {profile: 'detection', drones: 'detection', tricks: 'detection', settings: 'detection'};
   const known = t => get(OLD, t) || (TABS.includes(t) ? t : null);
   tab = known(location.hash.slice(1)) || known((() => { try { return localStorage.getItem('acro.cfgtab'); } catch { return null; } })()) || 'tags';
-  const sessions = await api('/api/sessions');
+  const sessions = await loadSays();
   SESS = sessions.error ? [] : sessions.filter(s => s.moments).map(s => ({session: s.session, moments: s.moments}));
   await load();
   show(tab);

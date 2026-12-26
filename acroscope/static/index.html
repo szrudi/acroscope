@@ -422,7 +422,8 @@ function renderClips() {
 // as <date>-unsorted next to the session the rest went to): clips, logs, matches, moments and the note move over,
 // and this session goes.
 async function renameSession() {
-  const name = await ask('session name (YYYY-MM-DD or YYYY-MM-DD-name; an existing session\'s name merges this one into it)', S.session);
+  const typed = await ask('session name (YYYY-MM-DD or YYYY-MM-DD-name; an existing session\'s name merges this one into it)', sessionSays(S.session));
+  const name = typed && sessionFrom(typed);
   if (!name || name === S.session) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/rename`, {method: 'POST', body: JSON.stringify({name})});
   if (r.error && / exists$/.test(r.error)) return mergeSession(name);
@@ -431,19 +432,20 @@ async function renameSession() {
 }
 async function mergeSession(into) {
   const n = S.videos.length, logs = (S.blackbox || []).length;
-  if (!confirm(`${into} exists. Merge ${S.session} into it?\n\nIts ${n} clip${n === 1 ? '' : 's'}${logs ? ` and ${logs} log${logs === 1 ? '' : 's'}` : ''}, with their matches, moments and the note, go to ${into}, and ${S.session} is removed.`)) return;
+  if (!confirm(`${sessionSays(into)} exists. Merge ${sessionSays(S.session)} into it?\n\nIts ${n} clip${n === 1 ? '' : 's'}${logs ? ` and ${logs} log${logs === 1 ? '' : 's'}` : ''}, with their matches, moments and the note, go to ${sessionSays(into)}, and ${sessionSays(S.session)} is removed.`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/merge`, {method: 'POST', body: JSON.stringify({into})});
   if (r.error) { alert(r.error); return; }
-  flash(`merged into ${into}`);
+  flash(`merged into ${sessionSays(into)}`);
   await init(); await loadSession(into, clip);
 }
 async function moveClip(file) {
-  const others = SESSIONS.map(x => x.session).reverse().filter(n => n !== S.session);
-  const to = await ask(`move ${clipName(file)} to session (existing: ${others.slice(0, 6).join(', ')}${others.length > 6 ? ', …' : ''}; or a new YYYY-MM-DD-name)`, S.session);
+  const others = SESSIONS.map(x => x.session).reverse().filter(n => n !== S.session).map(sessionSays);
+  const typed = await ask(`move ${clipName(file)} to session (existing: ${others.slice(0, 6).join(', ')}${others.length > 6 ? ', …' : ''}; or a new YYYY-MM-DD-name)`, sessionSays(S.session));
+  const to = typed && sessionFrom(typed);
   if (!to || to === S.session) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/move`, {method: 'POST', body: JSON.stringify({video: file, to})});
   if (r.error) { alert(r.error); return; }
-  flash(`${clipName(file)} moved to ${to}`);
+  flash(`${clipName(file)} moved to ${sessionSays(to)}`);
   await init(); await loadSession(S.session, clip === file ? null : clip);
 }
 // a clip that is not worth keeping (a no-signal recording): the server moves the file into trash/<date>/ for 7 days
@@ -469,7 +471,29 @@ const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const sDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s.date || '') ? s.date : s.session.slice(0, 10);
 const dayOf = iso => new Date(iso + 'T00:00:00Z');
 const sWhen = s => { const d = dayOf(sDay(s)); return isNaN(d) ? sDay(s) : `${DOWS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)}${d.getUTCFullYear() === new Date().getFullYear() ? '' : ' ' + d.getUTCFullYear()}`; };
-const sName = s => s.session.slice(11);                  // what its key says after the date: all a session without a place has to go by
+const idKeyed = k => /^\d{4}-\d{2}-\d{2}-s[0-9a-f]{10}$/.test(k);   // a key of a date and an id: what a batch that names its place makes
+const sName = s => idKeyed(s.session) ? '' : s.session.slice(11);   // what its key says after the date: all a session without a place has to go by, and an id is no name
+// a session where a list or a question names one: its key, unless that is a date and an id, which says nothing; then
+// its day and its place. `placed` for a caller that knows the place (a batch's row), `sessionSays` by the list's; one
+// that is not in the list says its day.
+const placed = (k, place) => idKeyed(k) ? k.slice(0, 10) + ' · ' + (place || 'no place') : k;
+// The words for each session keyed by an id, by its key: the second of one day and place is "(2)", and no two are
+// the same, however they are spaced or cased (the player and the configuration page have this alike).
+const norm = t => t.trim().replace(/\s+/g, ' ').toLowerCase();
+const wordsOf = list => {                               // [[key, place]] -> Map(key -> words)
+  const out = new Map(), used = new Set();
+  for (const [k, place] of list.filter(([k]) => idKeyed(k)).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const says = placed(k, place);
+    let w = says;
+    for (let n = 2; used.has(norm(w)); n++) w = `${says} (${n})`;
+    used.add(norm(w)); out.set(k, w);
+  }
+  return out;
+};
+const sessionWords = () => wordsOf(SESSIONS.map(x => [x.session, x.place]));
+const sessionSays = k => idKeyed(k) ? sessionWords().get(k) || k.slice(0, 10) : k;
+// what was typed for a session, as its key: the words a session keyed by an id is said by, else the text itself (a key, a new one's too)
+const sessionFrom = text => [...sessionWords()].find(([, w]) => norm(w) === norm(text))?.[0] || text.trim();
 const sOrder = (a, b) => (sDay(a) + a.session).localeCompare(sDay(b) + b.session);
 const placeColor = p => PLACES.find(x => x.name === p)?.color || '';
 const cvar = s => placeColor(s.place) ? ` style="--c:${esc(placeColor(s.place))}"` : '';
@@ -741,7 +765,7 @@ async function renderInbox() {
     const pg = b.status === 'running' && p.pct != null ? `<div class="pg"><i style="width:${p.pct}%"></i></div>` : '';
     const line = b.status === 'running' ? `${p.step || ''} ${p.clip || ''} ${p.pct != null ? p.pct + '%' : ''}` : b.status === 'arriving' ? 'still arriving (no .done yet)' : '';
     return `<div class="batch"><span class="id">${esc(b.id)}</span> <span class="st ${b.status}">${esc(b.status)}</span>` +
-      (b.session ? ` → <b>${esc(b.session)}</b>` : '') + `<div class="st">${b.clips ?? '?'} clips · ${b.logs ?? '?'} logs ${esc(line)}</div>${pg}` +
+      (b.session ? ` → <b>${esc(placed(b.session, b.place))}</b>` : '') + `<div class="st">${b.clips ?? '?'} clips · ${b.logs ?? '?'} logs ${esc(line)}</div>${pg}` +
       (b.result ? `<div class="st">${esc((b.result.clips || []).join(', '))}${b.result.logs?.length ? ' · ' + esc(b.result.logs.map(l => l.slice(25, 40)).join(', ')) : ''}</div>` : '') +
       (() => {                     // what became of its clips since, and what ingest set aside or rebuilt, by the names they came in under
         const said = [['gone', 'deleted since'], ['short', 'too short to keep'], ['broken', 'unreadable, in the bin'], ['repaired', 'rebuilt (its recording never finished)']]
@@ -844,23 +868,24 @@ function logMatchNote(b) {
 const busy = () => automatching === S.session && (alert('automatch is running on this session: wait for it to finish'), true);
 async function moveLog(b) {
   if (busy()) return;
-  const others = SESSIONS.map(x => x.session).reverse().filter(n => n !== S.session);
-  const to = await ask(`move ${logShort(b)} to session (${others.slice(0, 6).join(', ')}${others.length > 6 ? ', …' : ''})`, S.session);
+  const others = SESSIONS.map(x => x.session).reverse().filter(n => n !== S.session).map(sessionSays);
+  const typed = await ask(`move ${logShort(b)} to session (${others.slice(0, 6).join(', ')}${others.length > 6 ? ', …' : ''})`, sessionSays(S.session));
+  const to = typed && sessionFrom(typed);
   if (!to || to === S.session) return;
   const note = logMatchNote(b);
-  if (note && !confirm(`Move ${logShort(b)} to ${to}?${note}`)) return;
+  if (note && !confirm(`Move ${logShort(b)} to ${sessionSays(to)}?${note}`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/move-log`, {method: 'POST', body: JSON.stringify({bbl: b, to})});
   if (r.error) { alert(r.error); return; }
   await refreshSession();
-  flash(`${logShort(b)} moved to ${to}`);
+  flash(`${logShort(b)} moved to ${sessionSays(to)}`);
 }
 async function removeLog(b) {
   if (busy()) return;
-  if (!confirm(`Take ${logShort(b)} out of ${S.session}?${logMatchNote(b)}\n\nThe file stays in blackbox/ on the server.`)) return;
+  if (!confirm(`Take ${logShort(b)} out of ${sessionSays(S.session)}?${logMatchNote(b)}\n\nThe file stays in blackbox/ on the server.`)) return;
   const r = await api(`/api/session/${encodeURIComponent(S.session)}/blackbox`, {method: 'POST', body: JSON.stringify({remove: [b]})});
   if (r.error) { alert(r.error); return; }
   await refreshSession();
-  flash(`${logShort(b)} taken out of ${S.session}`);
+  flash(`${logShort(b)} taken out of ${sessionSays(S.session)}`);
 }
 document.querySelectorAll('aside .tab').forEach(tb => tb.onclick = () => {
   document.querySelectorAll('aside .tab').forEach(x => x.classList.toggle('on', x === tb));

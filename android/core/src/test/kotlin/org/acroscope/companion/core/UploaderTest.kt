@@ -38,6 +38,7 @@ class UploaderTest {
         val handedIn = mutableSetOf<String>()
         var failAt: ((String) -> IOException?) = { null }
         var recent = listOf("park", "home")
+        var tags = listOf("race-practice", "Gear-Test")
         /** The commit is taken, and its answer never reaches the phone. */
         var loseAnswer = false
         var onUpload: (String) -> Unit = {}
@@ -46,7 +47,7 @@ class UploaderTest {
         private fun call(what: String) { calls += what; failAt(what)?.let { throw it } }
         private fun open(batch: String) { if (batch in handedIn) throw DropException(409, "$batch: a batch by that id was already handed in") }
         override fun device(): Device { call("device"); return Device("d0123456789", "field phone", 1L shl 30, 0, 4L shl 30) }
-        override fun events(): List<String> { call("events"); return recent }
+        override fun labels(): Labels { call("events"); return Labels(recent, tags) }
         override fun batches(): Map<String, ServerStatus> { call("batches"); return statuses.toMap() }
         override fun upload(batch: String, name: String, file: File, progress: (Long) -> Unit, stop: () -> Boolean) {
             call("upload $batch $name")
@@ -282,14 +283,14 @@ class UploaderTest {
     }
 
     @Test
-    fun `the names of recent events, the server's and the ones used here`() {
+    fun `the names of the places and the tags, the server's and the ones used here`() {
         paired()
-        store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("whoop race", "home"))) }
-        assertEquals(listOf("whoop race", "home", "park"), uploader.events())    // used here first, each once
+        store.update { it.copy(settings = it.settings.copy(recentEvents = listOf("whoop race", "home"), recentTags = listOf("gear-test"))) }
+        assertEquals(Labels(listOf("whoop race", "home", "park"), listOf("gear-test", "race-practice")), uploader.labels())   // used here first, each once, a tag in any case
         drop.failAt = { IOException("no route") }
-        assertEquals(listOf("whoop race", "home"), uploader.events())            // out in the field: what is remembered
+        assertEquals(Labels(listOf("whoop race", "home"), listOf("gear-test")), uploader.labels())    // out in the field: what is remembered
         store.update { it.copy(settings = Settings(recentEvents = listOf("x"))) }
-        assertEquals(listOf("x"), uploader.events())                             // not paired: nothing asked
+        assertEquals(Labels(listOf("x")), uploader.labels())                     // not paired: nothing asked
     }
 
     @Test

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import sessions
 from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
-from .db import KEEP, now
+from .db import KEEP, now, renote
 
 
 def purge(session: str, vid: str | None = None, days: float = 0) -> list[dict]:
@@ -218,9 +218,10 @@ def merge_sessions(session: str, into: str) -> dict:
     for b in s["blackbox"]:
         sessions.store().attach(into, b)
     sessions.store().carry_detached(session, into)
+    sessions.store().disown(session, into)
     if s.get("note"):
         t = sessions.load(into).get("note", "")
-        sessions.store().set_note(into, (t + "\n" + s["note"]).strip())
+        sessions.store().set_note(into, renote(t, "", "", s["note"].strip()).strip())       # one that stands there already is not said twice
     sessions.store().merge_described(session, into)
     sessions.store().rehome_batches(session, into)
     sessions.store().rehome_bin(session, into)

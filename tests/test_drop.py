@@ -452,6 +452,9 @@ class CommitTest(_Drop):
         intake.check_sizes(d, man)
         self.assertEqual([p.name for p in intake.batch_entries(d)], [".done", "VID00001.mov", "VID00002.mov", "import.json", "x.bbl"])
         self.assertEqual(intake.sidecar(d), {"date": "2026-10-11", "session": "park"})
+        (d / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "park", "tags": ["a", 7, ["b"], "c"], "note": "n", "host": 5, "session": ["x"]}))
+        self.assertEqual(intake.sidecar(d), {"date": "2026-10-11", "place": "park", "tags": ["a", "c"], "note": "n"})   # words, and one list of words
+        (d / "import.json").write_bytes(SIDECAR)
         self.assertEqual(ingest.pending(), [B])
         self.assertEqual(ingest.batch_date_session(d, intake.sidecar(d)), ("2026-10-11", "2026-10-11-park"))
         row = self.db.batch(B)
@@ -975,6 +978,14 @@ class StagedTest(_Drop):
         drop.terminate(DEV, B, "import.json")
         self.put("import.json", fits)
         self.assertEqual(planned(), "2026-10-12-race-day")                   # named as ingest names it
+        for said, want in (({"place": "City Park", "session": "City Park"}, "2026-10-12 · City Park"),      # #127: its day and its place, no key to show yet
+                           ({"place": "a,b", "session": "park"}, "2026-10-12-park"),                         # no name for a place: the name it says
+                           ({"place": "City Park", "tags": ["x"], "note": "n"}, "2026-10-12 · City Park")):
+            drop.terminate(DEV, B, "import.json")
+            self.put("import.json", json.dumps({"date": "2026-10-12", **said}).encode())
+            self.assertEqual(planned(), want, said)
+        drop.terminate(DEV, B, "import.json")
+        self.put("import.json", fits)
         self.assertEqual(planned(), ingest.batch_date_session(self.staging / DEV / B / "files", intake.sidecar(self.staging / DEV / B / "files"))[1])
         r = drop.staged()[0]
         self.assertEqual((r["files"], r["complete"], r["bytes"], r["declared"], r["current"]), (1, 1, len(CLIP), len(CLIP), None))   # the sidecar counts for nothing
@@ -1161,6 +1172,14 @@ class StagedTest(_Drop):
         self.assertEqual((told["status"], told["clips"]), ("pending", 1))
         self.assertNotIn("complete", told)
         self.assertEqual([(b["id"], b["status"]) for b in drop.batches_of(DEV)], [(B, "pending")])
+        self.assertNotIn("place", drop.batches_of(DEV)[0])
+        self.db.ensure_session("2026-10-11-s0123456789", "2026-10-11")      # #127: where it was filed, and that session's place: its key says nothing
+        self.db.set_batch(B, session="2026-10-11-s0123456789")
+        self.assertNotIn("place", drop.batches_of(DEV)[0])                   # no place there yet
+        self.db.describe("2026-10-11-s0123456789", place="city park")
+        self.assertEqual([(b["session"], b["place"]) for b in drop.batches_of(DEV)], [("2026-10-11-s0123456789", "city park")])
+        self.assertEqual(self.db.batch(B)["place"], "city park")
+        self.db.set_batch(B, session=None)
         self.assertEqual(drop.batches_of(OTHER), [])
 
     def test_a_commit_asked_again_does_not_wait_for_itself(self):
@@ -1284,8 +1303,30 @@ class StatusTest(_Drop):
                            ("2026-10-14-unsorted", "2026-10-14"), ("2026-10-09", "2026-10-09"), ("2026-10-08-whoop-race", "2026-10-08"),
                            ("odd", None)):
             self.db.ensure_session(name, date)
-        self.assertEqual(drop.events(), ["park", "home", "whoop-race"])
-        self.assertEqual(drop.events(limit=2), ["park", "home"])
+        self.assertEqual(drop.labels(), {"events": ["park", "home", "whoop-race"], "tags": []})
+        self.assertEqual(drop.labels(limit=2)["events"], ["park", "home"])
+
+    def test_the_places_and_the_tags_a_device_offers(self):
+        """#127: `events` is what a device offers for where the next batch was flown: the pilot's places, the ones
+        flown at last first and the ones never flown at after them in the pilot's order, then what the sessions
+        without a place are called, a place's name never twice. `tags` are the sessions' tags, the latest first."""
+        self.db.set_place("sports hall")                                      # nothing flown there yet
+        self.db.set_place("field")
+        for name, place, tags in (("2026-10-11-park", "city park", ["race-practice"]), ("2026-10-12-home", None, []),
+                                  ("2026-10-13-s0123456789", "home", ["gear-test", "race-practice"]), ("2026-10-14-s9876543210", None, []),
+                                  ("2026-10-15-City-Park", None, ["with-friends"]), ("2026-10-16-unsorted", None, []), ("2026-10-10-attic", None, []),
+                                  ("2026-10-09-s1111111111", "home", [])):
+            self.db.ensure_session(name, name[:10])
+            self.db.describe(name, place=place, tags=tags)
+        self.assertEqual(drop.labels(), {"events": ["home", "city park", "sports hall", "field", "attic"],
+                                         "tags": ["with-friends", "gear-test", "race-practice"]})
+        self.assertEqual(drop.labels(limit=2), {"events": ["home", "city park"], "tags": ["with-friends", "gear-test"]})
+        self.db.describe("2026-10-09-s1111111111", place="Old Mill", tags=["Race-Practice"])       # a tag in another case is the same one
+        self.db.ensure_session("2026-10-08-old-mill", "2026-10-08")                            # called what is a place, in another case
+        self.db.delete_place("Old Mill")
+        self.db.set_place("OLD MILL")                                                          # dropped and named again: one place
+        self.assertEqual(drop.labels(), {"events": ["home", "city park", "OLD MILL", "sports hall", "field", "attic"],
+                                         "tags": ["with-friends", "gear-test", "race-practice"]})
 
 
 class KnownTest(_Drop):

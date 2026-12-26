@@ -56,7 +56,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   with `.done` already written, onto nothing (a folder or a link by that name in the inbox refuses it); names go through
   `drop.batch_ok`/`name_ok`/`device_ok` before any path is built; a batch id is used once, since the app deletes its
   copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); the
-  one thing it hears of what another device sent is whether the server has a clip whose fingerprint it sends, or is
+  one thing it hears of a batch that is not its own is whether the server has a clip whose fingerprint it sends, or is
   getting it (#135, `POST /drop/fingerprints`, `drop.known`: two lists and nothing else, so no batch, device, file or
   session; `have` only for a clip that a batch which is done noted as its own, so nothing lets a card be freed of a
   clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
@@ -167,13 +167,26 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   against what the server then holds.
 - Sessions (#127): a session says a place, tags and the note; its name no longer has to. `sessions.place` and
   `sessions.tags` are columns, the `places` table holds the pilot's places with a colour and an order
-  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`, `place_from_name`). The key is
-  still `<date>[-name]`: every table's key and the folder's name, its date the first ten characters. Rules to keep,
+  (`store/db.py`: `describe`, `places`, `set_place`, `rename_place`, `delete_place`). The key is every table's key
+  and the folder's name, its date the first ten characters: `<date>[-name]` for a session a name made, `<date>-<id>`
+  (`db.session_key`, `db.id_keyed`: `s` and ten hex digits of the day and the place) for one a batch that says its
+  `place` made. `Db.arrival` says which session a batch joins and `Db.arrive` what the session takes from it (the
+  place only when it has none, the tags added, the note added once); `docs/ingest.md` has the rule. A session at
+  another place is never joined, whatever its key (`session_key`'s `nth`): a place corrected is no rule for the next
+  batch (Rudi, 2026-12-25). A batch says its words once (`batches.said`), so the pilot's edits win; a later batch of
+  the same device and day carries over only what changed since (`Db._arrive`, `db.renote`). The sidecar is
+  the device's: nothing it says may raise there, and what could not be a label is left out. An id is never shown
+  as a name (`placed`, `sessionSays`, `sessionFrom` in the player; `drop.labels` leaves ids out of `events`; a
+  batch's record carries its session's `place` for whoever lists it). The app's side: the field is still called
+  `event` in its state and it is the place; the sidecar says `place`, `tags`, `note` and `session` once more for a
+  server from before; the tags and the note are the day's (`State.say`, `tagsOn`, `noteOn`), the place stays; a
+  waiting batch takes what changed in them (`Batch.say`, `dayTags`, `dayNote`) and keeps what was put right in it;
+  `Names.label`, `planned`, `idKeyed` and `renoted` mirror the server's rules. Rules to keep,
   each pinned in `tests/test_places.py`: a label (a place, a tag) is one line of 1 to 40 characters without a comma
   (`Db._label`; the CLI and the picker's tag field split on commas); `describe` checks everything before it writes
   and never makes a session (`edits.describe` is the form's one save: the note and the date with them, all or none);
   a place is defined by being used and removing one leaves its sessions the word, which saying it again does not
-  define; a batch's name gives a place only to the session the batch makes; a merge keeps the place of the session
+  define; a batch gives a session its place once, and one taken off after that stays off; a merge keeps the place of the session
   merged into and both lists of tags. `sessions.listing()` is the list with
   what the picker shows: `air` and `crafts` come from the logs already decoded (`blackbox.arm_facts`, the cache's
   `arms.json` read again only when it changes), so the list never decodes. `sessions.resolve_session` takes a key

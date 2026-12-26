@@ -1,7 +1,7 @@
 """The drop's routes (#75): the door a paired device uploads through, everything under /drop/.
 
     GET     /drop/device                         who the token is, and the room there is
-    GET     /drop/events                         what the recent sessions were called
+    GET     /drop/events                         what to offer for the next batch: where it was flown, its tags
     GET     /drop/batches                        the batches this device handed in, with their status
     POST    /drop/batches/<batch>/files          declare a file (tus creation): Upload-Length, Upload-Metadata: filename
     HEAD    /drop/batches/<batch>/files/<name>   how much of it is here (Upload-Offset)
@@ -163,7 +163,7 @@ def _route(h, device: dict, parts: list[str]) -> None:
     if parts in ([], ["device"]) and method == "GET":
         return _send(h, 200, {**device, **staging.usage()})
     if parts == ["events"] and method == "GET":
-        return _send(h, 200, {"events": staging.events()})
+        return _send(h, 200, staging.labels())
     if parts == ["batches"] and method == "GET":
         return _send(h, 200, staging.batches_of(device["id"]))
     if parts == ["fingerprints"] and method == "POST":

@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS batches (
   error TEXT, progress TEXT, result TEXT,
   device TEXT,    -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
   committed_at TEXT,   -- when its device committed it into the inbox; NULL = pushed (a push has no such moment)
-  retried TEXT);  -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
+  retried TEXT,   -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
+  said TEXT);     -- what it says of its session (JSON): `planned`, the place it was filed for, and once its session took them, its words (`arrive`)
 -- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
 -- with the id it got and the session it is in (a move takes the row along), a log by its name in blackbox/, and a
 -- clip too short to keep or one that cannot be read with no id (file ''), where it went in trash/, its length or what
@@ -108,11 +109,50 @@ SEED_TAGS = [("flip", "tricks", "#f5a524"), ("roll", "tricks", "#ffd166"), ("pow
 PLACE_COLORS = ("#f5a524", "#4cc2ff", "#5fd68b", "#b79bff", "#ff6bd6", "#ffd166", "#ff9f6b", "#8ab4ff")
 LABEL_MAX = 40          # a place's or a session tag's name: it is a chip in the player and in the app
 KEEP = object()         # describe(): the field not named
+TAGS_MAX = 20           # the tags a session's batches may give it in all
+NOTE_MAX = 2000         # the note a session's batches may give it in all
+_ID_KEY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-s[0-9a-f]{10}")
 
 
 def slug(name: str) -> str:
     """A name as it goes into a session's key: ASCII letters, digits, `_` and `-`, anything else a `-`."""
     return re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-")
+
+
+def session_key(date: str, place: str, nth: int = 0) -> str:
+    """The key of the session a batch that names its place makes: the date and an id, `<date>-s<ten hex digits>`. It
+    says nothing of the place, so a place renamed or corrected renames no folder; it comes from the day and the
+    place as first said, so every batch of that day and place makes the same one. `nth`: the next one, for when the
+    session by the key before it is at another place now."""
+    more = f"\n{nth}" if nth else ""
+    return f"{date}-s{hashlib.sha256(f'{date}\n{place.casefold()}{more}'.encode()).hexdigest()[:10]}"
+
+
+def renote(note: str, was: str, wrote: str, now: str) -> str:
+    """`note` with a device's word in it brought up to date: `was` is all it said before, `wrote` the part of that
+    standing in the note as it was put there ('' when it was not whole), `now` what it says. Said the same: nothing
+    changes. Where the old word still stands the new one takes its place; where it was rewritten since, only the lines
+    that are new join. The app does the same to a batch waiting to go up (`Names.renoted`)."""
+    if now == was:
+        return note
+    if wrote and f"\n{wrote}\n" in f"\n{note}\n":
+        return f"\n{note}\n".replace(f"\n{wrote}\n", f"\n{now}\n" if now else "\n", 1)[1:-1]
+    have = {*was.split("\n"), *note.split("\n")} if was else set()
+    more = "\n".join(l for l in now.split("\n") if l not in have) if was else now
+    return note if not more or f"\n{more}\n" in f"\n{note}\n" else f"{note}\n{more}" if note else more
+
+
+def id_keyed(session: str) -> bool:
+    """A key of a date and an id, with no name in it for a list to show."""
+    return bool(_ID_KEY.fullmatch(session))
+
+
+def as_label(text) -> str | None:
+    """`text` as a place's or a tag's name, or None when it could not be one."""
+    try:
+        return Db._label(text, "label")
+    except ValueError:
+        return None
 
 
 def now() -> str:
@@ -191,7 +231,7 @@ class Db:
             if col not in have:
                 self.c.execute(f"ALTER TABLE videos ADD COLUMN {col} {decl}")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batches)")}
-        for col in ("result", "device", "retried", "committed_at"):
+        for col in ("result", "device", "retried", "committed_at", "said"):
             if col not in have:
                 self.c.execute(f"ALTER TABLE batches ADD COLUMN {col} TEXT")
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(batch_clips)")}
@@ -406,36 +446,132 @@ class Db:
         r = self.c.execute("SELECT place, tags FROM sessions WHERE name = ?", (session,)).fetchone()
         return {"place": r["place"], "tags": json.loads(r["tags"])}
 
+    def arrival(self, date: str, place=None, name=None) -> dict:
+        """The session a batch of `date` joins, by what its sidecar says: {session, place}. `place` is the sidecar's
+        word for where it was flown, `name` what a sidecar from before places says (its `session`).
+        - A place: the day's session at that place (of several, the one the batches made, else the first). Else the
+          day's session keyed by the place's whole name with no place on it, as a batch that said only a name made it.
+          Else a key of the date and an id: the same for a day and a place whichever batch asks first, so a batch
+          of logs and one of clips meet before either has made the session. A session the pilot put at another place
+          since is not joined, whatever its key: the next key is made.
+        - A name alone: the key it always made, `<date>-<name>`. When the name is one of the places (as ingest cleans
+          a name, in any case) the place is that one, and the day's session there is joined when there is one.
+        - Neither: `<date>-unsorted`.
+        Asking makes nothing, and nothing a device can say raises."""
+        said, text = as_label(place), name if isinstance(name, str) else ""
+        old = f"{date}-{slug(text) or 'unsorted'}"
+        if said:
+            where = self._place_named(said) or said
+        else:
+            key = slug(text).casefold()
+            where = next((p["name"] for p in self.places() if key and slug(p["name"]).casefold() == key), None)
+        if not where:
+            return {"session": old, "place": None}
+        day = {r["name"]: r["place"] for r in self.c.execute("SELECT name, place FROM sessions WHERE date = ? OR name LIKE ? ORDER BY name", (date, f"{date}-%"))}
+        there = [n for n, p in day.items() if p and p.casefold() == where.casefold()]
+        elsewhere = {n for n, p in day.items() if p} - set(there)
+        own = next(k for k in (session_key(date, where, i) for i in range(len(elsewhere) + 1)) if k not in elsewhere)
+        if there:
+            return {"session": own if own in there else there[0], "place": where}
+        # the place's name as a key, when all of it is in there: what is left of a name in another script is another's too
+        whole = slug(where) and all(c.isascii() for c in where if c.isalnum())
+        before = [n for n, p in day.items() if not p and whole and n.casefold() == f"{date}-{slug(where)}".casefold()]
+        return {"session": before[0] if before else own if said or old in elsewhere else old, "place": where}
+
+    @contextmanager
+    def _arriving(self, session: str, said: dict | None):
+        """A batch's writes that may make `session`, and what it says of it (`arrive`), one transaction: ingest takes
+        a file whose record failed again from the start."""
+        with self._whole():
+            yield
+            if said:
+                self._arrive(session, **said)
+
+    def arrive(self, session: str, **said) -> None:
+        """What a batch says of the session it joined (`place`, `tags`, `note`), taken more carefully than the pilot's
+        own word:
+        - its place when the session has none and no batch gave it one before (then the pilot took it off);
+        - its tags added to the ones there (TAGS_MAX in all; a tag in another case is the same tag);
+        - its note on a line of its own unless it is there already (what fits in NOTE_MAX; what is there is never cut).
+        What could not be a label is left out, and a session that is not there is not made.
+
+        A `batch` says it once: asked again (its next clip, a retry) nothing changes, so what the pilot changed
+        meanwhile stays. A device says its words whole with every batch, so a later batch of the same device in the
+        same session, `made` on the same day, is that word brought up to date: what the device gave the session and no
+        longer says goes, what it says anew joins, and what it says again stays as the pilot left it. `day` is
+        {tags, note} of the day where the batch's own were put right on the device: the day's are what the next batch
+        is compared with. A batch older than the last one taken says nothing more."""
+        with self._whole():
+            self._arrive(session, **said)
+
+    def _arrive(self, session: str, place=None, tags=None, note=None, batch: str | None = None, made: str | None = None, day: dict | None = None) -> None:
+        def labels(said) -> list[str]:
+            ok = [t for t in map(as_label, said if isinstance(said, list) else []) if t]
+            return [t for i, t in enumerate(ok) if t.casefold() not in {x.casefold() for x in ok[:i]}]
+
+        def text(said) -> str:                                          # half a character: no database holds it
+            said = said.strip() if isinstance(said, str) else ""
+            return "" if any(0xD800 <= ord(c) <= 0xDFFF for c in said) else said[:NOTE_MAX].rstrip()
+
+        def keys(tags) -> set[str]:
+            return {t.casefold() for t in tags}
+        r = self.c.execute("SELECT place, tags, note FROM sessions WHERE name = ?", (session,)).fetchone()
+        done = self._said(batch) if batch else {}
+        if r is None or "tags" in done:                                 # no session, or its words were taken
+            return
+        place, tags, note = as_label(place), labels(tags), text(note)
+        day = {"tags": labels(day.get("tags")), "note": text(day.get("note"))} if day else {"tags": tags, "note": note}
+        device = self.c.execute("SELECT device FROM batches WHERE id = ?", (batch,)).fetchone() if batch else None
+        taken = [(b["id"], b["device"], json.loads(b["said"])) for b in
+                 self.c.execute("SELECT id, device, said FROM batches WHERE session = ? AND said IS NOT NULL ORDER BY id", (session,))]
+        taken = [b for b in taken if "tags" in b[2]]
+        mine = [b for b in taken if device and device["device"] and b[1] == device["device"] and b[2]["made"] == made]
+        last = mine[-1][2] if mine else {"day": {"tags": [], "note": ""}, "gave": [], "wrote": ""}
+        words = {"place": place, "tags": tags, "note": note, "day": day, "made": made, "gave": [], "wrote": ""}
+        if mine and mine[-1][0] > batch:                                # a later word was taken: this one is old
+            return self._say(batch, {**done, **words})
+        what = {}
+        if place and not r["place"] and not any(b[2]["place"] for b in taken):
+            what["place"] = place
+        before, gave = json.loads(r["tags"] or "[]"), keys(last["gave"])
+        have = [t for t in before if t.casefold() not in gave or t.casefold() in keys(tags)]
+        known = keys(have) | (keys(day["tags"]) & keys(last["day"]["tags"]))      # said before and not there: the pilot took it off
+        more = [t for t in tags if t.casefold() not in known][:max(0, TAGS_MAX - len(have))]
+        if have + more != before:
+            what["tags"] = have + more
+        if what:
+            self.describe(session, **what)
+        own, was, wrote = r["note"] or "", last["day"]["note"], last["wrote"]
+        put, most = note, max(NOTE_MAX, len(own))
+        new = renote(own, was, wrote, put)
+        if len(new) > most:                                             # only as much of its end as there is room for
+            put = note[:max(0, len(note) - (len(new) - most))].rstrip()
+            new = renote(own, was, wrote, put)
+            new = new if len(new) <= most else own
+        if new != own:
+            self.set_note(session, new)
+        if batch:
+            # what of the day's words is there because the device put it there: its next word takes that back
+            words["gave"] = [t for t in have + more if (t.casefold() in gave or t in more) and t.casefold() in keys(day["tags"])]
+            if note == day["note"] and new == own:
+                words["wrote"] = wrote if f"\n{wrote}\n" in f"\n{new}\n" else ""
+            elif note == day["note"] and (f"\n{wrote}\n" in f"\n{own}\n" if wrote else new == (f"{own}\n{put}" if own else put)):
+                words["wrote"] = put                                    # whole; its new lines beside the pilot's are no word of its own
+            self._say(batch, {**done, **words})
+
+    def _said(self, batch: str) -> dict:
+        r = self.c.execute("SELECT said FROM batches WHERE id = ?", (batch,)).fetchone()
+        return json.loads(r["said"]) if r and r["said"] else {}
+
+    def _say(self, batch: str, said: dict) -> None:
+        self.c.execute("UPDATE batches SET said = ? WHERE id = ?", (json.dumps(said), batch))
+
     def merge_described(self, session: str, into: str) -> None:
         """What `session` says of itself goes to the one it is merged into: its place when that has none (the word
         alone, which defines no place), its tags after that one's."""
         s, t = self.load(session), self.load(into)
         self.c.execute("UPDATE sessions SET place = COALESCE(place, ?), tags = ? WHERE name = ?",
                        (s["place"], json.dumps(list(dict.fromkeys(t["tags"] + s["tags"])), ensure_ascii=False), into))
-
-    @contextmanager
-    def _arriving(self, session: str, batch_name: str | None):
-        """A batch's writes that may make `session`, one transaction. A session they make is at the batch's place,
-        when `batch_name` is one of the places; one that was there is as the pilot has it, a place taken off
-        included. In one with the record, since ingest starts again on a clip whose record failed."""
-        with self._whole():
-            new = not self.exists(session)
-            yield
-            if new:
-                self.place_from_name(session, batch_name)
-
-    def place_from_name(self, session: str, name: str | None) -> str | None:
-        """A session made from a batch that says only a name (an older app, the laptop's script): when the name is one
-        of the places, as ingest cleaned it and in any case, the session is there. One that has a place keeps it.
-        The session's place after."""
-        r = self.c.execute("SELECT place FROM sessions WHERE name = ?", (session,)).fetchone()
-        if r is None or r["place"] or not isinstance(name, str):
-            return r["place"] if r else None
-        key = slug(name).casefold()
-        for p in self.places():
-            if key and slug(p["name"]).casefold() == key:
-                return self.describe(session, place=p["name"])["place"]
-        return None
 
     # ---- clips and logs ---------------------------------------------------------------------------------------
 
@@ -790,14 +926,26 @@ class Db:
         b = dict(r)
         b["progress"] = json.loads(b["progress"]) if b["progress"] else None
         b["result"] = json.loads(b["result"]) if b["result"] else None
+        b["said"] = json.loads(b["said"]) if b["said"] else {}          # the store's own: `_placed` takes it off again
         return b
 
     def batches(self) -> list[dict]:
-        return self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")])
+        return self._placed(self._records([self._batch(r) for r in self.c.execute("SELECT * FROM batches ORDER BY started_at")]))
 
     def batch(self, batch: str) -> dict | None:
         r = self.c.execute("SELECT * FROM batches WHERE id = ?", (batch,)).fetchone()
-        return self._records([self._batch(r)], batch)[0] if r else None
+        return self._placed(self._records([self._batch(r)], batch))[0] if r else None
+
+    def _placed(self, batches: list[dict]) -> list[dict]:
+        """Each batch's `place`: the place of the session it is in now, when that has one, and until that session is
+        made (its first clip is still being compressed) the one it was filed for. A key of a date and an id says
+        nothing, so whoever lists a batch says the place beside its day."""
+        places = {r["name"]: r["place"] for r in self.c.execute("SELECT name, place FROM sessions")}
+        for b in batches:
+            place = places.get(b["session"], b.pop("said").get("planned"))
+            if b["session"] and place:
+                b["place"] = place
+        return batches
 
     def _records(self, batches: list[dict], only: str | None = None) -> list[dict]:
         """A batch's result as it stands now, from what its runs noted (every run's: a retry with nothing left
@@ -879,9 +1027,11 @@ class Db:
         return self.c.execute("UPDATE batches SET status = 'pending', retried = COALESCE(error, retried), error = NULL "
                               "WHERE id = ? AND status = 'failed'", (batch,)).rowcount == 1
 
-    def file_batch(self, batch: str, session: str) -> str:
+    def file_batch(self, batch: str, session: str, place: str | None = None) -> str:
         """The session a run files the batch under: the one it has from a run before (a merge or a rename since
-        took it along), else `session`, the one its sidecar names. Its date is that session's."""
+        took it along), else `session`, the one its sidecar names, at `place`. Its date is that session's."""
+        if place and not self._said(batch):
+            self._say(batch, {"planned": place})
         self.c.execute("UPDATE batches SET session = COALESCE(session, ?) WHERE id = ?", (session, batch))
         self.c.execute("UPDATE batches SET date = substr(session, 1, 10) WHERE id = ?", (batch,))
         return self.c.execute("SELECT session FROM batches WHERE id = ?", (batch,)).fetchone()["session"]
@@ -898,24 +1048,38 @@ class Db:
         return {r["source"]: {"length": r["length"], "error": r["error"], "repair": r["repair"]} for r in self.c.execute(
             "SELECT source, length, error, repair FROM batch_clips WHERE batch = ? AND trash IS NOT NULL", (batch,))}
 
+    def disown(self, session: str, into: str) -> None:
+        """Before `session` is merged into `into`: a tag or a note both have is there once from then on, and one of
+        the two may be the pilot's, so it is no longer a device's to take back."""
+        a, b = self.load(session), self.load(into)
+        both = {t.casefold() for t in a["tags"]} & {t.casefold() for t in b["tags"]}
+        for r in self.c.execute("SELECT id, said FROM batches WHERE session IN (?, ?) AND said IS NOT NULL", (session, into)).fetchall():
+            said = json.loads(r["said"])
+            if "tags" not in said:
+                continue
+            said["gave"] = [t for t in said["gave"] if t.casefold() not in both]
+            if all(f"\n{said['wrote']}\n" in f"\n{s['note']}\n" for s in (a, b)):
+                said["wrote"] = ""
+            self._say(r["id"], said)
+
     def rehome_batches(self, session: str, into: str) -> None:
         """The batches filed under a session merged into another: theirs is the other now."""
         self.c.execute("UPDATE batches SET session = ? WHERE session = ?", (into, session))
 
-    def record_log(self, batch: str, source: str, session: str, bbl: str, batch_name: str | None = None) -> None:
+    def record_log(self, batch: str, source: str, session: str, bbl: str, said: dict | None = None) -> None:
         """A log a batch brought, attached to its session, and noted as the batch's (under batch_clips, with the
         clips: the retry's size check passes a log no longer in the batch), in one transaction."""
-        with self._arriving(session, batch_name):
+        with self._arriving(session, said):
             self.ensure_session(session)
             self.attach(session, bbl)
             self.add_batch_clip(batch, source, bbl, session)
 
     def record_ingested(self, batch: str, source: str, session: str, file: str, name: str, duration, codec, repair: str | None = None,
-                        batch_name: str | None = None, **fields) -> None:
+                        said: dict | None = None, **fields) -> None:
         """An ingested clip: its row, its fields and the batch's note of it, in one transaction. A clip is either
         recorded and done for the retry, or not there at all (half a row would show as missing and use up a number),
         nor its session when it made one."""
-        with self._arriving(session, batch_name):
+        with self._arriving(session, said):
             self.upsert_video(session, file, duration, codec, name=name)       # the session with it, when it makes one
             self.set_video_fields(session, file, **fields)
             self.add_batch_clip(batch, source, file, session, repair=repair)

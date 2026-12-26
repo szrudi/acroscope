@@ -71,7 +71,7 @@ class DigitsTest(unittest.TestCase):
         self.db.ensure_session("2026-10-11-park", "2026-10-11")
         for date in OTHER:
             self.db.ensure_session(f"{date}-lawn", "2026-10-12")
-        self.assertEqual(drop.events(), ["park"])
+        self.assertEqual(drop.labels()["events"], ["park"])
 
     def test_a_sessions_new_date(self):
         """edits.set_date: refused as no date, before a session's name is built from it."""

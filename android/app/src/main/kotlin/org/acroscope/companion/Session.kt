@@ -118,7 +118,9 @@ class Session(private val g: Graph) {
     val upload = MutableStateFlow<Work>(Work.Idle)
     /** The last thing worth telling the pilot that belongs to no job: a pairing, a log taken in, an edit refused. */
     val note = MutableStateFlow<String?>(null)
+    /** The places and the tags offered for the next batch: this phone's and the server's. */
     val events = MutableStateFlow<List<String>>(emptyList())
+    val tags = MutableStateFlow<List<String>>(emptyList())
     /** A pairing code that came in as a link and waits for the pilot's yes. */
     val pairRequest = MutableStateFlow<String?>(null)
 
@@ -351,17 +353,31 @@ class Session(private val g: Graph) {
         return done
     }
 
-    /** The event new collects go to; a name taken off the list comes back when it is picked or typed again. */
+    /** One of the day's tags on or off, for what is collected and for what waits to go up ([State.say]). Each once. */
+    fun setTag(tag: String, on: Boolean) {
+        val day = g.clock().toLocalDate().toString()
+        g.store.update { s ->
+            val others = s.settings.tagsOn(day)
+            s.say(day, tags = if (!on) others.filter { Names.labelKey(it) != Names.labelKey(tag) } else if (others.any { Names.labelKey(it) == Names.labelKey(tag) }) others else others + tag)
+        }
+    }
+
+    /** The note of `day`, the one its field was showing, likewise. */
+    fun setNote(day: String, note: String) {
+        g.store.update { it.say(day, note = note) }
+    }
+
+    /** The place new collects go to; a name taken off the list comes back when it is picked or typed again. */
     fun setEvent(name: String) {
-        g.store.update { it.copy(settings = it.settings.copy(event = name, hiddenEvents = it.settings.hiddenEvents - Names.eventKey(name))) }
+        g.store.update { it.copy(settings = it.settings.copy(event = name, hiddenEvents = it.settings.hiddenEvents - Names.placeKey(name))) }
     }
 
     /** A name off the ones offered for the event, on this phone: off its own list, and hidden when the server names
      *  it, until it is picked or typed again. */
     fun hideEvent(name: String) {
-        val key = Names.eventKey(name)
+        val key = Names.placeKey(name)
         g.store.update { s ->
-            s.copy(settings = s.settings.copy(recentEvents = s.settings.recentEvents.filter { Names.eventKey(it) != key },
+            s.copy(settings = s.settings.copy(recentEvents = s.settings.recentEvents.filter { Names.placeKey(it) != key },
                 hiddenEvents = (s.settings.hiddenEvents + key).distinct()))
         }
         note.value = "$name: off the list; type it to bring it back"
@@ -627,10 +643,11 @@ class Session(private val g: Graph) {
         askServer()
     }
 
-    /** How the handed-in batches are doing, and what events may be called. Quiet when the server cannot be asked. */
+    /** How the handed-in batches are doing, and what a place and a tag may be called. Quiet when the server cannot be
+     *  asked. */
     fun askServer() = scope.launch {
         try { g.uploader.refresh() } catch (e: IOException) { }
-        events.value = g.uploader.events()
+        g.uploader.labels().let { events.value = it.places; tags.value = it.tags }
         lookAtCard().join()                                 // a batch reported done may have freed clips on the card
     }
 
@@ -638,7 +655,7 @@ class Session(private val g: Graph) {
         try { g.uploader.retry(batch) } catch (e: IOException) { note.value = "could not ask the server to try again: ${e.message}" }
     }
 
-    fun edit(batch: String, event: String, date: String): Boolean = change { batches.edit(batch, event, date) }
+    fun edit(batch: String, event: String, date: String, tags: List<String>? = null, note: String? = null): Boolean = change { batches.edit(batch, event, date, tags, note) }
 
     fun remove(batch: String, name: String): Boolean = change { batches.remove(batch, name) }
 
