@@ -54,6 +54,7 @@ class SessionLogTest {
         look()
         s.feel()
         s.feel()
+        look()                                                                  // looked at again, as it is at every plug and every return to the app
         assertEquals(listOf("quad OTTO: ready", "the quad's flash holds 5.0 kB of log"), said())
         w.quads.now = QuadState.None
         look()
