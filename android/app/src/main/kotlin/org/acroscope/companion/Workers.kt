@@ -16,16 +16,20 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.acroscope.companion.core.Auto
 import org.acroscope.companion.core.Next
 import org.acroscope.companion.core.Stops
@@ -99,6 +103,9 @@ private fun notification(context: Context, title: String, work: Work): Notificat
 private const val UPLOAD = 2
 /** How often a job's progress is put into its notification: each one is work for the phone, and for a watch on it. */
 private const val SHOW_MS = 3000L
+/** How long a job that asked for the foreground waits to see itself in it, and how often it looks meanwhile. */
+private const val GIVEN_MS = 2000L
+private const val LOOK_MS = 50L
 private const val UPLOADING = "Uploading to acroscope"
 
 /**
@@ -116,36 +123,51 @@ private const val UPLOADING = "Uploading to acroscope"
  * itself, which may only send over a network that costs nothing), and none asks that way again until the screen was
  * there ([Session.refused]).
  *
+ * WorkManager takes the ask and puts it to the phone afterwards, in the app's main thread, and a no it gets there it
+ * keeps to itself. So a job that asked looks at the phone ([Graph.foreground]) until it is in the foreground, and
+ * one that is not after [GIVEN_MS] was refused like one told so. The phone also stops a job in the foreground once
+ * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
+ * background until the app was in front: after such a stop none asks either.
+ *
  * The activity log hears of the job as `what`: that it started (which try, the screen there or away), whether the
  * phone let it into the foreground, and why the phone stopped it. This is what no screen shows.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: () -> T): T {
     val manager = applicationContext.getSystemService(NotificationManager::class.java)
-    val session = applicationContext.graph.session
+    val graph = applicationContext.graph
+    val session = graph.session
     val there = session.watched
-    val log = applicationContext.graph.log
+    val log = graph.log
     suspend fun ask(work: Work): Boolean = try {
         setForeground(ForegroundInfo(id, notification(applicationContext, title, work), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-        log.say("$what: in the foreground")
-        true
+        val given = withTimeoutOrNull(GIVEN_MS) { while (!graph.foreground()) delay(LOOK_MS); true } ?: false
+        log.say(if (given) "$what: in the foreground" else "$what: the phone did not give it the foreground (not in it ${GIVEN_MS / 1000} s after it was asked for)")
+        given
+    } catch (e: CancellationException) {
+        throw e                                 // the job was stopped while it asked: no answer of the phone's
     } catch (e: IllegalStateException) {
         // refused all the same (the screen left this instant, or the phone's settings forbid it): shown by hand
         log.say("$what: the phone refused it the foreground (${e.message ?: e.javaClass.simpleName})")
         false
     }
     val atStart = there.value
-    val let = !atStart && !session.refused && applicationContext.graph.background()
-    log.say("$what: started, try ${runAttemptCount + 1}, the screen ${if (atStart) "there" else "away"}" + if (let) ", the phone lets the app run in the background" else "")
-    val given = (atStart || let) && ask(first)  // before the first byte
-    if (let && !given) {
-        session.refused = true
-        if (refused != null) {
-            log.say("$what: not run now, to be tried again as an ordinary job")
-            return refused()
-        }
-    }
+    val allowed = !atStart && graph.background()
+    val let = allowed && !session.refused
+    log.say("$what: started, try ${runAttemptCount + 1}, the screen ${if (atStart) "there" else "away"}" + when {
+        let -> ", the phone lets the app run in the background"
+        allowed -> ", the foreground not asked for: the phone did not give it since the screen was last there"
+        else -> ""
+    })
     try {
+        val given = (atStart || let) && ask(first)  // before the first byte
+        if (let && !given) {
+            session.refused = true
+            if (refused != null) {
+                log.say("$what: not run now, to be tried again as an ordinary job")
+                return refused()
+            }
+        }
         return withContext(Dispatchers.IO) {
             val asking = if (atStart || given) null else launch { there.first { it }; ask(shown.first().takeIf { it is Work.Running } ?: first) }
             val posting = launch { shown.sample(SHOW_MS).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
@@ -153,7 +175,11 @@ private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, wha
         }
     } finally {
         manager.cancel(id)                      // the ongoing one, posted by hand while the job is not in the foreground; a job stopped ends here too
-        if (isStopped) log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
+        if (isStopped) {
+            log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
+            // the day's time in the foreground is over: the phone gives it to none in the background until the app was in front
+            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) session.refused = true
+        }
     }
 }
 

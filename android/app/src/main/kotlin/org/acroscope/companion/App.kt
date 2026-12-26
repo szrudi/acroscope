@@ -1,5 +1,6 @@
 package org.acroscope.companion
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.os.PowerManager
@@ -26,6 +27,9 @@ class Graph(
     /** The phone lets the app run in the background whenever it has something to do (its battery use is set to
      *  "Unrestricted"): asked each time, since the pilot changes it in the phone's settings. */
     val background: () -> Boolean = { false },
+    /** The phone has the service the jobs run under in the foreground now ([jobsInForeground]): what a job that asked
+     *  for the foreground looks at, since WorkManager does not say what the phone answered. */
+    val foreground: () -> Boolean = { true },
 ) {
     /** What the app did, said by whichever part of it acts: the screen, and the jobs that run with it closed. */
     val log = ActivityLog(logFile, clock, { store.now.settings })
@@ -46,9 +50,16 @@ class App : Application() {
         // the state (with the token) and the activity log in the app's own storage, the footage where there is room
         val files = getExternalFilesDir(null) ?: filesDir
         return Graph(Store(File(filesDir, "state"), files), SafCards(this), UsbQuads(this), WorkRunner(this), logFile = File(filesDir, "state/activity.log"),
-            background = { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) })
+            background = { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) },
+            foreground = { jobsInForeground() })
             .also { it.log.say("the app started: version ${BuildConfig.VERSION_NAME}") }   // a line each time the phone starts the app's process, for a job too
     }
 }
 
 val Context.graph: Graph get() = (applicationContext as App).graph!!
+
+/** Whether the phone has the service the jobs run under (WorkManager's: the manifest names it) in the foreground now.
+ *  Of an app's own services the phone still tells. */
+@Suppress("DEPRECATION")
+internal fun Context.jobsInForeground(): Boolean = getSystemService(ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+    .any { it.foreground && it.service.className == "androidx.work.impl.foreground.SystemForegroundService" }

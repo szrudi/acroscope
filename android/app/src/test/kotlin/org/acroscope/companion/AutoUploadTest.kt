@@ -69,14 +69,21 @@ class AutoUploadTest {
 
     /**
      * The phone as a job that asks for the foreground meets it: it lets the job in, or refuses as it refuses an app
-     * that is not in front. `asked`: what was asked for, and the server's calls made before it.
+     * that is not in front. `asked`: what was asked for, and the server's calls made before it. With `inAfter`, the
+     * job is in the foreground that many ms after the ask and not before, as on a phone, which is asked in another
+     * thread once WorkManager took the ask; `atAnswer`: the server's calls made by then.
      */
-    private inner class Phone(private val refuses: Boolean = false) : ForegroundUpdater {
+    private inner class Phone(private val refuses: Boolean = false, private val inAfter: Long? = null) : ForegroundUpdater {
         val asked = java.util.concurrent.CopyOnWriteArrayList<ForegroundInfo>()
         var before: List<String>? = null
+        @Volatile var atAnswer: List<String>? = null
         override fun setForegroundAsync(context: Context, id: UUID, foregroundInfo: ForegroundInfo): ListenableFuture<Void> {
             asked += foregroundInfo
             before = w.drop.calls.toList()
+            if (inAfter != null) {
+                w.foreground = false
+                kotlin.concurrent.thread { Thread.sleep(inAfter); atAnswer = w.drop.calls.toList(); w.foreground = true }
+            }
             val no = if (refuses) ForegroundServiceStartNotAllowedException("the app is not in front") else null
             return object : ListenableFuture<Void> {
                 override fun addListener(listener: Runnable, executor: Executor) = executor.execute(listener)
@@ -237,8 +244,8 @@ class AutoUploadTest {
             logged().filter { it.startsWith("upload by itself: ") }.take(2))
     }
 
-    // Refused all the same (the day's time for foreground uploads is used up, as a rule), the job is one WorkManager
-    // lists as in the foreground and no longer stops: sending on, it would send on over a network that costs.
+    // Refused all the same, the job is one WorkManager lists as in the foreground and no longer stops: sending on, it
+    // would send on over a network that costs.
     @Test
     fun `refused the foreground in the background, a run sends nothing and is tried again, then as the ordinary job the phone can stop`() {
         val id = pending()
@@ -255,7 +262,146 @@ class AutoUploadTest {
         assertEquals(Result.success(), auto(phone))
         assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
-        assertTrue("upload by itself: started, try 1, the screen away" in logged(), logged().toString())
+        assertTrue("upload by itself: started, try 1, the screen away, $UNASKED" in logged(), logged().toString())
+    }
+
+    // WorkManager asks the phone in two steps and keeps the phone's no to the second to itself (the day's time for
+    // jobs in the foreground used up, by the phone's count): it takes the ask, and the job is in no foreground. So
+    // the job looks at the phone, and what it finds missing is a refusal like one it is told of.
+    @Test
+    fun `not in the foreground though WorkManager took the ask, a run in the background sends nothing and is tried again as the ordinary job`() {
+        val id = pending()
+        w.background = true
+        w.foreground = false
+        val quiet = Phone()
+        assertEquals(Result.retry(), auto(quiet))
+        assertEquals(1, quiet.asked.size)
+        assertEquals(emptyList(), w.drop.calls.toList())                         // not a word with the server
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        assertEquals(listOf("upload by itself: started, try 1, the screen away, the phone lets the app run in the background",
+            "upload by itself: $MISSING",
+            "upload by itself: not run now, to be tried again as an ordinary job"), logged().takeLast(3))
+        assertEquals(emptyList(), notes())
+        val phone = Phone()                                                      // not asked again
+        assertEquals(Result.success(), auto(phone, attempt = 1))
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: started, try 2, the screen away, $UNASKED" in logged(), logged().toString())
+    }
+
+    @Test
+    fun `the phone puts a job in the foreground a moment after the ask, and the job waits for that before its first byte`() {
+        val id = pending()
+        w.background = true
+        val phone = Phone(inAfter = 400)
+        assertEquals(Result.success(), auto(phone))
+        assertEquals(emptyList(), phone.atAnswer)                                // nothing sent while the answer was out
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: in the foreground" in logged(), logged().toString())
+        assertTrue(logged().none { "did not give" in it || "refused" in it }, logged().toString())
+    }
+
+    @Test
+    fun `with the screen there, a foreground the phone did not give is said, and the run goes up all the same`() {
+        val id = pending()
+        w.session.watched.value = true
+        w.foreground = false
+        assertEquals(Result.success(), auto(Phone()))
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)             // a pilot is at it
+        assertTrue("upload by itself: $MISSING" in logged(), logged().toString())
+        assertTrue(logged().none { it.endsWith("in the foreground") }, logged().toString())
+    }
+
+    // The phone stops a job in the foreground once the app has had its day's time there, by the phone's count, and
+    // then lets none into it from the background until the app was in front.
+    @Test
+    fun `stopped for the day's time in the foreground, the next run in the background asks for none and says so, until the screen was there`() {
+        val id = pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way, in the foreground
+            worker.stop(WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        assertEquals("upload by itself: stopped by the phone: the day's time for jobs in the foreground is used up, by the phone's count (-128)", logged().last())
+        w.drop.hold = null
+        val next = Phone()
+        assertEquals(Result.success(), auto(next, attempt = 1))
+        assertEquals(emptyList<ForegroundInfo>(), next.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertTrue("upload by itself: started, try 2, the screen away, $UNASKED" in logged(), logged().toString())
+        ended { w.session.watch(true).cancel(); w.session.watch(false).join() }  // the pilot opened the app, and left it
+        pending2()
+        val again = Phone()
+        assertEquals(Result.success(), auto(again))
+        assertEquals(1, again.asked.size)
+    }
+
+    @Test
+    fun `stopped for another reason, the next run in the background asks for the foreground again`() {
+        pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }
+            worker.stop(WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY)            // the Wi-Fi went
+            run.cancel()
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        w.drop.hold = null
+        val next = Phone()
+        assertEquals(Result.success(), auto(next, attempt = 1))
+        assertEquals(1, next.asked.size)
+    }
+
+    // The phone can let a job in and stop it within the same moment (its count of the day's time was full): the stop
+    // then comes while the job still waits to see itself in the foreground.
+    @Test
+    fun `stopped while it waits for the phone's answer, a job says why and sends nothing`() {
+        pending()
+        w.background = true
+        w.foreground = false
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).setRunAttemptCount(0).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        until { phone.asked.size == 1 }
+        worker.stop(WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)
+        run.cancel()
+        ended { run.join() }
+        assertEquals(listOf("upload by itself: started, try 1, the screen away, the phone lets the app run in the background",
+            "upload by itself: stopped by the phone: the day's time for jobs in the foreground is used up, by the phone's count (-128)"), logged().takeLast(2))
+        assertEquals(emptyList(), w.drop.calls.toList())
+        w.foreground = true
+        val next = Phone()
+        assertEquals(Result.success(), auto(next, attempt = 1))
+        assertEquals(emptyList<ForegroundInfo>(), next.asked.toList())           // the phone gives it to none now
+    }
+
+    @Test
+    fun `whether a job is in the foreground is asked of the phone, about the service the jobs run under`() {
+        val phone = shadowOf(context.getSystemService(android.app.ActivityManager::class.java))
+        fun service(name: String, foreground: Boolean) = android.app.ActivityManager.RunningServiceInfo().also {
+            it.service = android.content.ComponentName(context.packageName, name)
+            it.foreground = foreground
+        }
+        phone.setServices(emptyList())
+        assertFalse(context.jobsInForeground())
+        phone.setServices(listOf(service("androidx.work.impl.foreground.SystemForegroundService", false), service("org.example.Player", true)))
+        assertFalse(context.jobsInForeground())                                  // started, and not in the foreground: the phone's no
+        phone.setServices(listOf(service("androidx.work.impl.foreground.SystemForegroundService", true)))
+        assertTrue(context.jobsInForeground())
     }
 
     @Test
@@ -378,6 +524,13 @@ class AutoUploadTest {
 
     /** The activity log's lines, without their times. */
     private fun logged() = w.graph.log.lines.value.map { it.substring(20) }
+
+    private companion object {
+        /** A job's line when the phone has it in no foreground though WorkManager took the ask. */
+        const val MISSING = "the phone did not give it the foreground (not in it 2 s after it was asked for)"
+        /** What a job's first line ends with when it asks for no foreground because the phone gave none. */
+        const val UNASKED = "the foreground not asked for: the phone did not give it since the screen was last there"
+    }
 
     @Test
     fun `the upload by itself says to the log that it started, on which try and with the screen where, that it is in the foreground, and how it ended`() {

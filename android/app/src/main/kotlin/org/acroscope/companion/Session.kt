@@ -123,9 +123,9 @@ class Session(private val g: Graph) {
     val watched = MutableStateFlow(false)
     /** The phone lets the app run in the background ([Graph.background]), as last looked at: what the settings show. */
     val background = MutableStateFlow(false)
-    /** The phone refused a job the foreground with the screen away, though it lets the app run in the background (the
-     *  day's time for foreground uploads is used up, as a rule). It is not asked again until the screen was there,
-     *  which is also what gives that time back. */
+    /** The phone gave a job no foreground with the screen away, though it lets the app run in the background, or it
+     *  stopped one because the app has had its day's time in the foreground, after which it gives none there. It is
+     *  not asked again until the screen was there, which is also what gives that time back. */
     @Volatile var refused = false
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
