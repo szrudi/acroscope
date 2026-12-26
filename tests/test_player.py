@@ -2084,9 +2084,9 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("2026-09-21", [s["session"] for s in self.api.sessions()])
 
     PICKER = """() => { const r = q => { const b = (typeof q === 'string' ? document.querySelector(q) : q).getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
-      const s = document.getElementById('session'), sb = s.getBoundingClientRect(), list = document.getElementById('pkList');
+      const s = document.getElementById('session'), sb = s.getBoundingClientRect(), list = document.getElementById('pkList'), cells = [...document.querySelectorAll('#pkGrid .pk-day')].filter(d => d.offsetParent);
       return {picker: r('#picker'), head: r('header'), yh: r('#pkYearHead'), year: r('#pkYear'), ym: r('#pkYearMonths'), nav: r('.pk-nav'), prev: r('#pkPrev'), next: r('#pkNext'), dow: r('.pk-dow'),
-              grid: r('#pkGrid'), days: [...document.querySelectorAll('#pkGrid button.pk-day')].map(r), weeks: new Set([...document.querySelectorAll('#pkGrid .pk-day')].filter(d => d.offsetParent).map(d => Math.round(d.getBoundingClientRect().top))).size,
+              grid: r('#pkGrid'), days: [...document.querySelectorAll('#pkGrid button.pk-day')].map(r), cells: cells.map(r), weeks: new Set(cells.map(d => Math.round(d.getBoundingClientRect().top))).size,
               chips: r('#pkChips'), chip: r('.pk-chip'), list: r(list), rows: [...document.querySelectorAll('.pk-row')].map(r), sel: r('.pk-row.sel'), edit: r('.pk-edit'),
               button: s.contains(document.elementFromPoint(sb.left + sb.width / 2, sb.top + sb.height / 2)), scrolled: [document.getElementById('picker').scrollTop, list.scrollTop],
               widths: ['#pkList', '#pkGrid', '#pkYear', '.pk-nav', '.pk-dow'].map(q => { const e = document.querySelector(q); return [q, e.scrollWidth, e.clientWidth]; })}; }"""
@@ -2109,8 +2109,10 @@ class PlayerTest(unittest.TestCase):
                     self.assertTrue(b[part]["left"] >= col["left"] and b[part]["right"] <= col["right"] and b[part]["top"] >= col["bottom"] and b[part]["bottom"] <= 412.5, (part, b))
                 self.assertTrue(b["nav"]["bottom"] <= b["dow"]["top"] and b["dow"]["bottom"] <= b["grid"]["top"] + 0.5 and b["grid"]["bottom"] <= b["chips"]["top"], b)
                 self.assertLessEqual(b["chips"]["height"], 50, b)                                # one row that scrolls
-                for d in b["days"]:                                                              # a day with a session: inside the month, a thumb's worth
-                    self.assertTrue(d["top"] >= b["grid"]["top"] - 0.5 and d["bottom"] <= b["grid"]["bottom"] + 0.5 and min(d["width"], d["height"]) >= 34, (d, b))
+                for d in b["cells"]:                                                             # every day inside the month, the last week's too,
+                    self.assertTrue(d["top"] >= b["grid"]["top"] - 0.5 and d["bottom"] <= b["grid"]["bottom"] + 0.5, (d, b))
+                for d in b["days"]:                                                              # and one with a session a thumb's worth
+                    self.assertGreaterEqual(min(d["width"], d["height"]), 34, (d, b))
                 for k in ("prev", "next"):
                     self.assertGreaterEqual(min(b[k]["width"], b[k]["height"]), 36, (k, b))
                 self.assertGreaterEqual(b["chip"]["height"], 36, b)
@@ -2128,7 +2130,7 @@ class PlayerTest(unittest.TestCase):
         short = self.pick("2026-08-30-older", {"viewport": {"width": 640, "height": 320}, "is_mobile": True, "has_touch": True})
         b = short.evaluate(self.PICKER)                                                          # a shorter phone: six weeks share what there is, over the chips
         self.assertEqual(b["weeks"], 6, b)
-        self.assertTrue(all(d["bottom"] <= b["grid"]["bottom"] + 0.5 for d in b["days"]) and b["grid"]["bottom"] <= b["chips"]["top"] and b["chips"]["bottom"] <= 320.5, b)
+        self.assertTrue(all(d["bottom"] <= b["grid"]["bottom"] + 0.5 for d in b["cells"]) and b["grid"]["bottom"] <= b["chips"]["top"] and b["chips"]["bottom"] <= 320.5, b)
         self.assertEqual(b["scrolled"][0], 0, b)
         page = self.pick("2026-09-12-hall", LANDSCAPE)
         page.tap("#pkGrid button.pk-day >> nth=0")                                               # a day is pressed where it is drawn: the 5th's session under the mark
