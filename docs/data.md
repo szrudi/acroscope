@@ -17,6 +17,7 @@ have several matches.
 | `inbox/<batch>/` | What arrives, until [ingest](ingest.md#a-batch) consumes it. |
 | `drop/<device>/<batch>/` | What a paired device has sent of a batch so far (see [The drop](drop.md)). Whole and committed, it becomes `inbox/<batch>/` in one step. |
 | `originals/<session>/<id>.mov` | The originals, kept 90 days after the compressed clip verified. |
+| `prep/<device>/<batch>/<name>/` | The encode of a clip prepared while its batch was still arriving through the drop, until ingest takes it or its batch goes: see [Before the commit](ingest.md#before-the-commit). |
 | `originals/.ingest/<batch>/` | A batch's clips taken out of the inbox and their encodes, until each is in place. Its logs (`logs/`), until each is in `blackbox/` and recorded. What a crashed ingest left there, the retry finishes. |
 | `originals/.bin/<run>/` | The encode of a clip being brought back out of the bin, until it is in place. One that a run that died left, housekeeping clears after a day. |
 | `trash/<date>/<session>/` | Deleted clips (the clip and its original); under `short/` the clips ingest found too short to keep, under `broken/` the ones it could not read. See [The Bin](bin.md). |
@@ -107,6 +108,8 @@ and stay where they are.
 `prep/<device>/<batch>/<name>/` holds the arms of a log decoded while its batch was still arriving through the
 drop, until ingest takes them or their batch goes: see [Before the commit](ingest.md#before-the-commit).
 
+A clip prepared the same way has its encode in the data dir's `prep/`, and only its OSD reading here.
+
 ## Settings
 
 All of them are environment variables.
@@ -121,7 +124,8 @@ All of them are environment variables.
 | `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
 | `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files | 5 GB |
-| `ACROSCOPE_PREP_MIN_FREE` | bytes the cache's disk keeps free of what is decoded [before a commit](ingest.md#before-the-commit) | 1 GB |
+| `ACROSCOPE_PREP_MIN_FREE` | bytes the cache's disk keeps free of what is decoded of a log [before a commit](ingest.md#before-the-commit) | 1 GB |
+| `ACROSCOPE_PREP_CLIPS` | `0`: no clip is prepared before its commit (logs still are) | clips are prepared |
 | `ACROSCOPE_SHARES` | the folder the share bundles are written to | `shares/` in the data dir |
 | `ACROSCOPE_SHARE_URL` | the public base URL a share's link is printed with | `share` prints no link |
 | `ACROSCOPE_SHARE_PUSH` | a command run after a bundle is rendered ([Where a share is served](sharing.md#where-a-share-is-served)) | nothing is pushed |

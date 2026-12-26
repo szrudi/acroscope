@@ -17,8 +17,9 @@ database already has is refused.
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
 A staged file that is here whole can be prepared before its batch is committed (#112, `prepare`): `whole_files` says
-which, each with the `fingerprint` that tells its bytes from any other file's, and what is prepared sits in the
-cache under prep/<device>/<batch>/<name>/, where it goes when its file, its batch or its device goes here.
+which, each with the `fingerprint` that tells its bytes from any other file's, and what is prepared sits under
+prep/<device>/<batch>/<name>/ (`prep`: a log's in the cache, a clip's on the data's disk beside the staging), where it
+goes when its file, its batch or its device goes here. A clip's is held against the room on that disk too (`spare`).
 
 What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
 staged batch is listed to a device: it hears of the batches it handed in, and of the staging only the total held
@@ -170,15 +171,20 @@ def fingerprint(f: Path) -> list[int] | None:
     return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
 
 
+def is_log(name: str) -> bool:
+    return name.lower().endswith(".bbl")
+
+
 def whole_files() -> list[dict]:
-    """The staged logs that are here whole, with no piece arriving on them: what can be prepared before the commit.
-    [{device, batch, name, fingerprint}], the oldest batch first."""
+    """The staged logs and clips that are here whole, with no piece arriving on them: what can be prepared before the
+    commit. [{device, batch, name, fingerprint}], the oldest batch first, and of a batch its logs first: they are
+    seconds of work, and every clip's match waits for them."""
     out = []
     with _meta:
         for d, lengths in _all_staged().items():
             for name, n in lengths.items():
                 f = d / "files" / name
-                if not name.lower().endswith(".bbl") or f in _busy:
+                if not (is_log(name) or intake.CLIP_RE.match(name)) or f in _busy:
                     continue
                 try:
                     fp = fingerprint(f)
@@ -186,7 +192,7 @@ def whole_files() -> list[dict]:
                     continue
                 if fp and fp[1] == n:
                     out.append({"device": d.parent.name, "batch": d.name, "name": name, "fingerprint": fp})
-    return sorted(out, key=lambda f: (f["batch"], f["device"], f["name"]))
+    return sorted(out, key=lambda f: (f["batch"], f["device"], not is_log(f["name"]), f["name"]))
 
 
 def staged_file(device: str, batch: str, name: str) -> tuple[Path, int | None]:
@@ -195,25 +201,52 @@ def staged_file(device: str, batch: str, name: str) -> tuple[Path, int | None]:
     return d / "files" / name, _lengths(d).get(name)
 
 
-def prep(device: str, batch: str, name: str | None = None) -> Path:
-    """Where what is prepared for a staged batch, or for one file of it, is kept: in the cache, which is where a
-    log's arms end up. By the device too: two devices may stage a batch under one id."""
-    d = CACHE_DIR / "prep" / device_ok(device) / batch_ok(batch)
-    return d if name is None else d / name_ok(name)
+def _roots() -> tuple[Path, Path]:
+    """The two places what is prepared is kept in, each on the disk where it ends up, one rename away: the cache
+    for a log's arms, the data's disk (beside the staging) for a clip's encode."""
+    return CACHE_DIR / "prep", DROP_DIR.with_name("prep")
+
+
+def prep(device: str, batch: str, name: str) -> Path:
+    """Where what is prepared for one file of a staged batch is kept. By the device too: two devices may stage a
+    batch under one id."""
+    return _roots()[not is_log(name_ok(name))] / device_ok(device) / batch_ok(batch) / name
+
+
+def _preps(device: str, batch: str) -> list[Path]:
+    """A staged batch's folders of what is prepared, one in each place."""
+    return [root / device_ok(device) / batch_ok(batch) for root in _roots()]
 
 
 def unprepare(device: str, batch: str, name: str | None = None) -> None:
     """What was prepared for a batch, or for one file of it, gone; the folders above it with their last. With the
     file's goes what a preparation of it that was cut short left beside it (prepare's work folders, named after
     the file)."""
+    if name is None:
+        for d in _preps(device, batch):
+            shutil.rmtree(d, ignore_errors=True)
+            _prune(d.parent)
+        return
     d = prep(device, batch, name)
     shutil.rmtree(d, ignore_errors=True)
-    if name is not None:
-        work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")       # tempfile's own eight after the name
-        for left in _listed(d.parent):
-            if work.fullmatch(left.name):
-                shutil.rmtree(left, ignore_errors=True)
+    work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")           # tempfile's own eight after the name
+    for left in _listed(d.parent):
+        if work.fullmatch(left.name):
+            shutil.rmtree(left, ignore_errors=True)
     _prune(d.parent)
+
+
+def settle(device: str | None = None, batch: str | None = None) -> None:
+    """What preparations that were cut short left (their work folders: the names with a dot before them, which no
+    staged file has), gone: a batch's, or everyone's when none is named. For when no preparation is running: a
+    server that starts, ingest before it looks at a batch. A clip's work folder holds a second name for the staged
+    file, and the inbox takes no file that has two."""
+    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in _listed(root) for b in _listed(dev)]
+    for b in batches:
+        for left in _listed(b):
+            if left.name.startswith("."):
+                shutil.rmtree(left, ignore_errors=True)
+        _prune(b)
 
 
 def _listed(d: Path) -> list[Path]:
@@ -226,7 +259,7 @@ def _listed(d: Path) -> list[Path]:
 
 def _prune(d: Path) -> None:
     """The prep folders from `d` up that hold nothing any more."""
-    while d != CACHE_DIR:
+    while d not in (CACHE_DIR, DROP_DIR.parent):
         try:
             d.rmdir()
         except OSError:
@@ -236,6 +269,15 @@ def _prune(d: Path) -> None:
 
 def _free() -> int:
     return shutil.disk_usage(DROP_DIR).free
+
+
+def spare() -> int:
+    """The room on the data's disk beyond what is kept free and what the declared files still to come will take:
+    what a clip's preparation may use."""
+    with _meta:
+        staged = _all_staged()
+        to_come = sum(sum(v.values()) for v in staged.values()) - sum(_arrived(d, n) for d, v in staged.items() for n in v)
+        return _free() - to_come - DROP_MIN_FREE
 
 
 def usage() -> dict:
@@ -608,12 +650,13 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
 def _sweep() -> None:
     """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
     whose ingest failed before it got to its logs and that was removed since, one a crash left."""
-    for dev in _listed(CACHE_DIR / "prep"):
-        for b in _listed(dev):
-            # the staging first: a commit moves a batch into the inbox before its staging goes
-            if not (DROP_DIR / dev.name / b.name).is_dir() and not os.path.lexists(ingest.INBOX_DIR / b.name):
-                shutil.rmtree(b, ignore_errors=True)
-        _prune(dev)
+    for root in _roots():
+        for dev in _listed(root):
+            for b in _listed(dev):
+                # the staging first: a commit moves a batch into the inbox before its staging goes
+                if not (DROP_DIR / dev.name / b.name).is_dir() and not os.path.lexists(ingest.INBOX_DIR / b.name):
+                    shutil.rmtree(b, ignore_errors=True)
+            _prune(dev)
 
 
 def forget(device: str) -> None:
@@ -630,7 +673,9 @@ def forget(device: str) -> None:
             arriving = [stop for f, stop in _busy.items() if root in f.parents]
             if not arriving or time.monotonic() >= patience:
                 shutil.rmtree(root, ignore_errors=True)
-                shutil.rmtree(CACHE_DIR / "prep" / device, ignore_errors=True)
+                for kept in _roots():
+                    shutil.rmtree(kept / device, ignore_errors=True)
+                    _prune(kept)
                 return
             for stop in arriving:
                 try:

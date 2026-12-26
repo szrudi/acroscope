@@ -188,14 +188,17 @@ How automatch works is in [Matching clips to arms](matching.md).
 ## Before the commit
 
 A batch a device sends through [the drop](drop.md) is ingested at its commit, as ever. What ingest does to one file
-that needs neither the session, a number nor the rest of the batch can be done while the batch is still arriving.
-So far that is one thing:
+that needs neither the session, a number nor the rest of the batch can be done while the batch is still arriving:
+a log's decode, and a clip's look, encode and clock. Ingest then takes the result instead of doing the work.
 
-- **A log is decoded as soon as it is here whole.** The server's turn (every 20 s, after the batches that are
-  complete) takes the oldest whole staged log nothing was prepared for and decodes its arms in a child, one log a
-  turn.
-- The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
-  are of: its fingerprint, which is the file itself (its inode), its length and when it was last written.
+The server's turn (every 20 s, after the batches that are complete) takes the oldest staged file that is here whole
+and has nothing prepared, and prepares it in a child. One file a turn; of a batch, its logs before its clips. After
+a file was prepared the turn looks for complete batches again and goes on to the next file without the 20 s pause.
+
+### A log
+
+- Its arms are decoded into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file
+  they are of: its fingerprint, which is the file itself (its inode), its length and when it was last written.
 - At the commit nothing changes for them. When ingest has given the log its name in `blackbox/` and recorded it
   ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the fingerprint is
   the same: a rename keeps all three, and so does a link) and the log kept its name. The batch's log line says
@@ -209,41 +212,86 @@ So far that is one thing:
   replaces it.
 - A commit that comes while a log is being decoded moves the file away under the decoder. That decode is thrown
   away, and ingest decodes the log.
-- After a log was decoded, the turn looks for complete batches again: one committed meanwhile does not wait 20 s
-  more.
+
+### A clip
+
+- It is looked at as ingest looks at one: its length by ffprobe, the rebuild of a recording that never finished, or
+  that it cannot be read and why.
+- A clip that is kept (8.5 s or more) is compressed, and its clock is set right by the OSD's, exactly as in
+  [a batch](#a-batch): the same two functions do it for both.
+- The encode goes into `prep/<device>/<batch>/<name>/` in the data dir, beside the staging and one rename from
+  `videos/`. Its `prep.json` carries the fingerprint, what the look found, the stretches kept, the codec, the
+  lengths, the factor a clock was re-timed by, and how it was made.
+- The OSD's reading is in the cache, as ever. Ingest carries it on to the clip's place in `videos/`, so automatch
+  does not read the OSD again.
+- At the commit ingest takes a clip out of the inbox and asks for what was prepared of that very file. It takes it
+  when the fingerprint is the same and it was made as it would be made now: the same numbers of the cut, the
+  encode and the clock, the same OSD layouts, the same `prepare.VERSION`.
+- A clip that is taken is not probed, rebuilt, compressed or read again. The batch's log line says
+  `prepared ahead`, and its progress shows `prepared` for that clip.
+- Whether a clip is too short is ingest's to say when it runs. A short clip that was rebuilt is rebuilt again by
+  ingest (a second's work): no rebuild is kept ahead.
+- Anything else is done by ingest as ever: a clip sent again since, one prepared with other numbers or layouts, a
+  preparation that failed or was cut short, a record whose encode is gone.
+
+A commit that comes while a clip is being prepared costs nothing:
+
+- The preparation works on a link of its own to the staged file, in its work folder. The commit and ingest move
+  the other name; the bytes stay where they are read.
+- The turn that started the preparation waits for it, then ingests the batch, which takes what was made.
+- The link is why a work folder a preparation left when it was killed is cleared before anything else: the inbox
+  takes no file that has two names. A server that starts clears every one, and ingest clears a batch's before it
+  looks at the batch's files.
+
+### What it is, and is not
 
 What was prepared is a cache and nothing more:
 
 - No row is written, nothing in the library is touched, and the staged file is only read.
-- The log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
-  them is a line in the batch's log, and the batch goes on as without them.
-- A batch's record, its index and its arms come out the same with or without it.
+- A log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
+  what was prepared is a line in the batch's log, and the batch goes on as without it.
+- A batch comes out the same with or without it: its clips' rows, cuts, clocks and numbers, what went to the trash
+  and why, its record, its logs' index and arms.
 - One difference is in the cache's own folder: arms that are taken replace what an earlier decode that was cut
   short left there, where a decode writes over it and leaves the rest.
 - It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
-  at ingest once the batch's logs are filed. The daily housekeeping removes what is left for a batch that is neither
-  staged nor in the inbox.
+  at the end of the batch's ingest. A batch that fails keeps it for its retry. The daily housekeeping removes what
+  is left for a batch that is neither staged nor in the inbox.
 - A pushed batch (the laptop's) has nothing prepared: the inbox is the push user's ground.
 
 What bounds it:
 
-- **Time.** A decode may take 5 minutes (`server.jobs.PREPARE_TIMEOUT`). The turn waits for it, and so does every
-  batch, so a child still running then is stopped.
-- **One try.** A decode that failed, was stopped or ended badly is noted in the file's `prep.json`, and that file
-  is not tried again, also not by a server started later. A child that left nothing at all is not started again by
-  the same server. Ingest decodes the log in every one of these cases.
-- **Room.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's quota does
-  not see. Nothing is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB). The server's
-  log says so, once, when it holds a log back for that. The log is prepared when there is room again.
-- **No limit on a log's size** beyond those two: ingest has none on what it decodes either.
+- **Time.** A log's decode may take 5 minutes, a clip's preparation 30 (`server.jobs.PREPARE_TIMEOUT`,
+  `PREPARE_CLIP_TIMEOUT`). The turn waits for it, and so does every batch, so a child still running then is
+  stopped, with the ffmpeg it started.
+- **One try.** A preparation that failed, was stopped or ended badly is noted in the file's `prep.json`, and that
+  file is not tried again, also not by a server started later. A child that left nothing at all is not started
+  again by the same server. Ingest does the work in every one of these cases. The server's log says why a
+  preparation failed.
+- **Room for a log.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's
+  quota does not see. No log is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB).
+- **Room for a clip.** A clip's encode and its rebuild are on the data's disk, each smaller than the clip. No clip
+  is prepared unless its own size is spare there, beyond what the drop keeps free (`ACROSCOPE_DROP_MIN_FREE`) and
+  what the declared files still to come will take.
+- The server's log says so, once, when it holds a file back for room. The file is prepared when there is room
+  again. A log held back holds no clip back, nor a clip a log.
+- A clip held back holds back the clips after it, a smaller one too: what is prepared takes room the upload may
+  need.
+- **No limit on a file's size** beyond those: ingest has none on what it decodes or compresses either.
+- **A switch.** `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Logs are still decoded ahead.
 
 What it rests on:
 
 - The fingerprint tells two files apart by the file system's own word: another inode, or another time of writing.
   A file system that hands a freed inode straight back and keeps its times to the second could give two files of
   one length the same fingerprint.
+- A clip's work folder is on the file system the staging is on: a link does not cross to another. Where it cannot
+  be made, the preparation fails and ingest does the work.
+- A change to how a clip is looked at, cut, compressed or clocked that is not one of the numbers in the record
+  (`prepare._made`) takes `prepare.VERSION` up. Otherwise a clip prepared before a deploy and committed after it
+  is taken as the code before made it.
 - The cache is readable through `GET /api/file` by exact path, like the rest of it. So are a staged log's arms once
-  they are prepared, before its commit.
+  they are prepared, before its commit. A clip's encode is in the data dir, which that route does not serve.
 
 `acroscope prepare <device> <batch> <name>` is the child the turn runs.
 
