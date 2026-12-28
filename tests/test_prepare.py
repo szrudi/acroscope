@@ -456,10 +456,21 @@ class PrepareTest(_Prep):
                 prepare.prepare(DEV, B, NAME)
         self.assertEqual(len(went), 3)                                       # the one of the first run, and two
         self.assertEqual(self.files(self.cache), [])
+        made, gone = Path.mkdir, []
+
+        def mkdir(path, *a, **k):
+            if path == self.prep().parent and not gone:                      # the device's folder went as this one was being made in it
+                gone.append(path)
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+            return made(path, *a, **k)
+        with mock.patch.object(Path, "mkdir", mkdir):
+            self.assertEqual(prepare.prepare(DEV, B, NAME)["name"], NAME)
+        self.assertEqual((len(gone), prepare.waiting()), (1, []))
 
     def test_a_disk_that_fills_under_the_decode_says_nothing_of_the_file(self):
-        """No room left in the middle of a decode is the disk's failure: nothing is left, nothing is noted with the
-        file, and it waits as before. Any other error of the decode is the file's, as ever."""
+        """No room left in the middle of the work is the disk's failure, and said as one held back for room is:
+        nothing is left, nothing is noted with the file, and it waits as before. Any other error of the decode is
+        the file's, as ever."""
         self.put(NAME, LOG)
 
         def full(path, folder, progress=None):
@@ -469,13 +480,31 @@ class PrepareTest(_Prep):
         with mock.patch.object(blackbox, "decode_into", full):
             for self.errno in (errno.ENOSPC, errno.EDQUOT):
                 with self.subTest(errno=self.errno):
-                    self.assertIsNone(prepare.prepare(DEV, B, NAME))
+                    with self.assertRaises(prepare.NoRoom):
+                        prepare.prepare(DEV, B, NAME)
                     self.assertEqual(self.tree(self.cache), [])
                     self.assertEqual([f["name"] for f in prepare.waiting()], [NAME])
             self.errno = errno.EIO
             self.assertEqual(prepare.prepare(DEV, B, NAME)["error"], "OSError: [Errno 5] Input/output error")
         self.assertEqual(self.tree(self.prep()), ["prep.json"])
         self.assertEqual(prepare.waiting(), [])
+
+    def test_a_disk_that_is_full_before_or_after_the_decode_says_nothing_of_the_file_either(self):
+        """The work folder that cannot be made and the record that cannot be written for want of room are the
+        disk's too. Another error there is raised as it is."""
+        self.put(NAME, LOG)
+        for self.errno, want in ((errno.ENOSPC, prepare.NoRoom), (errno.EDQUOT, prepare.NoRoom), (errno.EACCES, PermissionError)):
+            def refused(*a, **k):
+                raise OSError(self.errno, os.strerror(self.errno))
+            with self.subTest(at="the work folder", errno=self.errno), mock.patch.object(prepare.tempfile, "mkdtemp", refused):
+                with self.assertRaises(want):
+                    prepare.prepare(DEV, B, NAME)
+                self.assertEqual(self.files(self.cache), [])
+            with self.subTest(at="the record", errno=self.errno), mock.patch.object(prepare.json, "dumps", refused):
+                with self.assertRaises(want):
+                    prepare.prepare(DEV, B, NAME)
+                self.assertEqual(self.tree(self.cache), [])
+        self.assertEqual([f["name"] for f in prepare.waiting()], [NAME])
 
     def test_what_was_prepared_under_another_version_waits_again(self):
         self.put(NAME, LOG)
@@ -1280,6 +1309,34 @@ class BackgroundTest(_Prep):
         self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")] * 2)
         self.assertEqual(prepare.waiting(), [])
 
+    def test_a_disk_that_filled_under_the_child_is_tried_again_too(self):
+        """A child whose decode met a full disk is one held back, whatever room the server finds after it (what it
+        had written is gone by then): the file is started again on a later turn, and prepared when the disk lets it."""
+        from acroscope.cli import ingest as group
+        self.put("a.bbl", LOG)
+        decode = blackbox.decode_into
+
+        def child(cmd, device, batch, name):                                 # the command itself, as the child runs it
+            try:
+                with mock.patch.object(group, "out"), mock.patch.object(group.sessions, "remote", lambda: False):
+                    group.cmd_prepare(types.SimpleNamespace(device=device, batch=batch, name=name))
+            except SystemExit as e:
+                return e.code
+            return 0
+
+        def full(path, folder, progress=None):
+            folder.mkdir(parents=True)
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        self.child = child
+        with mock.patch.object(prepare, "PREP_MIN_FREE", 0), mock.patch("builtins.print"):
+            with mock.patch.object(blackbox, "decode_into", full):
+                for _ in range(3):
+                    self.assertTrue(self.jobs.prepare_staged())
+                self.assertEqual((len(self.ran), self.tree(self.cache)), (3, []))
+            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual((len(self.ran), prepare.waiting(), decode is blackbox.decode_into), (4, [], True))
+
     def test_the_loop_takes_that_turn(self):
         turns, sleeps = [], []
 
@@ -1321,16 +1378,17 @@ class CommandTest(_Prep):
         drop.create(DEV, B, NAME, len(LOG))
         self.assertEqual(self.run_it(), [{"batch": B, "name": NAME, "prepared": False}])           # not here whole
         drop.append(DEV, B, NAME, 0, io.BytesIO(LOG), len(LOG))
-        with mock.patch("builtins.print") as said:
+        log = mock.Mock(isatty=lambda: False)                                # the server's child: its stderr is the server's log,
+        with mock.patch.object(sys, "stderr", log), mock.patch("builtins.print") as said:   # wherever this test is run from
             self.assertEqual(self.run_it(), [{"batch": B, "name": NAME, "prepared": True}])
-        said.assert_not_called()                                             # the server's child: no line an arm
+        said.assert_not_called()                                             # no line an arm
         self.put("bad.bbl", LOG)
 
         def reader(path):
             raise ValueError("not a blackbox log")
-        with mock.patch.object(orangebox.reader, "Reader", reader), mock.patch("builtins.print") as said:
+        with mock.patch.object(orangebox.reader, "Reader", reader), mock.patch.object(sys, "stderr", log), mock.patch("builtins.print") as said:
             self.assertEqual(self.run_it("bad.bbl"), [{"batch": B, "name": "bad.bbl", "prepared": False, "error": "ValueError: not a blackbox log"}])
-        said.assert_called_once_with(f"prepare {B}/bad.bbl: ValueError: not a blackbox log", file=sys.stderr)   # one line, into the server's log, as the turn words its own
+        said.assert_called_once_with(f"prepare {B}/bad.bbl: ValueError: not a blackbox log", file=log)   # one line, into the server's log, as the turn words its own
 
     def test_by_hand_on_a_terminal_it_says_each_arm(self):
         self.put(NAME, LOG)
@@ -1341,9 +1399,14 @@ class CommandTest(_Prep):
 
     def test_held_back_for_room_is_its_own_exit(self):
         self.put(NAME, LOG)
-        with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62), self.assertRaises(SystemExit) as e:
-            self.run_it()
+        from acroscope.cli import ingest as group
+        said = []
+        with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62), mock.patch.object(group, "out", said.append), mock.patch("builtins.print") as why:
+            with self.assertRaises(SystemExit) as e:
+                group.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name=NAME))
         self.assertEqual((e.exception.code, prepare.HELD_BACK), (75, 75))    # sysexits' "try again later", and no failure's
+        self.assertEqual(said, [{"batch": B, "name": NAME, "prepared": False, "held": "the cache's disk is short of room"}])
+        why.assert_called_once_with(f"prepare {B}/{NAME}: held back, the cache's disk is short of room", file=sys.stderr)   # the server's log says why it will start again
         self.assertEqual(self.tree(self.cache), [])
 
     def test_it_runs_where_the_data_is(self):

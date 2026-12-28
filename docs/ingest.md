@@ -240,8 +240,9 @@ What bounds it:
 - **Room.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's quota does
   not see. Nothing is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB). The server's
   log says so, once, when it holds a log back for that. The log is prepared when there is room again.
-- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back. A disk
-  that fills in the middle of a decode leaves nothing. Neither is noted with the file.
+- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back.
+  Nothing is noted with the file, and the turn starts it again.
+- A disk that fills under the decode is held back the same way: what was written goes, and the exit is the same.
 - **Size.** A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead. At the decoder's rate (a 16 MB
   flash dump takes half a minute) a much longer one would not be done within the 5 minutes: it would hold the turn
   for them and be thrown away. The server's log says so once, and ingest decodes the log at the commit.
@@ -259,7 +260,8 @@ What it rests on:
 
 `acroscope prepare <device> <batch> <name>` is the child the turn runs.
 
-- In the server's log a log's preparation is one line when it starts, and one more when it failed or was stopped.
+- In the server's log a log's preparation is one line when it starts, and one more when it failed, was stopped or
+  was held back for room.
 - Run by hand on a terminal, the command says each arm as it decodes it.
 
 ## When a batch fails

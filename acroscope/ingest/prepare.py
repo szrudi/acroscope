@@ -38,7 +38,8 @@ HELD_BACK = 75       # the exit of a `prepare` child that was held back for room
 
 
 class NoRoom(Exception):
-    """The cache's disk is short of the room kept free: nothing was prepared, and that says nothing of the file."""
+    """The cache's disk is short of the room kept free, or filled under the work: nothing was prepared, and that
+    says nothing of the file."""
 
 
 def room() -> bool:
@@ -75,9 +76,18 @@ def waiting() -> list[dict]:
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     """One staged log decoded ahead of its batch's commit: its record, or None when there is nothing to prepare (not
-    a log, not here whole), the file was taken back or sent again meanwhile, or the disk filled under the decode.
-    The record and the arms appear under the file's name together, in one rename, once the file was seen unchanged:
-    a preparation cut short is none. NoRoom when the cache's disk is short of room before it starts."""
+    a log, not here whole) or the file was taken back or sent again meanwhile. The record and the arms appear under
+    the file's name together, in one rename, once the file was seen unchanged: a preparation cut short is none.
+    NoRoom when the cache's disk is short of room before it starts, or fills under the work: nothing is left then."""
+    try:
+        return _prepare(device, batch, name, progress)
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise NoRoom(name) from e
+        raise
+
+
+def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
     src, declared = drop.staged_file(device, batch, name)
     folder = drop.prep(device, batch, name)
     try:
@@ -91,12 +101,12 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     # this run's own, so no two ever write the same arms; beside where it ends up (one rename away, on one disk) and
     # named after its file, so what a run that was killed left can go with the file (drop.unprepare)
     for again in (True, False):
-        folder.parent.mkdir(parents=True, exist_ok=True)
         try:
+            folder.parent.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
             break
-        except FileNotFoundError:           # the batch's folder went between the two (drop._prune, as another file
-            if not again:                   # of the batch was taken back): made again, once
+        except FileNotFoundError:           # a folder above went as it was made or between the two (drop._prune, as
+            if not again:                   # another file of the batch was taken back): made again, once
                 raise
     try:
         rec = _made(stamp) | {"name": name}
@@ -104,7 +114,7 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
             blackbox.decode_into(src, work / "arms", progress)
         except Exception as e:  # noqa: BLE001  (not a log the decoder reads: ingest will say what it finds)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-                return None                 # the disk filled under it: nothing of the file's, and nothing is noted
+                raise                       # the disk filled under it: nothing of the file's, and nothing is noted
             rec["error"] = f"{type(e).__name__}: {e}".replace(str(src), name)[:200]
         try:
             same = drop.file_stamp(src) == stamp
