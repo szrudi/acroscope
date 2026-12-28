@@ -213,7 +213,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `Handler._door` (every `do_*` is that one function): the drop first (`_drop`, its own door), then `_kept_out`,
   then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
   `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
-  400 (chunked, a length that is no number, two lengths: what a proxy and this server could read differently);
+  400 (chunked, a length that is no number, two lengths: what a proxy and this server could read differently), and
+  so is a body on a GET or a HEAD (no route reads one; an answer given without the token must leave nothing on a
+  connection it keeps, or a proxy's next request on it, somebody else's, finishes what was left: such an answer
+  reads the whole body or ends the connection, `_refuse`);
   a `Host` that is a name is a 403 on a server that listens on its own machine alone and has no token (DNS
   rebinding; `srv.local`, set by `serve` from the address it bound, so a handler on a test's own
   `ThreadingHTTPServer` has neither this rule nor the `open` note); a write another site's page sent is a 403,

@@ -334,7 +334,9 @@ class Handler(BaseHTTPRequestHandler):
 
         A body whose end cannot be told is not taken: chunked, a length that is no number, or two lengths. A proxy
         in front may read such a request's end elsewhere than this server does, and what is left over would be taken
-        for the next request on the connection, somebody else's, token and all.
+        for the next request on the connection, somebody else's, token and all. Nor a body on a GET or a HEAD: no
+        route reads one, so it would be left over just the same, and the page that asks for the token is a GET
+        that anybody is answered.
 
         Under a name, only with a token: a server that listens on its own machine alone and asks for none is asked
         for by address or as localhost. A page from anywhere whose name is made to point at this machine is, to the
@@ -349,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         lengths = self.headers.get_all("Content-Length") or []
         if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1 or not all(re.fullmatch(r"[0-9]{1,19}", n.strip(" \t")) for n in lengths):
             return self._refuse(400, "a request says how long its body is, once and as a number of bytes (Content-Length): a chunked body is not taken")
+        if self.command in ("GET", "HEAD") and any(int(n) for n in lengths):
+            return self._refuse(400, f"a {self.command} is sent without a body")
         local = getattr(self.server, "local", None)                    # None: not started by serve(), which says
         if not TOKEN and local and not all(self._own(h) for h in self.headers.get_all("Host") or [""]):
             return self._refuse(403, "this server listens on its own machine alone and asks for no token: it answers by address or as localhost, "

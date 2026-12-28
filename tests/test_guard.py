@@ -402,6 +402,41 @@ class TokenTest(unittest.TestCase):
             self.assertNotIn(b" 200 OK\r\nContent-Type: application/json", answer, request)
         self.assertEqual(self.held(), before)
 
+    def test_what_a_request_leaves_behind_is_nobodys_next_request(self):
+        """A reverse proxy sends several people's requests down one connection. A GET may be sent with a body, no
+        route reads one, and what is answered without the token (the page that asks, the way there) kept its
+        connection: the body left behind would be the start of the next request on it, finished by whatever the
+        proxy sends next, which is somebody else's request with their token. A GET with a body is refused, and
+        the connection ends with the answer."""
+        before = self.held()
+        left = b"DELETE /api/tags/kept HTTP/1.1\r\nX-Rest-Of-It: "         # waits for somebody's request to finish it
+        somebody = f"GET /api/tags HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()
+        for method, path in (("GET", "/login"), ("HEAD", "/login"), ("GET", "/login?next=%2Fconfig"), ("GET", "/"), ("HEAD", "/config"), ("GET", "/api/sessions"),
+                             ("GET", "/static/brand/icon.svg"), ("HEAD", "/nothing/there")):
+            for mine in (b"", f"Authorization: Bearer {TOKEN}\r\n".encode()):
+                answer = raw(self.s.port, f"{method} {path} HTTP/1.1\r\nHost: x\r\n".encode() + mine + b"Content-Length: " + str(len(left)).encode() + b"\r\n\r\n" + left + somebody)
+                where = (method, path, bool(mine))
+                self.assertEqual(answer.count(b"HTTP/1.1 "), 1, where)        # one answer: what was left behind was no request
+                self.assertEqual(answer[9:12], b"400", where)
+                self.assertIn(b"Connection: close", answer, where)
+                self.assertEqual(self.held(), before, where)
+        # a length of nothing is no body, and the connection goes on: two requests, two answers
+        answer = raw(self.s.port, b"GET /login HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" + somebody)
+        self.assertEqual([answer[9:12], answer.count(b"HTTP/1.1 ")], [b"200", 2])
+        self.assertIn(b'"kept"', answer)
+        # and every other answer without the token ends its connection, whatever came with the request
+        for request in (b"POST /api/tags HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", b"DELETE /login HTTP/1.1\r\nHost: x\r\n\r\n",
+                        b"POST /login HTTP/1.1\r\nHost: x\r\n\r\n", b"PUT /login HTTP/1.1\r\nHost: x\r\n\r\n", b"OPTIONS /api/tags HTTP/1.1\r\nHost: x\r\n\r\n",
+                        b"POST /login HTTP/1.1\r\nHost: x\r\nOrigin: http://evil.example\r\nContent-Length: 0\r\n\r\n"):
+            answer = raw(self.s.port, request + left + somebody)
+            self.assertEqual(answer.count(b"HTTP/1.1 "), 1, request)
+            self.assertEqual(self.held(), before, request)
+        # the page's own form is read to its end: what follows it is the next request, whole
+        form = b"token=wrong"
+        answer = raw(self.s.port, b"POST /login HTTP/1.1\r\nHost: x\r\nContent-Length: " + str(len(form)).encode() + b"\r\n\r\n" + form + somebody)
+        self.assertEqual([answer[9:12], answer.count(b"HTTP/1.1 ")], [b"401", 2])
+        self.assertEqual(self.held(), before)
+
     def test_the_page_that_asks(self):
         """The token typed into the page is kept as a cookie: one a script cannot read, sent with nothing another
         site asks for, marked for https where the page was reached by it. A wrong one gets the page again; where the

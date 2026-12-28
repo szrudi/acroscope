@@ -13,7 +13,7 @@ An error is `{"error": "..."}`. The status says what kind:
 |---|---|
 | 401 | the server's token is asked for, and the request has none or a wrong one |
 | 404 | what is asked for is not there |
-| 400 | a write with a value that is refused; a body whose end cannot be told (chunked, a `Content-Length` that is no number, two of them) |
+| 400 | a write with a value that is refused; a body whose end cannot be told (chunked, a `Content-Length` that is no number, two of them); a body sent with a `GET` or a `HEAD` |
 | 403 | a write that [another site's page](access.md#a-write-from-another-sites-page) sent; a request [under a name](access.md#under-a-name) to a server on its own machine without a token; `/api/file` for a file outside the cache |
 | 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played, a session in the bin asked to play |
 | 503 | a log is still being decoded: try again shortly |

@@ -89,6 +89,8 @@ write is refused with a 403, with a token or without.
   gets a 401: the cookie does not go along.
 - **A body whose end cannot be told is a 400**, on every route: chunked, a `Content-Length` that is no number, or
   two of them.
+- **So is a body sent with a `GET` or a `HEAD`.** No route reads one, and behind a reverse proxy what is left unread
+  would be taken for the start of the next request, which is somebody else's.
 
 ## Under a name
 
