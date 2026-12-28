@@ -1242,6 +1242,7 @@ async function delMoment(id) {
   const m = S.moments.find(x => x.id === id); if (!m || !confirm(`delete "${m.title}"?`)) return;
   await api(`/api/session/${encodeURIComponent(S.session)}/moment/${id}`, {method: 'DELETE'});
   S.moments = S.moments.filter(x => x.id !== id); if (cur === id) cur = null; if (loopM === id) loopM = null;
+  if (SH && SH.moment === id) closeShare();               // its share panel goes with it: the next moment can get this id
   renderClips(); renderMoments(); renderSugg(); drawStrip();
 }
 // all clips' moments (and ◀◀ ▶▶ across clips): remembered, it is how a session gets skimmed
@@ -1271,6 +1272,7 @@ async function openShare(id) {
   const m = S.moments.find(x => x.id === id); if (!m) return;
   closeEditor(); closeShare();
   if (clip !== m.video) await loadClip(m.video);        // `now` and `this frame` read the playhead: it must be this clip's (#59 review)
+  if (!S.moments.some(x => x.id === id)) return;        // deleted while its clip loaded: no panel for a moment that is gone
   const dur = S.videos.find(x => x.file === m.video)?.duration, ups = sharesOf(id), up = ups[ups.length - 1];
   // with a share up, the panel edits it (the latest, when there are several): filled from what it was made with
   SH = {moment: id, video: m.video, start: m.start, end: m.end, dur, poster: up?.poster ?? null, preview: null, token: up?.token || null};

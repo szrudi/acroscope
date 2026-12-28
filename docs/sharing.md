@@ -55,6 +55,8 @@ Then:
 - `publish` takes that preview as it is (nothing is cut twice) and shows the link to open or copy, and `take down`.
 - With a share up, the panel opens on it, filled as it was made. `update` makes the bundle again under the same link
   (the expiry stays unless changed); `new link` publishes another.
+- Deleting the moment closes its panel: the next moment can get the same id, and the panel must not publish that
+  one under the old title.
 
 A shared moment carries 🔗 in the moments list. The configuration page's **shares** tab lists every share that is up
 (the moment, the clip, the window, until when), opens or copies the link, takes one down, and shows the expired and

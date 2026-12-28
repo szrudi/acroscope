@@ -1644,6 +1644,56 @@ class PlayerTest(unittest.TestCase):
         page.click("#sharebox [data-pad='2']")                                                # another window: its frames are others
         self.assertEqual(page.evaluate(state), ["0:01.5", "0:16.0", None, []])
 
+    def test_share_panel_goes_with_its_moment(self):
+        """A moment deleted while its share panel is open takes the panel with it: the next moment can get the same
+        id, and the panel would publish that one under the old title. Deleting another moment leaves the panel alone."""
+        mine, other = (self.api.tag(self.LONG, "2026-10-08_001.mp4", start, end, title, [])["id"]
+                       for start, end, title in ((3.0, 14.0, "goes"), (5.0, 6.0, "another")))
+        for mid in (mine, other):
+            self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mine}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+
+        def delete(mid):
+            page.once("dialog", lambda d: d.accept())
+            page.click(f"#moments .m[data-id={mid}] [data-del]")
+            page.wait_for_function("id => !S.moments.some(m => m.id === id)", arg=mid)
+        delete(other)
+        self.assertEqual(page.evaluate("() => [SH && SH.moment, $('#sharebox').classList.contains('open')]"), [mine, True])
+        delete(mine)
+        self.assertEqual(page.evaluate("() => [SH, $('#sharebox').classList.contains('open')]"), [None, False])
+        page.evaluate("() => { openEditor({video: clip, start: 7, end: 8, title: '', tags: []}); $('#edTitle').value = 'the next one'; }")
+        page.click("#editor button.primary")
+        page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        self.assertEqual(page.evaluate("() => S.moments.find(m => m.title === 'the next one').id"), mine)   # the id, taken again
+        self.assertEqual(page.evaluate("() => [SH, $('#sharebox').classList.contains('open')]"), [None, False])
+
+    def test_share_panel_stays_shut_for_a_moment_deleted_while_its_clip_loads(self):
+        """⤴ on a moment of another clip loads that clip first, and the panel opens after it. A moment deleted in
+        that wait gets no panel: it would be one for a moment that is gone, there for the next to take its id."""
+        S = "2026-10-16-two"
+        stays = self.api.tag(S, "2026-10-16_001.mp4", 1.0, 2.0, "stays", [])["id"]             # the session keeps a moment: it is this one's id that is looked for
+        mid = self.api.tag(S, "2026-10-16_002.mp4", 3.0, 4.0, "gone meanwhile", [])["id"]
+        for m in (mid, stays):
+            self.addCleanup(self.api.untag, S, m)
+        page = self.open(S)
+        page.evaluate("() => loadClip('2026-10-16_001.mp4')")
+        held = []
+        page.route("**/series?**", lambda route: held.append(route))
+        page.evaluate("id => { window._opening = openShare(id).then(() => 'ended'); }", mid)
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        self.assertEqual(len(held), 1)                                                       # the other clip is on its way, the panel waits for it
+        page.once("dialog", lambda d: d.accept())
+        page.evaluate("id => delMoment(id)", mid)
+        held[0].continue_()
+        page.unroute("**/series?**")
+        self.assertEqual(page.evaluate("() => window._opening"), "ended")
+        self.assertEqual(page.evaluate("() => [clip, SH, $('#sharebox').classList.contains('open')]"), ["2026-10-16_002.mp4", None, False])
+
     def test_share_window_rule_is_the_servers(self):
         """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
         from acroscope import share
