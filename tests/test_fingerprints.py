@@ -439,6 +439,39 @@ class AheadTest(_Clips):
                 self.assertEqual((self.db.batch(batch)["status"], self.rows(batch)), ("done", {"VID0001.mov": came}))
                 self.assertFalse(work.exists())                              # nothing left on the server's side
 
+    def test_a_copy_taken_and_not_noted_goes_before_the_one_noted_under_its_name(self):
+        """Both on the server's side under one name: a copy a run noted and stopped on (taken/), and one pushed over
+        it since, which the next run took and did not get to note (taking/). The retry files the later one, under
+        its own fingerprint: never the first copy under what may be the second's."""
+        d = self.inbox / "pushed"
+        d.mkdir(parents=True)
+        (d / ".done").write_text("")
+        work = self.data / "originals" / ".ingest" / "pushed"
+        first, second = clip("GOOD", 1), clip("GOOD", 2)
+        for folder, data in (("taken", first), ("taking", second)):
+            (work / folder).mkdir(parents=True)
+            (work / folder / "VID0001.mov").write_bytes(data)
+        came = {folder: fingerprints.of(work / folder / "VID0001.mov") for folder in ("taken", "taking")}
+        self.db.set_batch("pushed", status="pending")
+        self.db.note_fingerprint("pushed", "VID0001.mov", came["taken"])
+        self.ingest("pushed")
+        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": came["taking"]}))
+        original = self.data / self.db.load(self.db.batch("pushed")["session"])["videos"][0]["original"]
+        self.assertEqual(fingerprints.of(original), came["taking"])
+        self.assertFalse(work.exists())
+
+    def test_a_clip_taken_and_not_noted_is_still_one_of_its_manifests(self):
+        """A device's batch names its files and their sizes, and the retry counts the clip a run took and did not
+        note among them: it is finished, not refused for a file that is missing."""
+        came = self.stage({"VID0001.mov": "GOOD", "VID0002.mov": "GOOD"})
+        self.hand_in(*came)
+        with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+            self.ingest()
+        self.assertEqual(self.files(self.data / "originals" / ".ingest" / B / "taking"), ["VID0001.mov"])
+        self.db.retry_batch(B)
+        self.ingest()
+        self.assertEqual((self.db.batch(B)["status"], self.rows()), ("done", came))
+
 
 class BinnedTest(unittest.TestCase):
     """What the Bin takes and gives back leaves the fingerprints alone: a session deleted whole (#23) and brought back
