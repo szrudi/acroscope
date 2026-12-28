@@ -8,7 +8,7 @@ import argparse
 import sys
 
 from . import analyse, ingest, match, review, share, sources, store
-from .. import tricks
+from .. import COMMIT, __version__, tricks
 from ..sources import osd, osdprofile
 from ..store import sessions
 from ..config import CACHE_DIR, DATA_DIR, DB_PATH, SERVER_URL
@@ -60,7 +60,8 @@ def parser() -> argparse.ArgumentParser:
     class Version(argparse.Action):   # the store is opened only when asked: `--help` must not create a database
         def __call__(self, parser, ns, values, option_string=None):
             store = f"server {SERVER_URL}" if SERVER_URL else f"sqlite {DB_PATH}"      # named, not opened
-            print(f"acroscope (data {DATA_DIR}, cache {CACHE_DIR}, store {store})"); parser.exit()
+            build = f"{__version__}, commit {COMMIT[:7]}" if COMMIT else __version__
+            print(f"acroscope {build} (data {DATA_DIR}, cache {CACHE_DIR}, store {store})"); parser.exit()
     ap.add_argument("--version", action=Version, nargs=0)
     sp = ap.add_subparsers(dest="cmd", required=True)
 

@@ -171,6 +171,9 @@ has six tabs:
 | **devices** | what may upload through the drop: pair one and read its code, once; revoke one | [The drop](drop.md) |
 | **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back; a deleted session is one line, its clips folded under it | [The Bin](bin.md) |
 
+Under every tab, a line says which build the server is: its version, and the start of its commit when the build
+knows it (see [Which build is running](releases.md#which-build-is-running)).
+
 ### The tags tab
 
 - **Categories and tags** are the moments' tags, each with its colour.

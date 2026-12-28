@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "acroscope"
-version = "0.1.0"
+dynamic = ["version"]
 license = { text = "AGPL-3.0-or-later" }
 description = "Brings each FPV flight's DVR clip and blackbox log together, and keeps them to find, play, tag, measure and share"
 requires-python = ">=3.11"
@@ -20,5 +20,10 @@ acroscope = "acroscope.cli:main"
 [tool.setuptools.packages.find]
 include = ["acroscope*"]
 
+[tool.setuptools.dynamic]
+# written once, in the package (read from the source, not imported)
+version = { attr = "acroscope.__version__" }
+
 [tool.setuptools.package-data]
-acroscope = ["static/*", "static/brand/*", "tricks/*.toml", "sources/osd-profiles.json"]
+# COMMIT: which commit an image is a build of, written by the Dockerfile; not there in a checkout
+acroscope = ["static/*", "static/brand/*", "tricks/*.toml", "sources/osd-profiles.json", "COMMIT"]

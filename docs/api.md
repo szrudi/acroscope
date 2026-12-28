@@ -141,3 +141,9 @@ An error is `{"error": "..."}`. The status says what kind:
 | `GET /api/cli/<job>` | The job, for the client to poll. |
 | `GET /api/file?path=` | A file the command made on the server (a frame, a sheet): the cache only. |
 | `GET /api/store` | Which store the server uses, and its data dir. |
+
+## The server's build
+
+| Route | What it gives |
+|---|---|
+| `GET /api/version` | `{version, commit}`: which acroscope the server is. `commit` is the whole hash, or `null` when the build does not know it (see [Which build is running](releases.md#which-build-is-running)). |

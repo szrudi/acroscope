@@ -4,3 +4,5 @@ __pycache__/
 build/
 dist/
 .env
+# which commit an image is a build of: the Dockerfile writes it, a checkout has none
+acroscope/COMMIT

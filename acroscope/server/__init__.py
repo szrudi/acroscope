@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
 from . import drop, jobs
-from .. import ingest, share, tricks
+from .. import COMMIT, __version__, ingest, share, tricks
 from ..analyse import events, lanes, metrics
 from ..ingest import trash
 from ..match import manual
@@ -360,6 +360,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not p.is_relative_to(CACHE_DIR.resolve()):
                     return self._json({"error": "not a cache file"}, 403)
                 return self._file(p, cache="max-age=86400")
+            if parts == ["api", "version"]:                   # which build this server is; the commit when the build knew it
+                return self._json({"version": __version__, "commit": COMMIT or None})
             if parts[:2] == ["api", "store"]:
                 return self._json({"store": repr(sessions.store()), "data": str(VIDEOS_DIR.parent)})
             if parts == ["api", "tags"]:
