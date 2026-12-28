@@ -646,6 +646,7 @@ class LeftoverTest(_Clips):
         self.assertEqual(sorted(p.name for p in (self.data / "prep" / DEV / B).iterdir()), ["VID0002.mov"])   # what was finished stays
         self.assertTrue((self.cache / "prep" / DEV / B / NAME / "prep.json").exists())
         self.assertFalse((self.data / "prep" / DEV / LATER).exists())       # and an emptied folder goes
+        self.assertEqual(self.db.sessions(), [])                            # nothing read in from outside the scratch
 
     def test_a_preparation_the_server_gave_up_on_leaves_no_link(self):
         f = self.killed()

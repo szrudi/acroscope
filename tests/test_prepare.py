@@ -79,7 +79,8 @@ class _Prep(unittest.TestCase):
                   mock.patch.object(blackbox, "BLACKBOX_DIR", self.blackbox), mock.patch.object(blackbox, "cache", cache),
                   mock.patch.object(orangebox.Parser, "load", staticmethod(_Parser)),
                   mock.patch.object(orangebox.reader, "Reader", lambda path: mock.Mock(log_count=2)),
-                  mock.patch.object(sessions, "_store", self.db), mock.patch.object(sessions, "SERVER_URL", "")):
+                  mock.patch.object(sessions, "_store", self.db), mock.patch.object(sessions, "SERVER_URL", ""),
+                  mock.patch.object(sessions, "VIDEOS_DIR", self.data / "videos")):                # a start of the server reads session files in
             p.start()
             self.addCleanup(p.stop)
 
