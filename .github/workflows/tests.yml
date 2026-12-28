@@ -68,3 +68,18 @@ jobs:
 
   image:
     uses: ./.github/workflows/_image-smoke.yml
+
+  cut:
+    name: the no-signal cut on Ubuntu's ffmpeg
+    # A checkout runs on whatever ffmpeg its machine has, and Ubuntu's 8.0.1 cuts no sound with `aselect`: the cut is
+    # held to that one as well as to the image's.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      ACROSCOPE_URL: ""
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      # orangebox 0.5.0's wheel fails after installing (the Dockerfile says more)
+      - run: python3 -m venv .venv && { .venv/bin/pip -q install --no-deps orangebox==0.5.0 || .venv/bin/python -c "import orangebox"; }
+      - run: .venv/bin/python -m unittest tests.test_ingest.CutTest
