@@ -848,6 +848,37 @@ class CleanupTest(_Prep):
         self.assertTrue(kept.is_dir())
         self.assertEqual(len(self.tree(self.prep())), 5)
 
+    def test_the_housekeeping_follows_no_link(self):
+        """A link under prep/ is no folder of the sweep's: what it leads to stays, whatever the link is called. Under a
+        device's own folder a link by a gone batch's name goes, itself and nothing behind it."""
+        gone = "20261011-090000-zz99"
+        elsewhere = self.data / "elsewhere"
+        for d in (elsewhere / gone / NAME, elsewhere / "2026-10-04-motor-jitter-testing"):
+            d.mkdir(parents=True)
+            (d / "kept.bin").write_bytes(b"someone's")
+        before = self.tree(elsewhere)
+        prep = self.cache / "prep"
+        (prep / DEV).mkdir(parents=True)
+        (prep / OTHER).symlink_to(elsewhere)                                 # by a device's name
+        (prep / "elsewhere").symlink_to(elsewhere)                           # and by none
+        (prep / DEV / gone).symlink_to(elsewhere / gone)                     # by a batch's name, in a device's own folder
+        self.assertEqual(drop.expire(log=lambda m: None), [])
+        self.assertEqual(self.tree(elsewhere), before)
+        self.assertEqual(sorted(p.name for p in prep.iterdir()), [OTHER, "elsewhere"])   # the device's folder went with its last
+
+    def test_the_housekeeping_takes_only_what_is_named_as_its_own(self):
+        """prep/<device>/<batch>/, real folders, by the names a device and a batch have: anything else under prep/
+        is not known to be the sweep's, and stays."""
+        gone = "20261011-090000-zz99"
+        prep = self.cache / "prep"
+        for d in (prep / "not-a-device" / gone / NAME, prep / DEV / "not-a-batch" / NAME, prep / DEV / gone / NAME):
+            d.mkdir(parents=True)
+        (prep / OTHER / gone).parent.mkdir()
+        (prep / OTHER / gone).write_text("a file by a gone batch's name")
+        drop.expire(log=lambda m: None)
+        self.assertEqual(self.tree(prep), [DEV, f"{DEV}/not-a-batch", f"{DEV}/not-a-batch/{NAME}",
+                                           "not-a-device", f"not-a-device/{gone}", f"not-a-device/{gone}/{NAME}"])
+
 
 class BackgroundTest(_Prep):
     """The server's turn: one staged log decoded in a child, after the batches that are complete."""

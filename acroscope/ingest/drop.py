@@ -607,12 +607,25 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
 
 def _sweep() -> None:
     """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
-    whose ingest failed before it got to its logs and that was removed since, one a crash left."""
+    whose ingest failed before it got to its logs and that was removed since, one a crash left.
+
+    Only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders are gone into: a link
+    is never followed (a listing of one is its target's), and what is named otherwise is not known to be this
+    one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
     for dev in _listed(CACHE_DIR / "prep"):
+        if not DEVICE_RE.fullmatch(dev.name) or not dev.is_dir(follow_symlinks=False):
+            continue
         for b in _listed(dev):
             # the staging first: a commit moves a batch into the inbox before its staging goes
-            if not (DROP_DIR / dev.name / b.name).is_dir() and not os.path.lexists(ingest.INBOX_DIR / b.name):
+            if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
+                continue
+            if b.is_dir(follow_symlinks=False):
                 shutil.rmtree(b, ignore_errors=True)
+            else:
+                try:
+                    b.unlink()
+                except OSError:
+                    pass
         _prune(dev)
 
 
