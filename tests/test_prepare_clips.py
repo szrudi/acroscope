@@ -487,6 +487,20 @@ class TakeTest(_Clips):
         self.ingest()
         self.assertEqual((self.outcome()["status"], self.tree(self.data / "trash"), len(self.compressed)), (("done", None), [], 1))
 
+    def test_with_the_clips_switched_off_none_that_was_prepared_before_is_taken(self):
+        """The switch is for when prepared clips are in doubt, too: one prepared before it was set is left, and
+        ingest compresses the clip. It goes with the batch like the rest."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        prepare.prepare(DEV, B, "VID0001.mov")
+        with mock.patch.object(prepare, "PREP_CLIPS", False):
+            self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+            self.assertEqual(self.tree(self.data / "out"), [])
+            self.hand_in("VID0001.mov")
+            del self.compressed[:]
+            self.ingest()
+        self.assertEqual((len(self.compressed), self.outcome()["status"], self.tree(self.data / "prep"), self.aside()), (1, ("done", None), [], []))
+        self.assertNotIn(f"{B}: 2026-10-11_001: prepared ahead", self.said)
+
     def test_only_what_was_prepared_is_taken(self):
         ahead, plain = self.both(clip("GOOD", 1), clip("GOOD", 2), clip("GOOD", 3), prepared=["VID0002.mov"])
         self.assertEqual(ahead, plain)
@@ -952,8 +966,18 @@ class CommandClipTest(_Clips):
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "error": why}])
         self.assertEqual(err.getvalue(), f"prepare {B}/VID0001.mov: {why}\n")
 
+    def test_the_stack_can_set_the_switch(self):
+        """The container gets the variables its compose file lists and no other. Unset there it arrives empty, which
+        is "on"."""
+        compose = (Path(__file__).resolve().parent.parent / "compose.yaml").read_text()
+        self.assertIn("      ACROSCOPE_PREP_CLIPS: ${ACROSCOPE_PREP_CLIPS:-}\n", compose)
+
     def test_the_switch_is_read_from_the_environment(self):
-        for value, want in ((None, "True"), ("0", "False"), (" 0 ", "False"), ("1", "True"), ("", "True")):
+        """Off is what it is for: a value that is not plainly "on" switches the clips off, so a word nobody thought of
+        (`false`, `off`, `00`) does not leave them on without a word."""
+        for value, want in ((None, "True"), ("0", "False"), (" 0 ", "False"), ("1", "True"), ("", "True"), ("  ", "True"), ("true", "True"), ("ON", "True"),
+                            ("yes", "True"), ("false", "False"), ("off", "False"), ("no", "False"), ("00", "False"), ("False", "False"), ("2", "False"),
+                            ("disabled", "False")):
             with self.subTest(value=value):
                 env = {k: v for k, v in os.environ.items() if k != "ACROSCOPE_PREP_CLIPS"} | ({} if value is None else {"ACROSCOPE_PREP_CLIPS": value})
                 r = subprocess.run([sys.executable, "-c", "from acroscope.config import PREP_CLIPS; print(PREP_CLIPS)"], env=env, capture_output=True, text=True)

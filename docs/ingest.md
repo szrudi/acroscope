@@ -299,6 +299,8 @@ What bounds it:
 - The command run by hand has no ceiling: the ceiling is there for the turn's time.
 - **No limit on a clip's size** beyond its time and its room: ingest has none on what it compresses either.
 - **A switch.** `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Logs are still decoded ahead.
+- With the switch off, a clip prepared before it was set is not taken either: ingest compresses it, and what was
+  prepared goes with its batch.
 
 What it rests on:
 

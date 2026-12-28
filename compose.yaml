@@ -28,6 +28,8 @@ services:
       ACROSCOPE_DROP_MIN_FREE: ${ACROSCOPE_DROP_MIN_FREE:-}
       # bytes the cache's disk keeps free of what is decoded of a staged log before its commit (#112; unset: 1 GB)
       ACROSCOPE_PREP_MIN_FREE: ${ACROSCOPE_PREP_MIN_FREE:-}
+      # 0: no staged clip is prepared before its commit, and none prepared before is taken (unset: clips are prepared)
+      ACROSCOPE_PREP_CLIPS: ${ACROSCOPE_PREP_CLIPS:-}
   shares:
     # the shares dir as a static site (#57), read-only, on :8071: what a public vhost on a domain of its own proxies
     # to (that vhost is the host's, outside this repo). It is the only thing a share's visitor reaches; the acroscope

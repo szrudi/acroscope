@@ -125,7 +125,7 @@ All of them are environment variables.
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
 | `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files | 5 GB |
 | `ACROSCOPE_PREP_MIN_FREE` | bytes the cache's disk keeps free of what is decoded of a log [before a commit](ingest.md#before-the-commit) | 1 GB |
-| `ACROSCOPE_PREP_CLIPS` | `0`: no clip is prepared before its commit (logs still are) | clips are prepared |
+| `ACROSCOPE_PREP_CLIPS` | `0`: no clip is prepared before its commit, and none prepared before is taken (logs still are). Any value but `1`, `true`, `on`, `yes` or none switches it off | clips are prepared |
 | `ACROSCOPE_SHARES` | the folder the share bundles are written to | `shares/` in the data dir |
 | `ACROSCOPE_SHARE_URL` | the public base URL a share's link is printed with | `share` prints no link |
 | `ACROSCOPE_SHARE_PUSH` | a command run after a bundle is rendered ([Where a share is served](sharing.md#where-a-share-is-served)) | nothing is pushed |

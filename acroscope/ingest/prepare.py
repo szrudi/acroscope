@@ -245,12 +245,14 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
     That a clip cannot be read is never taken from here: ffprobe says so too when the server is short of memory
     or of file handles, and from a cache that word would stand for days. Ingest's own look is milliseconds.
 
+    With the clips switched off (PREP_CLIPS) none is taken, one prepared before that neither.
+
     Whether a clip is short is ingest's to say as it runs (ingest.SHORT_CLIP). One that is, was rebuilt, and whose
     rebuild is to go into the trash in its place is not taken: no rebuild is kept here. One that is kept and has no
     encode here (prepared when it counted as short) is not taken either."""
     folder = drop.prep(device, batch, name)
     rec = _record(folder)
-    if not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.file_stamp(taken), name).items()):
+    if not PREP_CLIPS or not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.file_stamp(taken), name).items()):
         return None
     if "broken" in rec:
         return None
