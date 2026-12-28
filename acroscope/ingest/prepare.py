@@ -254,7 +254,9 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
     seen = {"length": float(rec["length"]), "repair": None if rec["repair"] is None else str(rec["repair"])}
     if seen["length"] < ingest.SHORT_CLIP:
         return None if seen["repair"] else seen
-    made = folder / intake.plain_name(rec.get("clip") or "")
+    if not rec.get("clip"):                                             # kept by now, prepared when it counted as short
+        return None
+    made = folder / intake.plain_name(str(rec["clip"]))
     if rec.get("osd") != osd.stamp(fresh=True) or made.is_symlink() or not made.is_file():
         return None
     if made.stat().st_size != rec.get("size"):                          # not all of it reached the disk (the host went down

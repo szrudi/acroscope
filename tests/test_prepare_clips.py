@@ -125,6 +125,11 @@ class _Clips(_Prep):
     def ingest(self, batch: str = B) -> dict:
         return ingest.process_batch(batch, log=self.said.append)
 
+    def aside(self) -> list[str]:
+        """The lines ingest said of what was prepared going wrong: `ahead` takes every exception there for one, so
+        a batch that comes out right says nothing of a `take` that raised for every clip."""
+        return [line for line in self.said if "left aside" in line]
+
     def outcome(self, batch: str = B) -> dict:
         """What a batch became, as far as it does not depend on the ids and numbers given: its clips' rows in card
         order, what went to the trash and why, the batch's own record, the files that are there."""
@@ -408,6 +413,7 @@ class TakeTest(_Clips):
             self.ingest(batch)
             if ahead:
                 self.at_ingest = (list(self.compressed), list(self.probed), list(self.clocked), list(self.rebuilt))
+        self.assertEqual(self.aside(), [])                                  # nothing went wrong with what was prepared, or with none
         return self.outcome(B), self.outcome(LATER)
 
     def test_ingest_takes_what_was_prepared(self):
@@ -514,13 +520,13 @@ class TakeTest(_Clips):
         made.symlink_to(elsewhere)                                          # a link where the encode should be
         self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
         made.unlink()
-        for bad in ("../../../../videos/x.mp4", "", None, 7):
+        for bad in ("", None, 7, "gone.mp4"):                               # no encode here: nothing to take, and nothing wrong
             with self.subTest(clip=bad):
                 (self.clip_prep() / "prep.json").write_text(json.dumps(rec | {"clip": bad}))
-                try:
-                    self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
-                except (ValueError, TypeError):
-                    pass                                                    # ingest takes that for nothing prepared too
+                self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        (self.clip_prep() / "prep.json").write_text(json.dumps(rec | {"clip": "../../../../videos/x.mp4"}))
+        with self.assertRaises(ValueError):                                 # a record nothing here wrote: ingest says so, and compresses
+            prepare.take(DEV, B, "VID0001.mov", f, self.data / "out")
         self.assertEqual((self.tree(self.data / "out"), elsewhere.read_bytes()), ([], encode_of_another))   # and nothing was moved
 
     def test_an_encode_that_is_not_all_there_is_not_taken(self):
@@ -571,6 +577,7 @@ class TakeTest(_Clips):
         with mock.patch.object(ingest, "SHORT_CLIP", 4.0):
             self.ingest(LATER)
         self.assertEqual(([p.name for p in self.compressed], len(self.db.load("2026-10-12-park")["videos"])), (["VID0003.mov"], 1))
+        self.assertEqual(self.aside(), [])                                  # no encode of it here is nothing gone wrong
 
     def test_nothing_about_what_was_prepared_fails_a_batch(self):
         for i, step in enumerate(("settle", "take", "clear")):
@@ -584,7 +591,7 @@ class TakeTest(_Clips):
                     self.ingest(batch)
                 row = self.db.batch(batch)
                 self.assertEqual((row["status"], row["error"], row["result"]["clips"]), ("done", None, [f"2026-10-11_00{i + 1}"]))
-                self.assertIn(f"{batch}: what was prepared is left aside: RuntimeError: the disk is gone", self.said)
+                self.assertEqual(self.aside(), [f"{batch}: what was prepared is left aside: RuntimeError: the disk is gone"])
                 self.assertEqual(len(self.compressed), 1 if step == "take" else 0)
 
     def test_a_retry_takes_what_the_failed_run_left_prepared(self):
@@ -1007,6 +1014,7 @@ drop.commit({self.DEVICE!r}, {batch!r}, {{"files": {{n: (src / n).stat().st_size
         self.assertEqual(ahead["left"], [])
         # with it, ingest compressed nothing; without, both clips
         self.assertEqual((said_ahead.count("prepared ahead"), said_plain.count("prepared ahead")), (2, 0))
+        self.assertNotIn("left aside", said_ahead + said_plain)             # and nothing went wrong with what was prepared, or with none
 
 
 if __name__ == "__main__":
