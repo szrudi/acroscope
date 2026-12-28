@@ -36,14 +36,16 @@ import org.acroscope.companion.core.Stops
 import org.acroscope.companion.core.UploadResult
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What starts a collect and an upload so that they go on when the screen is left. */
 interface Runner {
     /** Collect what is there: the quad's log, and the clips of the card under `tree` when there is one. */
     fun collect(tree: Uri?)
     fun upload()
-    /** An upload by itself, as soon as the phone is on a network that costs nothing. */
-    fun auto()
+    /** An upload by itself, as soon as the phone is on a network that costs nothing. `anew`: a new job in the place
+     *  of the one there is, which ends with that; that one asks for it, when the phone does not hold the app for it. */
+    fun auto(anew: Boolean = false)
     /** A look, in a while, at how the server is doing with what was handed in. */
     fun follow()
 }
@@ -62,8 +64,10 @@ class WorkRunner(private val context: Context) : Runner {
 
     // Both survive the app being closed and the phone restarting: WorkManager keeps them. KEEP: asking again while
     // one waits (for the network, or for its next try) changes nothing, so its backing off is not started over.
-    override fun auto() {
-        WorkManager.getInstance(context).enqueueUniqueWork(AUTO, ExistingWorkPolicy.KEEP,
+    // `anew` is REPLACE: the one there is ends, whatever it then answers, and the phone gets a new job to start, as
+    // it starts any, and to hold the app for.
+    override fun auto(anew: Boolean) {
+        WorkManager.getInstance(context).enqueueUniqueWork(AUTO, if (anew) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<AutoUploadWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build())
@@ -106,6 +110,9 @@ private const val SHOW_MS = 3000L
 /** How long a job that asked for the foreground waits to see itself in it, and how often it looks meanwhile. */
 private const val GIVEN_MS = 2000L
 private const val LOOK_MS = 50L
+/** How often a job looks whether the phone holds the app for it, and how long after its start it first does: well
+ *  inside the ten seconds the phone leaves an app it holds for nothing. */
+private const val HELD_MS = 2000L
 private const val UPLOADING = "Uploading to acroscope"
 
 /**
@@ -129,11 +136,21 @@ private const val UPLOADING = "Uploading to acroscope"
  * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
  * background until the app was in front: after such a stop none asks either.
  *
+ * A job runs in the app's process, and an app the phone holds for nothing (no job of the phone's own in it, no
+ * foreground, no screen) it stops within seconds, with what runs in it and without a word. WorkManager can leave a
+ * job so: in an app the phone starts for a job after a swipe ended the last one, it takes the swipe for a force
+ * stop, schedules its jobs again, and ends up giving back the phone's job while the work runs on. So a job looks
+ * every [HELD_MS] whether the phone holds the app ([Graph.held]), says so once when it does not, and from then on
+ * tells `run` so, which may stop (the upload by itself does, and starts itself anew). Not at its start: WorkManager
+ * also starts a job in the app a moment before the phone's own job for it is there, and the one it gives back it
+ * gives back a moment after.
+ *
  * The activity log hears of the job as `what`: that it started (which try, the screen there or away), whether the
- * phone let it into the foreground, and why the phone stopped it. This is what no screen shows.
+ * phone let it into the foreground, that the phone does not hold the app for it, and why the phone stopped it. This
+ * is what no screen shows.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
-private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: () -> T): T {
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: (lost: () -> Boolean) -> T): T {
     val manager = applicationContext.getSystemService(NotificationManager::class.java)
     val graph = applicationContext.graph
     val session = graph.session
@@ -171,7 +188,13 @@ private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, wha
         return withContext(Dispatchers.IO) {
             val asking = if (atStart || given) null else launch { there.first { it }; ask(shown.first().takeIf { it is Work.Running } ?: first) }
             val posting = launch { shown.sample(SHOW_MS).collect { if (it is Work.Running) manager.notify(id, notification(applicationContext, title, it)) } }
-            try { run() } finally { posting.cancel(); asking?.cancel() }
+            val lost = AtomicBoolean()
+            val looking = launch {
+                do delay(HELD_MS) while (graph.held())
+                lost.set(true)
+                log.say("$what: the phone does not hold the app for this job, and stops such an app within seconds")
+            }
+            try { run(lost::get) } finally { posting.cancel(); asking?.cancel(); looking.cancel() }
         }
     } finally {
         manager.cancel(id)                      // the ongoing one, posted by hand while the job is not in the foreground; a job stopped ends here too
@@ -214,15 +237,26 @@ class UploadWorker(context: Context, params: WorkerParameters) : Job(context, pa
  * notification: in the foreground once the screen is there, or from its start where the phone lets the app run in
  * the background, an ordinary job otherwise (a run in a pocket is then one from start to end); a run the phone cuts
  * short, or one that finds no server (not at home), is tried again later with what went up kept; what only the pilot
- * can put right is said in a notification and not tried again.
+ * can put right is said in a notification and not tried again. A run the phone does not hold the app for sends
+ * nothing more and puts a new job in its place, which the phone starts and holds the app for: once since the app
+ * started, tried again later like the others after that.
  */
 class AutoUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val g = applicationContext.graph
         if (!Auto.wanted(g.store.now)) return Result.success()                  // before the foreground: no notification for nothing
-        val result = inForeground<UploadResult?>(UPLOAD, UPLOADING, "upload by itself", Work.Running("connecting", 0, 0), g.session.upload, refused = { null }) { g.session.uploadNow { isStopped } }
-            ?: return Result.retry()
+        var alone = false                                                       // the phone was seen not to hold the app for this run
+        val result = inForeground<UploadResult?>(UPLOAD, UPLOADING, "upload by itself", Work.Running("connecting", 0, 0), g.session.upload, refused = { null }) { lost ->
+            g.session.uploadNow { isStopped || lost() }.also { alone = lost() }
+        } ?: return Result.retry()
         val next = Auto.next(result)
+        if (alone && next == Next.LATER) {
+            if (g.session.anew()) {
+                g.log.say("upload by itself: started anew as a new job")
+                g.runner.auto(anew = true)
+            } else g.log.say("upload by itself: not started anew a second time since the app started, to be tried again later")
+            return Result.retry()                                               // what stands if the new job did not take this one's place
+        }
         g.log.say("upload by itself: " + when (next) { Next.LATER -> "to be tried again later"; Next.DONE -> "done"; Next.PILOT -> "left for the pilot to put right" })
         return when (next) {
             Next.LATER -> Result.retry()

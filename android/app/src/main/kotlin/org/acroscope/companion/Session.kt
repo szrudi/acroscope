@@ -30,6 +30,7 @@ import org.acroscope.companion.core.Seen
 import org.acroscope.companion.core.UploadResult
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -131,6 +132,11 @@ class Session(private val g: Graph) {
     var refused: Boolean
         get() = g.store.now.foregroundRefused
         set(no) { g.store.update { it.copy(foregroundRefused = no) } }
+    /** The upload by itself has put a new job in its place since the app started ([Runner.auto]), as one the phone
+     *  did not hold the app for. Once: a phone that holds the new one no better would send it round. */
+    private val anew = AtomicBoolean()
+    /** Whether the upload by itself may start itself anew: the first time it asks since the app started. */
+    fun anew(): Boolean = anew.compareAndSet(false, true)
     /** The screen was left and has not come back: nothing keeps the quad's line from another app. */
     @Volatile private var away = false
     private var watching: Job? = null
