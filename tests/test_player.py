@@ -1563,6 +1563,41 @@ class PlayerTest(unittest.TestCase):
         page.click("#shState [data-down]")
         page.wait_for_function("() => !document.querySelector('#shState [data-down]')", timeout=20000)
 
+    def test_share_window_follows_its_moment_when_edited(self):
+        """A moment edited while its share panel is open: the window stays what it was and is no longer lit as the
+        moment's, and a tap gives the moment as it is now; a picked preview image stays, the window being the same.
+        Another moment's edit changes nothing in the panel."""
+        a, b = (self.api.tag(self.LONG, "2026-10-08_001.mp4", start, end, title, [])["id"]
+                for start, end, title in ((3.0, 14.0, "edited"), (5.0, 6.0, "another")))
+        for mid in (a, b):
+            self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+
+        def edit(mid, start, end):
+            page.click(f"#moments .m[data-id={mid}] [data-edit]")
+            page.fill("#edIn", start)
+            page.fill("#edOut", end)
+            page.click("#editor button.primary")
+            page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        edit(b, "0:05.0", "0:06.5")                                                          # no panel open: a save has none to tell (a script error fails the test)
+        page.click(f"#moments .m[data-id={a}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:03.0", "0:14.0", "0"])
+        edit(b, "0:05.0", "0:07.0")
+        page.click("#sharebox [data-pad='2']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:01.0", "0:16.0", "2"])              # its own moment's, inside the clip
+        page.click("#sharebox [data-pad='0']")
+        page.click("#shThumbs img >> nth=1")
+        picked = page.evaluate("() => SH.poster")
+        self.assertIsNotNone(picked)
+        edit(a, "0:04.5", "0:15.5")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:03.0", "0:14.0", ""])               # what it was, which is not the moment any more
+        self.assertEqual(page.evaluate("() => SH.poster"), picked)
+        page.click("#sharebox [data-pad='0']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.5", "0:15.5", "0"])
+        page.click("#sharebox [data-pad='2']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:02.5", "0:16.0", "2"])
+
     def test_share_window_rule_is_the_servers(self):
         """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
         from acroscope import share

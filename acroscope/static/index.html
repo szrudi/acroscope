@@ -1236,6 +1236,7 @@ async function saveMoment() {
   if (m.error) { alert(m.error); return; }
   S.moments = [...S.moments.filter(x => x.id !== m.id), m].sort((a, b) => a.video.localeCompare(b.video) || a.start - b.start);
   cur = m.id; closeEditor(); renderClips(); renderMoments(); renderSugg(); drawStrip();
+  if (SH && SH.moment === m.id) { SH.start = m.start; SH.end = m.end; renderThumbs(); }   // its share panel is open: `as marked` is the moment as it is now
 }
 async function delMoment(id) {
   const m = S.moments.find(x => x.id === id); if (!m || !confirm(`delete "${m.title}"?`)) return;
