@@ -234,6 +234,8 @@ device's word for when the batch began, not when it arrived.
   `prepared ahead`, and its progress shows `prepared` for that clip.
 - Whether a clip is too short is ingest's to say when it runs. A short clip that was rebuilt is rebuilt again by
   ingest (a second's work): no rebuild is kept ahead.
+- That a clip cannot be read is never taken from what was prepared. ffprobe says so too when the server is short
+  of memory or of file handles, so ingest looks at that clip itself.
 - Anything else is done by ingest as ever: a clip sent again since, one prepared with other numbers or layouts, a
   preparation that failed or was cut short, a record whose encode is gone.
 

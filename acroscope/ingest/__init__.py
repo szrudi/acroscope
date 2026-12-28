@@ -512,7 +512,8 @@ def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, 
     trash. One ffprobe cannot read is rebuilt when it is a recording that never finished, and set aside into broken/
     with what ffprobe said when it cannot be; one under SHORT_CLIP seconds goes into short/ (a rebuilt one as
     rebuilt: it plays there and can come back, the DVR's bytes go). `seen`: the look at it, when that was taken
-    ahead (prepare.take: never of a rebuilt clip that is short, so there is no rebuild to put in its place)."""
+    ahead (prepare.take: never of a rebuilt clip that is short, so there is no rebuild to put in its place, and
+    never of one that cannot be read)."""
     use = taken
     if seen is None:
         seen = _look(taken, source, work / "repaired" / source)

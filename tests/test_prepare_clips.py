@@ -276,6 +276,24 @@ class PrepareClipTest(_Clips):
         self.assertNotIn("error", rec)                                      # a verdict, not a preparation that failed
         self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
         self.assertEqual(self.compressed, [])
+        self.assertEqual(prepare.waiting(), [])                             # looked at once: it does not wait again
+
+    def test_a_rebuild_that_failed_for_the_servers_reasons_is_no_word_on_the_clip(self):
+        """ffmpeg killed, or the disk full, while a recording is rebuilt says nothing of the recording. Ahead that is
+        a preparation that failed, never the verdict "cannot be read"; at ingest it fails the batch for its retry,
+        and nothing goes to the trash."""
+        f = self.put("VID0001.mov", clip("UNFN"))
+
+        def killed(src, dst):
+            raise video.Failed(-9, ["ffmpeg"], "", "")
+        with mock.patch.object(repair, "rebuild", killed):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+            self.assertEqual(("broken" in rec, rec["error"][:7]), (False, "Failed:"))
+            self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+            self.hand_in("VID0001.mov")
+            with self.assertRaises(video.Failed):
+                self.ingest()
+        self.assertEqual((self.db.batch(B)["status"], self.tree(self.data / "trash"), notes(self.db, B)), ("failed", [], {}))
 
     def test_an_unfinished_recording_is_rebuilt_and_its_rebuild_compressed(self):
         self.put("VID0001.mov", clip("UNFN"))
@@ -448,9 +466,26 @@ class TakeTest(_Clips):
         self.assertEqual(ahead["result"], {"clips": 4, "logs": [], "short": ["VID0002.mov", "VID0006.mov"], "broken": ["VID0004.mov"],
                                            "repaired": ["VID0003.mov", "VID0006.mov"]})
         self.assertEqual([len(v["reading"]) for v in ahead["clips"]], [1, 1, 0, 1])          # a re-timed clip's reading is of a file that is no more
-        # and of the work, only an unfinished short clip's rebuild was left to ingest (a second or two)
+        # and of the work, two looks were left to ingest: at the clip that cannot be read (that word is never taken
+        # from what was prepared) and at the unfinished short one, whose rebuild is not kept ahead (a second or two)
         compressed, probed, clocked, rebuilt = self.at_ingest
-        self.assertEqual((compressed, clocked, [p.name for p in rebuilt], [p.name for p in probed]), ([], [], ["VID0006.mov"], ["VID0006.mov"]))
+        self.assertEqual((compressed, clocked, [p.name for p in rebuilt], [p.name for p in probed]),
+                         ([], [], ["VID0004.mov", "VID0006.mov"], ["VID0004.mov", "VID0006.mov"]))
+
+    def test_that_a_clip_cannot_be_read_is_never_taken_from_what_was_prepared(self):
+        """ffprobe ending above 0 for the server's own reasons (no memory, no file handles, while an encode runs
+        beside it) reads as "cannot be read". Taken from here that word would stand for days and send a good clip to
+        the trash; ingest's own look is milliseconds."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+
+        def no_memory(path, cached_only=False):
+            raise video.Unreadable(1, ["ffprobe", str(path)], "", f"{path}: Cannot allocate memory")
+        with mock.patch.object(video, "probe", no_memory):
+            self.assertIn("Cannot allocate memory", prepare.prepare(DEV, B, "VID0001.mov")["broken"])
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        self.hand_in("VID0001.mov")
+        self.ingest()
+        self.assertEqual((self.outcome()["status"], self.tree(self.data / "trash"), len(self.compressed)), (("done", None), [], 1))
 
     def test_only_what_was_prepared_is_taken(self):
         ahead, plain = self.both(clip("GOOD", 1), clip("GOOD", 2), clip("GOOD", 3), prepared=["VID0002.mov"])

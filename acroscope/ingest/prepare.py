@@ -237,10 +237,13 @@ def adopt(device: str, batch: str, name: str, dst: Path) -> bool:
 
 def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | None:
     """Ingest took the batch's clip `name` to `taken`. When that very file was prepared, as it would be prepared
-    now: what ingest would have found of it, {error} or {length, repair}; and for a clip that is kept its encode,
-    moved into `out` (`clip`: where it is now; `read`: where it was when its clock was read, which is what its
-    reading is filed under) with what ingest._encoded said of it. None, and nothing moved, otherwise: ingest
-    then looks and compresses itself.
+    now: what ingest would have found of it, {length, repair}; and for a clip that is kept its encode, moved into
+    `out` (`clip`: where it is now; `read`: where it was when its clock was read, which is what its reading is
+    filed under) with what ingest._encoded said of it. None, and nothing moved, otherwise: ingest then looks and
+    compresses itself.
+
+    That a clip cannot be read is never taken from here: ffprobe says so too when the server is short of memory
+    or of file handles, and from a cache that word would stand for days. Ingest's own look is milliseconds.
 
     Whether a clip is short is ingest's to say as it runs (ingest.SHORT_CLIP). One that is, was rebuilt, and whose
     rebuild is to go into the trash in its place is not taken: no rebuild is kept here. One that is kept and has no
@@ -250,7 +253,7 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
     if not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.file_stamp(taken), name).items()):
         return None
     if "broken" in rec:
-        return {"error": str(rec["broken"])}
+        return None
     seen = {"length": float(rec["length"]), "repair": None if rec["repair"] is None else str(rec["repair"])}
     if seen["length"] < ingest.SHORT_CLIP:
         return None if seen["repair"] else seen
