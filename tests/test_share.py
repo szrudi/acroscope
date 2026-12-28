@@ -5,6 +5,7 @@ one HTML file that names nothing and fetches nothing), the push and revoke hooks
 the command through a server as the CLI on another machine runs it. The clip is made with ffmpeg, the arm is a
 fake in the cache (sticks only)."""
 import array
+import hashlib
 import json
 import os
 import re
@@ -420,7 +421,46 @@ class ShareTest(unittest.TestCase):
         self.assertIn(">second<", (self.root / "shares" / s["token"] / "index.html").read_text())
         err = self.share("m01", "--update", "z" * 24, ok=False)
         self.assertIn("no such share", err)
+        self.assertIn("not a share", self.share("m01", "--update", "../" + "z" * 21, ok=False))
         cli(self.env, "unshare", s["token"])
+
+    def test_an_update_stays_with_the_shares_own_moment(self):
+        """`--update` edits the share it names, and that share is of one moment: its session, its clip and its id as
+        the row has them. Another moment under the token, or the same id in another session, is refused, both of
+        them said, before anything is cut or written. A session under its new name is still the share's own."""
+        other, new = "2026-10-04-update-elsewhere", "2026-10-04-update-renamed"       # its clip under the same file name, its moment under the same id
+        (self.root / "data" / "videos" / other).mkdir()
+        make_clip(self.root / "data" / "videos" / other / CLIP, 8)
+        self.assertEqual(cli(self.env, "refresh", other).returncode, 0)
+        self.assertEqual(json.loads(cli(self.env, "tag", other, "001", "3", "4", "elsewhere").stdout)["id"], "m01")
+        tok = self.share("m01", "--text", "first")["token"]
+        self.addCleanup(cli, self.env, "unshare", tok)
+        d = self.root / "shares" / tok
+        state = lambda: ({x.name: (x.stat().st_mtime_ns, hashlib.sha256(x.read_bytes()).hexdigest()) for x in d.iterdir()},   # a digest: a diff of two clips takes minutes
+                         next(r for r in json.loads(cli(self.env, "shares", "--json").stdout) if r["token"] == tok))
+        was = state()
+        for session, moment, said in ((SESSION, "m02", f"m02 in {SESSION}"), (other, "m01", f"m01 in {other}")):
+            with self.subTest(session=session, moment=moment):
+                r = cli(self.env, "share", session, moment, "--no-sticks", "--text", "not this one", "--update", tok)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(f"a share of m01 in {SESSION}", r.stderr)
+                self.assertIn(said, r.stderr)
+                self.assertEqual(state(), was)
+                self.assertEqual(list((self.root / "shares").glob(".staging/*")), [])
+        theirs = json.loads(cli(self.env, "share", other, "m01", "--no-sticks").stdout)["token"]
+        self.addCleanup(cli, self.env, "unshare", theirs)
+        self.assertEqual(cli(self.env, "session", "rename", other, new).returncode, 0)
+        r = cli(self.env, "share", new, "m01", "--no-sticks", "--update", theirs, "--text", "after the rename")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([json.loads(r.stdout)[k] for k in ("token", "session", "moment", "text")], [theirs, new, "m01", "after the rename"])
+        # the moment put on another clip under its id: the share is of the clip it was cut from, and the refusal names the clips
+        make_clip(self.root / "data" / "videos" / new / "2026-10-04_002.mp4", 8)
+        self.assertEqual(cli(self.env, "refresh", new).returncode, 0)
+        self.assertEqual(cli(self.env, "tag", new, "002", "3", "4", "elsewhere", "--id", "m01").returncode, 0)
+        r = cli(self.env, "share", new, "m01", "--no-sticks", "--update", theirs)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"a share of m01 on {CLIP} in {new}, not of m01 on 2026-10-04_002.mp4 in {new}", r.stderr)
 
     def test_revoke(self):
         s = self.share("m01")

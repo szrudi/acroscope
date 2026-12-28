@@ -1410,6 +1410,11 @@ class PlayerTest(unittest.TestCase):
         q = f"?session={session}" if session else "?all=1"
         return json.loads(urllib.request.urlopen(f"{self.url}/api/shares{q}").read())["shares"]
 
+    def take_down(self, session):
+        """A cleanup: the shares of `session` that are still up, so a test that failed halfway leaves the next one none."""
+        for r in self.shares(session):
+            urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/share/{r['token']}", method="DELETE")).read()
+
     def test_share_a_moment(self):
         """The ⤴ on a moment opens the panel filled in (the moment plus 2 s each side, its title, the sticks on
         since a match covers it), frames across the window to pick the preview image, a preview of the bundle in a
@@ -1621,6 +1626,79 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(page.evaluate(self.WINDOW), ["0:04.1", "0:16.0", ""])
         self.assertIsNone(page.evaluate("() => SH.poster"))
 
+    def test_share_window_tap_that_changes_nothing_keeps_the_image(self):
+        """A tap on the choice the window already has changes nothing, so a picked preview image stays; also when
+        the same time was written another way. A tap that changes the window lets go of it."""
+        mid = self.api.tag(self.LONG, "2026-10-08_001.mp4", 3.5, 14.0, "kept", [])["id"]
+        self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mid}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        state = "() => [$('#shFrom').value, $('#shTo').value, SH.poster, [...document.querySelectorAll('#shThumbs img.on')].map(e => +e.dataset.t)]"
+        page.click("#shThumbs img >> nth=1")
+        picked = page.evaluate("() => SH.poster")
+        self.assertIsNotNone(picked)
+        page.click("#sharebox [data-pad='0']")                                                # the one that is lit
+        self.assertEqual(page.evaluate(state), ["0:03.5", "0:14.0", picked, [picked]])
+        page.fill("#shFrom", "3.5")                                                           # typing lets go of the image, as it did
+        page.press("#shFrom", "Tab")
+        self.assertIsNone(page.evaluate("() => SH.poster"))
+        page.click("#shThumbs img >> nth=1")
+        page.click("#sharebox [data-pad='0']")                                                # lit, by the time: the text is put right, the image stays
+        self.assertEqual(page.evaluate(state), ["0:03.5", "0:14.0", picked, [picked]])
+        page.click("#sharebox [data-pad='2']")                                                # another window: its frames are others
+        self.assertEqual(page.evaluate(state), ["0:01.5", "0:16.0", None, []])
+
+    def test_share_panel_goes_with_its_moment(self):
+        """A moment deleted while its share panel is open takes the panel with it: the next moment can get the same
+        id, and the panel would publish that one under the old title. Deleting another moment leaves the panel alone."""
+        mine, other = (self.api.tag(self.LONG, "2026-10-08_001.mp4", start, end, title, [])["id"]
+                       for start, end, title in ((3.0, 14.0, "goes"), (5.0, 6.0, "another")))
+        for mid in (mine, other):
+            self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mine}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+
+        def delete(mid):
+            page.once("dialog", lambda d: d.accept())
+            page.click(f"#moments .m[data-id={mid}] [data-del]")
+            page.wait_for_function("id => !S.moments.some(m => m.id === id)", arg=mid)
+        delete(other)
+        self.assertEqual(page.evaluate("() => [SH && SH.moment, $('#sharebox').classList.contains('open')]"), [mine, True])
+        delete(mine)
+        self.assertEqual(page.evaluate("() => [SH, $('#sharebox').classList.contains('open')]"), [None, False])
+        page.evaluate("() => { openEditor({video: clip, start: 7, end: 8, title: '', tags: []}); $('#edTitle').value = 'the next one'; }")
+        page.click("#editor button.primary")
+        page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        self.assertEqual(page.evaluate("() => S.moments.find(m => m.title === 'the next one').id"), mine)   # the id, taken again
+        self.assertEqual(page.evaluate("() => [SH, $('#sharebox').classList.contains('open')]"), [None, False])
+
+    def test_share_panel_stays_shut_for_a_moment_deleted_while_its_clip_loads(self):
+        """⤴ on a moment of another clip loads that clip first, and the panel opens after it. A moment deleted in
+        that wait gets no panel: it would be one for a moment that is gone, there for the next to take its id."""
+        S = "2026-10-16-two"
+        stays = self.api.tag(S, "2026-10-16_001.mp4", 1.0, 2.0, "stays", [])["id"]             # the session keeps a moment: it is this one's id that is looked for
+        mid = self.api.tag(S, "2026-10-16_002.mp4", 3.0, 4.0, "gone meanwhile", [])["id"]
+        for m in (mid, stays):
+            self.addCleanup(self.api.untag, S, m)
+        page = self.open(S)
+        page.evaluate("() => loadClip('2026-10-16_001.mp4')")
+        held = []
+        page.route("**/series?**", lambda route: held.append(route))
+        page.evaluate("id => { window._opening = openShare(id).then(() => 'ended'); }", mid)
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        self.assertEqual(len(held), 1)                                                       # the other clip is on its way, the panel waits for it
+        page.once("dialog", lambda d: d.accept())
+        page.evaluate("id => delMoment(id)", mid)
+        held[0].continue_()
+        page.unroute("**/series?**")
+        self.assertEqual(page.evaluate("() => window._opening"), "ended")
+        self.assertEqual(page.evaluate("() => [clip, SH, $('#sharebox').classList.contains('open')]"), ["2026-10-16_002.mp4", None, False])
+
     def test_share_window_rule_is_the_servers(self):
         """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
         from acroscope import share
@@ -1664,6 +1742,7 @@ class PlayerTest(unittest.TestCase):
         proxy's 502) left "publishing…" for good; an answer for a panel closed meanwhile threw and orphaned its
         preview. Now: the buttons wait, an error is said and the buttons come back, and a late preview for a
         closed panel is dropped."""
+        self.addCleanup(self.take_down, self.SHARE)                                           # also when this fails halfway; after the page is closed
         page = self.open(self.SHARE)
         page.click("#moments .m[data-id=m01] [data-share]")
         page.wait_for_selector("#sharebox.open")
@@ -1686,13 +1765,16 @@ class PlayerTest(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertIsNone(page.query_selector("#sharebox.open"))
         self.assertEqual(len(held), 1)
-        held[0].continue_()
-        previews = lambda: [d for d in (self.root / "cache" / "share-preview").glob("*") if d.is_dir()] if (self.root / "cache" / "share-preview").exists() else []
-        for _ in range(100):                                                                 # rendered, then dropped by the page
-            if page.evaluate("() => !$('#shPreview').disabled") and not previews():
+        late = held[0].fetch()                                                               # the server's answer in hand: the preview is rendered
+        made = self.root / "cache" / "share-preview" / late.json()["preview"]
+        self.assertTrue(made.is_dir())
+        held[0].fulfill(response=late)                                                       # only now the page hears of it
+        for _ in range(100):                                                                 # this preview, dropped by the page
+            if not made.exists():
                 break
             time.sleep(0.1)
-        self.assertEqual(previews(), [])
+        self.assertFalse(made.exists())
+        self.assertFalse(page.is_disabled("#shPreview"))
         page.unroute("**/api/share/preview")
         page.click("#moments .m[data-id=m01] [data-share]")
         page.wait_for_selector("#sharebox.open")

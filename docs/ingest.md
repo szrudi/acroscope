@@ -97,7 +97,8 @@ put together on the same day (`imported_at`), brings them up to date:
    - The date is the first real `YYYY-MM-DD` day of: the sidecar's `date`, its `imported_at`, the folder's time.
    - A date written in another script's digits is no date.
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
-   fails no longer keeps its log out. See [A log's way in](#a-logs-way-in).
+   fails no longer keeps its log out. See [A log's way in](#a-logs-way-in). A decode has a time limit: see
+   [A log that takes too long to decode](#a-log-that-takes-too-long-to-decode).
 3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
    cannot read is [rebuilt](#an-unfinished-recording) when it is a recording that never finished, else
    [set aside](#an-unreadable-clip). The other clips go on.
@@ -127,6 +128,27 @@ none, nor does one whose clips all failed to encode.
 - Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
 - Each log goes all the way in before the next is taken: one that is refused leaves the ones before it in.
 - The data dir's filesystem needs hard links: `originals/` and `blackbox/` are on one filesystem.
+
+## A log that takes too long to decode
+
+In ingest the decode of one log has 15 minutes. A real log is done in about a minute. A file made of very many tiny
+segments takes days, and the batch waits for its logs' decodes, with every batch behind it.
+
+- Past the limit the decode is stopped, and the batch says so in the server's log.
+- The log is kept in `blackbox/` and attached to the session, with no arms: nothing is matched to it.
+- The cache holds a note in place of its arms. While the note is there, nothing decodes the log again by itself.
+- An arm file the stopped decode left is not read: the note names no arms.
+- The batch goes on and ends done.
+- `acroscope arms <log> --force` decodes it by hand. `acroscope arms <log>` says that the decode was stopped.
+- From a client that command runs on the server for an hour at most. A longer decode is run on the server itself.
+- The limit is each log's own: a batch with several such logs waits for each in turn.
+
+The limit is ingest's alone. The server's scan and the decode a session's page asks for have none, and they decode
+every log the cache has no index of. They meet such a log:
+
+- after the cache was cleared,
+- after a new version of the index, which reads the old note as none,
+- when the server was restarted before the limit had passed.
 
 ## A clip too short to keep
 

@@ -1312,6 +1312,40 @@ encode.compress = compress"""
         p = Path(self.env["CALLS"])
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
+    def test_a_decode_that_takes_too_long_is_stopped(self):
+        """A log of very many tiny segments is cheap to make and decodes for minutes, with more of them for days;
+        the batch waited for that child, and every batch behind it. Each log's decode has a limit
+        (ingest.DECODE_LIMIT): past it the child is stopped and the batch's log says so, the log is kept and
+        attached, with an index that has no arms and says `stopped`, automatch runs without starting that decode
+        again, and the batch ends done."""
+        LOG = f"BTFL_BLACKBOX_LOG_X_20261011_120000_{os.getpid()}.bbl"                    # this run's own: the process list is the machine's
+        b, S = self.log_batch("slowlog", "slow", 1)
+        (b / "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl").unlink()
+        (b / LOG).write_bytes(b"H\n\n" * 10000)                         # the first line 10,000 times: as many segments, half a minute of decoding
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        r = self.run_patched("slowlog", "ingest.DECODE_LIMIT = 2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        batch = {x["id"]: x for x in db.batches()}["slowlog"]
+        self.assertEqual((batch["status"], batch["result"]["logs"], db.load(S)["blackbox"]), ("done", [LOG], [LOG]))
+        self.assertEqual((self.data / "blackbox" / LOG).stat().st_size, 30000)
+        idx = json.loads((self.root / "cache" / "arms" / Path(LOG).stem / "arms.json").read_text())
+        self.assertEqual((idx["arms"], idx["stopped"]), ([], 2))
+        said = [x for x in r.stdout.splitlines() if x.startswith(f"slowlog: {LOG}: ")]
+        self.assertEqual(len(said), 1, r.stdout)
+        for words in ("longer than 2 s", "stopped", "kept", "no arms", f"acroscope arms {LOG} --force"):
+            self.assertIn(words, said[0])
+        self.assertIn("slowlog: automatch 2026-10-11_001: 0 of 1 matched", r.stdout)       # it ran, and to its end
+        self.assertNotIn("failed", r.stdout)
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        self.assertNotIn(f"arms {LOG}", ps)                                                # the child is gone, not left to run
+        from unittest import mock
+        lines = []                                                                         # the real limit is said in minutes
+        with mock.patch.object(ingest.blackbox, "stopped", lambda b: {"a (1).bbl": 900}.get(b)):
+            ingest._say_stopped("b1", ["a (1).bbl", "b.bbl"], lines.append)
+        self.assertEqual(lines, ["b1: a (1).bbl: its decode took longer than 15 min and was stopped. The log is kept, with no arms: "
+                                 "nothing is matched to it. `acroscope arms 'a (1).bbl' --force` decodes it by hand."])   # a command to paste, whatever the name
+
     def test_the_log_first_and_a_match_after_each_clip(self):
         """2026-11-23: seven clips and a log, and nothing of the log to see until the last clip was compressed. The
         log goes in before the first clip and its decode starts beside the encode; each clip is automatched once it

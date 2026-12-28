@@ -1242,6 +1242,7 @@ async function delMoment(id) {
   const m = S.moments.find(x => x.id === id); if (!m || !confirm(`delete "${m.title}"?`)) return;
   await api(`/api/session/${encodeURIComponent(S.session)}/moment/${id}`, {method: 'DELETE'});
   S.moments = S.moments.filter(x => x.id !== id); if (cur === id) cur = null; if (loopM === id) loopM = null;
+  if (SH && SH.moment === id) closeShare();               // its share panel goes with it: the next moment can get this id
   renderClips(); renderMoments(); renderSugg(); drawStrip();
 }
 // all clips' moments (and ◀◀ ▶▶ across clips): remembered, it is how a session gets skimmed
@@ -1266,10 +1267,12 @@ const shPad = m => +(m.end - m.start).toFixed(2) < 10 ? 2 : 0;   // the default 
 const shTime = t => { t = Math.max(0, t); const m = Math.floor(t / 60); return m + ':' + (t - m * 60).toFixed(2).padStart(5, '0').replace(/0$/, ''); };   // to the hundredth a moment is kept in
 const shAround = pad => [SH.start - pad, SH.dur ? Math.min(SH.dur, SH.end + pad) : SH.end + pad].map(shTime);
 function shSet(from, to) { $('#shFrom').value = from; $('#shTo').value = to; }
+const shLit = pad => shAround(pad).join() === shWindow().map(shTime).join();   // the window is this choice's already
 async function openShare(id) {
   const m = S.moments.find(x => x.id === id); if (!m) return;
   closeEditor(); closeShare();
   if (clip !== m.video) await loadClip(m.video);        // `now` and `this frame` read the playhead: it must be this clip's (#59 review)
+  if (!S.moments.some(x => x.id === id)) return;        // deleted while its clip loaded: no panel for a moment that is gone
   const dur = S.videos.find(x => x.file === m.video)?.duration, ups = sharesOf(id), up = ups[ups.length - 1];
   // with a share up, the panel edits it (the latest, when there are several): filled from what it was made with
   SH = {moment: id, video: m.video, start: m.start, end: m.end, dur, poster: up?.poster ?? null, preview: null, token: up?.token || null};
@@ -1288,7 +1291,7 @@ async function openShare(id) {
 function shMsg(t, busy) { const e = $('#shMsg'); e.textContent = t; e.classList.toggle('busy', !!busy); }
 function shWindow() { return [parse($('#shFrom').value), parse($('#shTo').value)]; }
 function renderThumbs() {   // frames across the window (and the one picked at the playhead) to choose the preview image from
-  document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.classList.toggle('on', shAround(+c.dataset.pad).join() === shWindow().map(shTime).join()));
+  document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.classList.toggle('on', shLit(+c.dataset.pad)));
   const [w0, w1] = shWindow(), ts = [0, .25, .5, .75, 1].map(f => +(w0 + (w1 - w0) * f).toFixed(2));
   if (SH.poster !== null && !ts.includes(SH.poster)) ts.push(SH.poster), ts.sort((a, b) => a - b);
   const img = t => `<img data-t="${t}" class="${SH.poster === t ? 'on' : ''}" src="/frame/${encodeURIComponent(S.session)}/${encodeURIComponent(SH.video)}/${t.toFixed(2)}" title="${fmt(t)}" alt="${fmt(t)}">`;
@@ -1298,7 +1301,11 @@ function renderThumbs() {   // frames across the window (and the one picked at t
   $('#shThisFrame').onclick = () => { const t = +v.currentTime.toFixed(2); if (t < w0 || t > w1) { flash('the playhead is outside the window'); return; } SH.poster = t; renderThumbs(); };
 }
 function shNow(which) { $(which === 'from' ? '#shFrom' : '#shTo').value = fmt(v.currentTime); if (SH) { SH.poster = null; renderThumbs(); } }
-document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.onclick = () => { shSet(...shAround(+c.dataset.pad)); SH.poster = null; renderThumbs(); });
+document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.onclick = () => {
+  const pad = +c.dataset.pad;
+  if (!shLit(pad)) SH.poster = null;                       // another window, other frames; the lit one changes nothing, so a picked image stays
+  shSet(...shAround(pad)); renderThumbs();
+});
 for (const id of ['#shFrom', '#shTo']) $(id).onchange = () => { if (SH) { SH.poster = null; renderThumbs(); } };
 function shBody() {
   const [start, end] = shWindow();

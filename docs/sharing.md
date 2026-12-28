@@ -31,6 +31,14 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 `--update` makes the share from what the command says and nothing else: an option left out is its default again, not
 what the share had. Without `--pad` or `--from` and `--to` that is the moment's default window. Only the expiry stays.
 
+`--update` edits the moment the share was made of, and no other. The session and the moment it names must be the
+share's own, as they are now: a share follows its session through a rename and its clip into another session. Another
+moment under the token is refused before anything is cut, with both said; what else is to be shared gets a link of
+its own.
+
+A share whose moment was deleted since is a share of its clip alone. The command names a moment, so it cannot edit
+that share: `POST /api/share/<token>` with the clip can, and `unshare` takes it down.
+
 `acroscope unshare <token>` takes a share down at once. `acroscope shares` lists what is up (`--all` with the expired
 and revoked ones).
 
@@ -46,12 +54,17 @@ and revoked ones).
 - **when it expires**;
 - **the preview image**, picked from frames across the window, or `this frame` at the playhead.
 
+A change of the window lets go of the picked image: its frames are other ones. A tap on `as marked` or `±2 s` while it
+is lit changes nothing, and the image stays.
+
 Then:
 
 - `preview` renders the bundle into the server's cache and shows the viewer itself in the panel.
 - `publish` takes that preview as it is (nothing is cut twice) and shows the link to open or copy, and `take down`.
 - With a share up, the panel opens on it, filled as it was made. `update` makes the bundle again under the same link
   (the expiry stays unless changed); `new link` publishes another.
+- Deleting the moment closes its panel: the next moment can get the same id, and the panel must not publish that
+  one under the old title.
 
 A shared moment carries 🔗 in the moments list. The configuration page's **shares** tab lists every share that is up
 (the moment, the clip, the window, until when), opens or copies the link, takes one down, and shows the expired and

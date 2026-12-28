@@ -49,7 +49,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 
 | Command | What it does |
 |---|---|
-| `arms <bbl>` | Lists the arms (decodes the whole file into the cache once, ~30 s). |
+| `arms <bbl>` | Lists the arms (decodes the whole file into the cache once, ~30 s). `--force` decodes it again: also a log whose decode [ingest stopped](ingest.md#a-log-that-takes-too-long-to-decode). |
 | `fetch-log <bbl> [--to DIR]` | The .bbl as it is, onto this machine (the player's ⤓; for blackbox_decode or Blackbox Explorer). By file name, or a fragment unique among the sessions' logs. |
 | `decode <bbl> <arm> [--csv]` | Caches one arm. `--csv` dumps it like blackbox_decode, for the old scripts. |
 | `attach <session> <bbl>`, `detach <session> <bbl>` | A blackbox file dated another day, added to a session or taken out (detach drops its matches there). |
@@ -107,7 +107,7 @@ More in [Sharing a trick](sharing.md).
 
 | Command | What it does |
 |---|---|
-| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad S` (default 2, and 0 for a moment of 10 s or longer) or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. |
+| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad S` (default 2, and 0 for a moment of 10 s or longer) or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. An update names the share's own moment: another one is refused. |
 | `unshare <token>` | Takes a share down. |
 | `shares [--all]` | The shares that are up; `--all` with the expired and revoked ones. |
 
