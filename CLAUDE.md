@@ -264,6 +264,27 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set. A local
   server on joan has no clips unless you pull some (the `d4` recipe: `/video/<session>/<file>` for the clip,
   `/api/file?path=/cache/arms/<stem>/...` for the decoded arms, an empty file with the log's name in `blackbox/`).
+- Versions and releases (#10 step 3, `docs/releases.md`): the version is one line in `acroscope/__init__.py`
+  (`pyproject.toml` takes it from there; the release workflow reads it by the line's shape, so the shape stays:
+  `tests/test_version.py`). Main carries `X.Y.Z.devN`, which releases nothing. A plain `X.Y.Z` merged to main, newer
+  than every release, is released by `.github/workflows/release.yml` once `tests.yml` is green on that commit: the
+  image smoke-tested, built for amd64 and arm64 and pushed to ghcr.io, then the tag and the GitHub release in one
+  call, last (what decides is `.github/scripts/release-version.sh`, asked again before the push: a failed job can
+  be run again days later). **Never set a plain version unasked: that merge publishes.** The companion
+  app keeps its own number. A build's commit (`acroscope.COMMIT`): an image has the `COMMIT` file the Dockerfile's
+  first stage wrote beside the package (the build argument `GIT_SHA`, else the context's `.git`, which is why
+  `.dockerignore` must never name `.git`: the live stack builds from a clone with no arguments); a checkout reads
+  its own `.git` at import (`acroscope.commit_of`). `acroscope --version`, `GET /api/version` and the configuration
+  page's last line say both. CI (`tests.yml`, every PR and main): `.github/scripts/suite.py <part>`, three parts
+  side by side, in a container of the image's base with the Dockerfile's packages, as a user that is not root (the
+  runner's own ffmpeg is newer than the image's, and three ingest tests fail on 8.0), where a skipped test fails
+  the run unless the script lists it (`MAY_SKIP`: the real-data pins, and a test that needs a user namespace; a
+  test that skips for another reason gets its reason there, or the container what it needs); beside them
+  `_image-smoke.yml`, which builds the image three ways (the first through
+  `compose.yaml`, as the live stack does) and starts it from `compose.example.yaml` (the file for other people: it
+  pulls the image and publishes the port on 127.0.0.1, since the server has no login). joan has no Docker: a
+  change to the Dockerfile or to either compose file is tested by that workflow, on the PR. The homelab's
+  `compose.yaml` builds the repo and is the live stack's: it stays as it is.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
 
 ## Conventions
@@ -273,7 +294,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
 - **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
   code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
-  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`. A change in behaviour
+  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`, `releases`. A change
+  in behaviour
   changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
   of its own under the heading it belongs to (a new heading when there is none), never one more clause on a sentence
   that is there (the README was one 600-line wall of those by 2026-12-05). A new command is a row in `docs/cli.md`,

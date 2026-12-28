@@ -10,6 +10,8 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 - **Output** is a table or a line for humans; `--json` gives JSON on the commands that list or measure.
 - **`acroscope --version`** says which store the CLI is using: the local database, or the server from
   `ACROSCOPE_URL` (see [A CLI on another machine](data.md#a-cli-on-another-machine)).
+- **It starts with the CLI's own version**, and the commit when its build knows it
+  (see [Which build is running](releases.md#which-build-is-running)).
 
 ## Sessions and clips
 
