@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,18 @@ except ImportError:
 
 
 _n = [0]
+_second = []
+
+
+def a_second_of_video() -> bytes:
+    """A clip ffprobe can read, made once: a second long, so ingest finds it too short to keep, bins it and has it."""
+    if not _second:
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "second.mov"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=10", "-c:v", "mjpeg", "-q:v", "10",
+                            "-pix_fmt", "yuvj420p", str(f)], check=True)
+            _second.append(f.read_bytes())
+    return _second[0]
 _clock = [datetime(2026, 10, 11, 10, 0, 0, tzinfo=timezone(timedelta(hours=2)))]
 TODAY = "2026-10-11"
 
@@ -64,10 +77,13 @@ class Laptop(unittest.TestCase):
         self.card.mkdir(parents=True)
         self.said = []
 
-    def clip(self, name: str, n: int = 3000, card: Path | None = None) -> bytes:
-        """A clip on the card that no other test has: what ffprobe cannot read, which the server sets aside and has."""
+    def clip(self, name: str, n: int = 3000, card: Path | None = None, readable: bool = True) -> bytes:
+        """A clip on the card that no other test has: a second of video with bytes of its own behind it (a `free`
+        atom), which the server finds too short to keep, bins, and has. Not `readable`: what ffprobe makes nothing
+        of, which the server sets aside as unreadable, and has too."""
         _n[0] += 1
-        data = b"\x00\x00\x00\x14ftypqt  " + f"{self.id()} {name} {_n[0]} ".encode() + bytes((i * 7 + _n[0]) % 251 for i in range(n))
+        own = f"{self.id()} {name} {_n[0]} ".encode() + bytes((i * 7 + _n[0]) % 251 for i in range(n))
+        data = a_second_of_video() + struct.pack(">I", 8 + len(own)) + b"free" + own if readable else b"\x00\x00\x00\x14ftypqt  " + own
         (card or self.card).joinpath(name).write_bytes(data)
         return data
 
@@ -107,6 +123,8 @@ class Laptop(unittest.TestCase):
 
 class WithServer(Laptop):
     """...and a server child for the class, with a device of its own for each test."""
+    more = {}                             # the server's environment, beside what every class sets
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -116,7 +134,7 @@ class WithServer(Laptop):
         (cls.srv / "fonts").mkdir()
         cls.port = free_port()
         cls.env = dict(os.environ, ACROSCOPE_DB=str(cls.srv / "t.db"), ACROSCOPE_DATA=str(cls.data), ACROSCOPE_CACHE=str(cls.srv / "cache"),
-                       ACROSCOPE_URL="", ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.srv / "fonts"))
+                       ACROSCOPE_URL="", ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.srv / "fonts"), **cls.more)
         cls.env.pop("ACROSCOPE_DROP_URL", None)
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],
                                     env=cls.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -356,9 +374,10 @@ class FlyingDayTest(WithServer):
         c = self.paired(pilot)
         self.assertEqual(self.run_(c, card=self.card), 0, self.said)
         (b,) = self.batches()
-        self.db.set_batch(b["id"], status="failed", error="ValueError: VID0001.mov: no video stream")
+        self.db.set_batch(b["id"], status="failed", error="ValueError: VID0001.mov: no video stream \x1b[2J\x07")
         self.assertEqual(self.run_(c, card=self.card), 1, self.said)
         self.assertTold("failed", "no video stream")
+        self.assertFalse(any("\x1b" in line or "\x07" in line for line in self.said), self.said)     # the server's words go to a terminal
         self.assertEqual(self.held(b["id"]), {"VID0001.mov": a, "VID0002.mov": b_})
         self.assertEqual(pilot.was_asked("to delete"), [])
         self.assertEqual(self.on_card(), ["VID0001.mov", "VID0002.mov"])
@@ -455,6 +474,258 @@ class FlyingDayTest(WithServer):
         self.assertFalse(any(self.dev["token"] in line for line in self.said))
 
 
+    def test_a_clip_the_server_could_not_read_is_said_and_stays_on_the_card(self):
+        """The server has a clip it set aside as unreadable. What is on the card may be the only copy that plays: it
+        is not offered for deleting, and the pilot is told, then and at every run that finds it there."""
+        self.clip("VID0001.mov")
+        bad = self.clip("VID0002.mov", readable=False)
+        pilot = Pilot(to_delete="yes")
+        c = self.paired(pilot)
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        (b,) = self.batches()
+        self.ingest(b["id"])
+        self.assertEqual(self.mine()[b["id"]]["result"].get("broken"), ["VID0002.mov"])      # the case this is about
+        self.assertEqual(self.run_(c, card=self.card), 1, self.said)
+        self.assertTold("VID0002.mov", "could not read")
+        self.assertTold("VID0001.mov", "too short to keep")
+        (question,) = pilot.was_asked("to delete")
+        self.assertIn("this 1 clip", question)
+        self.assertEqual(self.on_card(), ["VID0002.mov"])
+        self.assertEqual((self.card / "VID0002.mov").read_bytes(), bad)
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)         # said once as trouble, after that as a reminder
+        self.assertEqual(len(pilot.was_asked("to delete")), 1)
+        self.assertTold("VID0002.mov", "could not read")
+        self.assertEqual(self.on_card(), ["VID0002.mov"])
+
+    def test_a_committed_batch_the_server_does_not_list_keeps_its_copy(self):
+        """Paired again as another device, the server tells this computer nothing of the batch: that is not done."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        (b,) = self.batches("committed")
+        self.ingest(b["id"])
+        c.pair(self.code(self.url, self.device("laptop again")["token"]))
+        self.assertEqual(self.run_(c), 1, self.said)
+        self.assertTold("does not know this batch")
+        self.assertEqual(self.held(b["id"]), {"VID0001.mov": a})
+        self.assertEqual(self.batches()[0]["stage"], "committed")
+
+    def test_a_clip_whole_in_this_batchs_own_staging_is_not_another_devices(self):
+        """A run cut between a clip's last byte and the commit: the server says the clip is on its way, and it is,
+        from here. The next run hands the batch in."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.upload(b["id"], "VID0001.mov", a)
+        print_ = companion.fingerprint(self.card / "VID0001.mov")
+        self.assertEqual(self.server.known([print_])["arriving"], [print_])
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertEqual(self.inbox(b["id"]).keys(), {"VID0001.mov", "import.json"})
+
+    def test_a_batch_that_cannot_go_holds_back_the_ones_after_it(self):
+        """They arrive in the order they were made: a later batch does not go up past one that misses a file."""
+        self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        self.clip("VID0002.mov")
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        first, second = self.batches("pending")
+        (self.home / "batches" / first["id"] / "VID0001.mov").unlink()
+        self.assertEqual(self.run_(c), 1, self.said)
+        self.assertEqual(self.mine(), {})
+        self.assertEqual(self.server.request("HEAD", f"/drop/batches/{second['id']}/files/VID0002.mov")[0], 404)
+        self.assertEqual([x["stage"] for x in self.batches()], ["pending", "pending"])
+
+    def test_what_is_handed_in_is_not_collected_again_in_the_field(self):
+        """Handed in and not done: the clips are on this computer, whatever the server could say."""
+        self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        self.assertEqual(self.names(), [["VID0001.mov"]])
+        self.assertTold("1 collected on this computer already")
+
+    def test_a_batch_the_server_has_all_of_is_not_handed_in(self):
+        """Every clip of a batch that waits came from another device meanwhile: nothing is sent, the batch and this
+        computer's copy go, and nothing of it stays staged."""
+        x, z = self.clip("VID0001.mov"), self.clip("VID0002.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.phone().push("20261011-090000-phone5", {"VID0001.mov": x, "VID0002.mov": z, "import.json": b"{}"})
+        self.ingest("20261011-090000-phone5")
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertTold("nothing was sent")
+        self.assertEqual(self.batches(), [])
+        self.assertFalse((self.home / "batches" / b["id"]).exists())
+        self.assertEqual(self.mine(), {})
+        for name in ("VID0001.mov", "VID0002.mov", "import.json"):
+            self.assertEqual(self.server.request("HEAD", f"/drop/batches/{b['id']}/files/{name}")[0], 404, name)
+
+    def test_another_file_staged_under_a_clips_name_is_taken_back(self):
+        """What a run before staged under the name (the clip was recorded over and collected again) is void."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.upload(b["id"], "VID0001.mov", b"an older recording under the name")
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertEqual(self.inbox(b["id"])["VID0001.mov"], a)
+
+    def test_a_batch_given_up_is_taken_back_from_the_server(self):
+        """Its folder deleted, a batch that was partly up is off the list, and what it left staged goes too: the
+        server would call its clips on their way for a week otherwise, and they would sit on the card unsent."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.upload(b["id"], "VID0001.mov", a)                        # a run cut before the commit left it whole
+        self.server.put(b["id"], "import.json", b"{}")
+        shutil.rmtree(self.home / "batches" / b["id"])
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        self.assertEqual(self.server.request("HEAD", f"/drop/batches/{b['id']}/files/VID0001.mov")[0], 404)
+        (again,) = self.batches()
+        self.assertNotEqual(again["id"], b["id"])
+        self.assertEqual(again["stage"], "committed")
+        self.assertEqual(self.inbox(again["id"])["VID0001.mov"], a)
+        self.assertEqual(self.state()["gone"], [])
+        self.assertEqual(self.server.request("HEAD", f"/drop/batches/{b['id']}/files/import.json")[0], 404)
+
+    def test_a_batch_given_up_in_the_field_is_taken_back_when_the_server_is_in_reach(self):
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.upload(b["id"], "VID0001.mov", a)
+        shutil.rmtree(self.home / "batches" / b["id"])
+        self.assertEqual(self.run_(c, offline=True), 0, self.said)           # off the list here; the server is not asked
+        self.assertEqual(self.server.request("HEAD", f"/drop/batches/{b['id']}/files/VID0001.mov")[0], 200)
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertEqual(self.server.request("HEAD", f"/drop/batches/{b['id']}/files/VID0001.mov")[0], 404)
+        self.assertEqual(self.state()["gone"], [])
+
+    def test_a_batch_given_up_after_its_commit_arrived_stays_the_servers(self):
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.push(b["id"], {"VID0001.mov": a, "import.json": b"{}"})  # the commit arrived, its answer did not
+        shutil.rmtree(self.home / "batches" / b["id"])
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        self.assertIn(b["id"], self.mine())
+        self.assertEqual(self.inbox(b["id"])["VID0001.mov"], a)
+        self.assertEqual(self.batches(), [])                                 # on its way there: not collected again
+        self.assertEqual(self.state()["gone"], [])
+
+    def test_what_this_computer_left_half_up_before_it_was_paired_again(self):
+        """The old pairing's staging is another device's to the server. The companion says how to be rid of it:
+        revoke the old device, and the clip goes up from here."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.server.upload(b["id"], "VID0001.mov", a)
+        c.pair(self.code(self.url, self.device("laptop again")["token"]))
+        self.assertEqual(self.run_(c), 1, self.said)
+        self.assertTold("another device", "devices tab")
+        urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/devices/{self.dev['id']}", method="DELETE")).read()
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertEqual(self.batches()[0]["stage"], "committed")
+        self.assertEqual(self.inbox(b["id"])["VID0001.mov"], a)
+
+    def test_a_copy_that_cannot_be_deleted_is_said_and_goes_at_the_next_run(self):
+        """A file another program holds (Windows), a run killed half way: the batch is done all the same, what is
+        left is said, and the next run deletes it. The server is not blamed for it."""
+        a = self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        (b,) = self.batches()
+        self.ingest(b["id"])
+        real = Path.unlink
+
+        def held(path, *args, **kw):
+            if path.name == "VID0001.mov" and path.parent.name == b["id"]:
+                raise PermissionError(errno.EACCES, "The process cannot access the file", str(path))
+            return real(path, *args, **kw)
+        with mock.patch.object(Path, "unlink", held), mock.patch.object(companion.shutil, "rmtree", lambda *args, **kw: None):
+            self.assertEqual(self.run_(c), 1, self.said)
+        self.assertTold("could not be deleted")
+        self.assertFalse(self.told("stopped answering"), self.said)
+        self.assertEqual(self.held(b["id"]), {"VID0001.mov": a})
+        self.assertEqual(self.batches()[0]["stage"], "done")
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertFalse((self.home / "batches" / b["id"]).exists())
+
+    def test_a_list_that_cannot_be_written_is_not_blamed_on_the_server(self):
+        self.clip("VID0001.mov")
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        (b,) = self.batches()
+        self.ingest(b["id"])
+        before = (self.home / "state.json").read_bytes()
+        real = companion.write_private
+
+        def full(path, data):
+            if path.name == "state.json":
+                raise OSError(errno.ENOSPC, "No space left on device", str(path))
+            return real(path, data)
+        with mock.patch.object(companion, "write_private", full):
+            self.assertEqual(self.run_(c), 1, self.said)
+        self.assertTold("No space left")
+        self.assertFalse(self.told("server"), self.said)
+        self.assertEqual(len(self.held(b["id"])), 1)                         # the list could not say so: nothing went
+        self.assertEqual((self.home / "state.json").read_bytes(), before)
+
+
+class SmallDropTest(WithServer):
+    """A server whose drop takes little: a batch is cut to what it takes, and one that cannot fit says so before a
+    byte of it is staged."""
+    @classmethod
+    def setUpClass(cls):
+        cls.one = len(a_second_of_video()) + 3400                           # a clip of these tests, and a little
+        cls.more = {"ACROSCOPE_DROP_QUOTA": str(3 * cls.one)}
+        super().setUpClass()
+
+    def test_a_batch_larger_than_the_drop_takes_says_so_and_stages_nothing(self):
+        """Collected before this computer knew its server: one batch of everything, more than the drop takes in all.
+        It says so and holds no room there; given up, its clips are collected again in batches that fit."""
+        clips = {f"VID000{i}.mov": self.clip(f"VID000{i}.mov") for i in range(1, 6)}
+        self.assertEqual(self.run_(self.companion(), card=self.card), 0, self.said)          # not paired yet: it only collects
+        (b,) = self.batches("pending")
+        c = self.paired()
+        staged = self.server.device()["staged"]                              # the whole drop's, whatever a test before left
+        self.assertEqual(self.run_(c, card=self.card), 1, self.said)
+        self.assertTold("larger than the server's drop takes")
+        self.assertEqual(self.server.device()["staged"], staged)
+        self.assertEqual(self.mine(), {})
+        self.assertEqual(self.held(b["id"]), clips)
+        shutil.rmtree(self.home / "batches" / b["id"])                       # the way out it names
+        self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        self.assertEqual(self.names(), [[name] for name in clips])
+        self.assertEqual([x["stage"] for x in self.batches()], ["committed"] * 5)
+        self.assertEqual({k: v for x in self.batches() for k, v in self.inbox(x["id"]).items() if k != "import.json"}, clips)
+        self.assertEqual(self.server.device()["staged"], staged)
+
+    def test_no_room_right_now_holds_no_room_either(self):
+        """Another device's upload fills the drop: the batch waits, and what it had declared without a byte is taken
+        back, so its waiting is not what keeps the drop full."""
+        clips = {f"VID000{i}.mov": self.clip(f"VID000{i}.mov") for i in (1, 2)}
+        self.assertEqual(self.run_(self.companion(), card=self.card), 0, self.said)          # one batch of both
+        phone = self.phone()
+        staged = self.server.device()["staged"]
+        phone.upload("20261011-090000-phone6", "VID0099.mov", bytes(self.one * 3 // 2 - staged))
+        c = self.paired()
+        self.assertEqual(self.run_(c), 1, self.said)
+        self.assertTold("no room")
+        self.assertLess(self.server.device()["staged"], self.one * 3 // 2 + 1000)            # the phone's, and this batch's sidecar
+        self.assertEqual(self.mine(), {})
+        self.assertEqual(phone.request("DELETE", "/drop/batches/20261011-090000-phone6/files/VID0099.mov")[0], 204)
+        self.assertEqual(self.run_(c), 0, self.said)
+        (b,) = self.batches("committed")
+        self.assertEqual({k: v for k, v in self.inbox(b["id"]).items() if k != "import.json"}, clips)
+
+
 class PairingTest(WithServer):
     def test_paired_once_with_the_code_from_the_player(self):
         c = self.companion()
@@ -472,6 +743,15 @@ class PairingTest(WithServer):
         self.assertEqual(len(self.batches("committed")), 1)
         everything = "\n".join(self.said) + (self.home / "state.json").read_text()
         self.assertNotIn(self.dev["token"], everything)
+
+    def test_what_one_server_has_says_nothing_of_another(self):
+        c = self.paired()
+        state = {"version": 1, "batches": [], "said": {}, "had": ["a" * 64], "unread": ["b" * 64], "placing": None}
+        (self.home / "state.json").write_text(json.dumps(state))
+        c.pair(self.code(self.url, self.device("laptop again")["token"]))              # the same server: what it has, it has
+        self.assertEqual((self.state()["had"], self.state()["unread"]), (["a" * 64], ["b" * 64]))
+        c.pair(self.code(self.url.replace("127.0.0.1", "localhost"), self.device("laptop elsewhere")["token"]))
+        self.assertEqual((self.state()["had"], self.state()["unread"]), ([], []))
 
     def test_a_code_the_server_does_not_take_pairs_nothing(self):
         c = self.paired()
@@ -503,6 +783,20 @@ class PairingTest(WithServer):
         self.assertNotIn(self.dev["token"], out.getvalue() + err.getvalue())
 
 
+    def test_a_list_that_cannot_be_read_is_said_at_pairing_too(self):
+        import contextlib
+        import io
+        self.home.mkdir()
+        (self.home / "state.json").write_text("{")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("getpass.getpass", return_value=self.code(self.url, self.dev["token"])), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = companion.main(["pair", "--home", str(self.home)])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be read", err.getvalue())
+        self.assertFalse((self.home / "pairing.json").exists())
+        self.assertNotIn(self.dev["token"], out.getvalue() + err.getvalue())
+
+
 class BrokenWayTest(WithServer):
     """The connection breaks: an upload goes on from the last byte the server has, and a commit whose answer was lost
     is found handed in."""
@@ -517,7 +811,9 @@ class BrokenWayTest(WithServer):
             return None
         way = Cutter(self.port, cut)
         self.addCleanup(way.close)
-        c = self.paired(url=way.url, piece=1 << 20)
+        # the wait after a break is a real one here, if a short one: the server needs a moment to let go of the piece
+        # that was cut, and asked before that it says where the file ended a moment ago
+        c = self.paired(url=way.url, piece=1 << 20, pause=lambda s: time.sleep(0.3))
         self.assertEqual(self.run_(c, card=self.card), 0, self.said)
         (b,) = self.batches("committed")
         self.assertEqual(sha(self.inbox(b["id"])["VID0001.mov"]), sha(big))
@@ -545,7 +841,12 @@ class BrokenWayTest(WithServer):
         (b,) = self.batches("pending")
         self.assertEqual(self.held(b["id"]), {"VID0001.mov": big})
         self.assertEqual(self.inbox(b["id"]), {})
-        here = self.server.offset(f"/drop/batches/{b['id']}/files/VID0001.mov")
+        here = last = -1
+        for _ in range(50):                                                  # once the server has let go of the piece that was cut
+            here, last = self.server.offset(f"/drop/batches/{b['id']}/files/VID0001.mov"), here
+            if here == last:
+                break
+            time.sleep(0.1)
         self.assertGreater(here, 0)                                          # what went up stays up
         broken[0] = False
         before = len(way.heads)
@@ -678,6 +979,68 @@ class WrongServerTest(Laptop):
         self.assertLess(len(line), 600)
         self.assertEqual(len(self.batches("pending")), 1)
 
+    def test_an_upload_the_server_keeps_refusing_ends(self):
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        refused = []
+
+        def patch(body):
+            refused.append(len(body))
+            return 409, {"Content-Type": "application/json"}, b'{"error": "the file ends elsewhere"}'
+        self.drop.say[("PATCH", f"/drop/batches/{b['id']}/files/VID0001.mov")] = patch
+        self.assertEqual(self.run_(c), 1, self.said)
+        self.assertLess(len(refused), 20)
+        self.assertEqual(self.drop.batches, {})
+        self.assertEqual(len(self.batches("pending")), 1)
+
+    def test_a_take_back_that_did_not_get_through_is_tried_again(self):
+        """A batch given up left files staged. The server in trouble, or the connection cut: the batch stays noted,
+        and the next run takes its files back."""
+        c = self.paired()
+        self.assertEqual(self.run_(c, card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches("pending")
+        self.drop.files[(b["id"], "VID0001.mov")] = [len(self.a), self.a]
+        shutil.rmtree(self.home / "batches" / b["id"])
+        self.card.joinpath("VID0001.mov").unlink()                           # nothing to collect: only the taking back is looked at
+        self.card.joinpath("VID0002.mov").unlink()
+
+        def cut(body):
+            raise ConnectionError("cut")
+        for trouble in (lambda body: (500, {"Content-Type": "application/json"}, b'{"error": "the server failed"}'), cut):
+            self.drop.say[("DELETE", "*")] = trouble
+            self.run_(c)
+            self.assertEqual([g["id"] for g in self.state()["gone"]], [b["id"]])
+            self.assertIn((b["id"], "VID0001.mov"), self.drop.files)
+        del self.drop.say[("DELETE", "*")]
+        self.assertEqual(self.run_(c), 0, self.said)
+        self.assertEqual(self.state()["gone"], [])
+        self.assertNotIn((b["id"], "VID0001.mov"), self.drop.files)
+
+    def test_a_server_that_does_not_answer_is_not_waited_for_long(self):
+        """The first question is a small one: a network that swallows it (a portal, a dead route) costs seconds, not
+        the patience an upload's piece gets."""
+        c = self.paired()
+
+        def slow(body):
+            time.sleep(1.5)
+            return 200, {"Content-Type": "application/json"}, json.dumps({"id": "d0000000001", "name": "laptop", "quota": 1 << 40, "staged": 0, "max_file": 4 << 30}).encode()
+        self.drop.say[("GET", "/drop/device")] = slow
+        with mock.patch.object(companion, "HELLO", 0.3):
+            self.assertEqual(self.run_(c, card=self.card), 0, self.said)
+        self.assertTold("does not answer")                                   # with a piece's patience it would have answered
+        self.assertEqual(len(self.batches("pending")), 1)
+        self.assertEqual(self.drop.batches, {})
+
+    def test_pairing_does_not_wait_long_for_a_server_either(self):
+        def slow(body):
+            time.sleep(1.5)
+            return 200, {"Content-Type": "application/json"}, json.dumps({"id": "d0000000001", "name": "laptop", "quota": 1 << 40, "staged": 0, "max_file": 4 << 30}).encode()
+        self.drop.say[("GET", "/drop/device")] = slow
+        with mock.patch.object(companion, "HELLO", 0.3), self.assertRaisesRegex(companion.Stop, "does not answer"):
+            self.companion().pair(f"acroscope://pair?url={quote(self.drop.url, safe='')}&token={'t' * 43}")
+        self.assertFalse((self.home / "pairing.json").exists())
+
     def test_a_page_in_front_of_the_drop_is_not_paired_with(self):
         self.drop.say[("GET", "/drop/device")] = lambda body: (302, {"Location": "https://login.example.org/"}, b"")
         with self.assertRaisesRegex(companion.Stop, "not the drop.*login page"):
@@ -746,31 +1109,77 @@ class CollectTest(Laptop):
         self.assertEqual(self.collected(), clips)
         self.assertEqual(self.names(), [["VID0001.mov", "VID0002.mov"], ["VID0003.mov", "VID0004.mov"]])
 
-    def test_a_clip_that_changes_while_it_is_copied_is_not_kept(self):
-        """What was read for the question and what was copied must be the same recording."""
+    def test_a_clip_that_is_another_recording_by_the_time_it_is_copied_is_not_kept(self):
+        """What was read for the question and what was copied must be the same recording. Here the card says nothing
+        of the change (the same size, the same time): the copy's own fingerprint does."""
         clips = {name: self.clip(name) for name in ("VID0001.mov", "VID0002.mov")}
-        swapped = []
+        f = self.card / "VID0001.mov"
+
+        def recorded_over():
+            was = f.stat()
+            f.write_bytes(bytes(reversed(clips["VID0001.mov"])))
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns))
+            return "park"
+        self.assertEqual(self.run_(self.companion(Pilot(Place=recorded_over)), card=self.card, offline=True), 1, self.said)
+        self.assertTold("VID0001.mov", "changed")
+        self.assertEqual(self.collected(), {})
+        self.assertEqual(self.parts(), [])
+
+    def test_a_clip_the_card_changed_under_the_copy_is_not_kept(self):
+        """...and here the bytes that were copied are the ones asked about, and the card says the clip was written to
+        meanwhile: what is on the card now is not what the list would say."""
+        self.clip("VID0001.mov")
+        f = self.card / "VID0001.mov"
 
         def tick(text):
-            if "VID0001" in text and "copying" in text and not swapped:
-                swapped.append(1)
-        c = self.companion(tick=tick)
-        real = companion.fingerprint
-        seen = []
-
-        def fingerprint(path):
-            # the copy's own fingerprint is taken after the card's: by then the card's clip is another recording
-            if Path(path).parent == self.card and Path(path).name == "VID0001.mov":
-                seen.append(1)
-                out = real(path)
-                Path(path).write_bytes(bytes(len(clips["VID0001.mov"])))
-                return out
-            return real(path)
-        with mock.patch.object(companion, "fingerprint", fingerprint):
-            self.assertEqual(self.run_(c, card=self.card, offline=True), 1, self.said)
+            if "copying VID0001" in text:
+                was = f.stat()
+                os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 2_000_000_000))
+        self.assertEqual(self.run_(self.companion(tick=tick), card=self.card, offline=True), 1, self.said)
         self.assertTold("VID0001.mov", "changed")
-        self.assertNotIn("VID0001.mov", self.collected())
+        self.assertEqual(self.collected(), {})
         self.assertEqual(self.parts(), [])
+
+    def test_the_same_recording_under_two_names_is_collected_once(self):
+        a = self.clip("VID0001.mov")
+        (self.card / "VID0002.mov").write_bytes(a)
+        self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 0, self.said)
+        self.assertEqual(self.names(), [["VID0001.mov"]])
+        self.assertTold("VID0002.mov", "same recording")
+
+    def test_a_batch_holds_so_many_bytes(self):
+        """A batch is no larger than a drop takes with room to spare: a card's worth is several, sent in turn."""
+        clips = [self.clip(f"VID000{i}.mov") for i in range(1, 6)]
+        with mock.patch.object(companion, "BATCH_BYTES", 2 * max(map(len, clips)) + 10):
+            self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 0, self.said)
+        self.assertEqual(self.names(), [["VID0001.mov", "VID0002.mov"], ["VID0003.mov", "VID0004.mov"], ["VID0005.mov"]])
+
+    def test_a_clip_larger_than_a_batch_may_be_is_a_batch_of_its_own(self):
+        for name, n in (("VID0001.mov", 3000), ("VID0002.mov", 60_000), ("VID0003.mov", 3000)):
+            self.clip(name, n=n)
+        with mock.patch.object(companion, "BATCH_BYTES", 40_000):
+            self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 0, self.said)
+        self.assertEqual(self.names(), [["VID0001.mov"], ["VID0002.mov"], ["VID0003.mov"]])
+
+    def test_a_list_that_cannot_be_read_stops_the_run_and_says_where_the_files_are(self):
+        """Cut short or written over by something else: nothing is guessed. Moved away, a new list starts, and the
+        folder that is on no list is named at every run, not passed over in silence."""
+        a = self.clip("VID0001.mov")
+        self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 0, self.said)
+        (b,) = self.batches()
+        for text in ("", '{"version": 1, "batches": 5}'):
+            (self.home / "state.json").write_text(text)
+            self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 1, self.said)
+            self.assertTold("state.json", "cannot be read")
+            self.assertTold(str(self.home / "batches"))
+            self.assertEqual((self.home / "state.json").read_text(), text)
+        (self.home / "state.json").unlink()
+        (self.home / "batches" / "20261011-080000-empty1").mkdir()            # a folder a run made and never filled
+        self.assertEqual(self.run_(self.companion(), offline=True), 0, self.said)
+        self.assertTold(b["id"], "on no list")
+        self.assertEqual((self.home / "batches" / b["id"] / "VID0001.mov").read_bytes(), a)
+        self.assertFalse((self.home / "batches" / "20261011-080000-empty1").exists())
+        self.assertFalse(self.told("empty1"))
 
     def test_a_disk_with_no_room_is_refused_before_a_byte_is_copied(self):
         need = len(self.clip("VID0001.mov")) + len(self.clip("VID0002.mov"))
@@ -979,7 +1388,7 @@ sys.exit(m.Companion(home, say=lambda line: None, tick=tick, cards=lambda: [], q
     def test_a_clip_larger_than_the_server_takes_stays_on_the_card(self):
         self.clip("VID0001.mov", n=5000)
         small = self.clip("VID0002.mov", n=100)
-        with mock.patch.object(companion, "MAX_FILE", 2000):
+        with mock.patch.object(companion, "MAX_FILE", len(small) + 1000):
             self.assertEqual(self.run_(self.companion(), card=self.card, offline=True), 1, self.said)
         self.assertTold("VID0001.mov", "larger")
         self.assertEqual(self.collected(), {"VID0002.mov": small})
@@ -1049,6 +1458,13 @@ class WordsTest(Laptop):
                          {"date": "2026-10-11", "place": "park", "tags": ["race"], "note": "windy", "imported_at": "2026-10-11T10:00:00+02:00", "host": "laptop"})
         bare = json.loads(companion.sidecar({**b, "place": "", "tags": [], "note": ""}, None))
         self.assertEqual(bare, {"date": "2026-10-11", "imported_at": "2026-10-11T10:00:00+02:00"})
+
+    def test_a_note_keeps_only_what_a_file_and_a_terminal_can_hold(self):
+        """A byte the terminal could not read comes in as half a character: the note is taken without it."""
+        self.clip("VID0001.mov")
+        pilot = Pilot(Place="park", Note="windy \udcff day\x07, two packs")
+        self.assertEqual(self.run_(self.companion(pilot), card=self.card, offline=True), 0, self.said)
+        self.assertEqual(self.batches()[0]["note"], "windy day, two packs")
 
     def test_a_pilot_who_cannot_be_asked_gets_the_defaults(self):
         """No terminal (a pipe, a job): the place of the last time, today, and no to everything that deletes."""
@@ -1177,6 +1593,69 @@ class QuadTest(Laptop):
         self.assertTold("nowhere.bbl")
         self.assertEqual(self.run_(c, logs=[named], offline=True), 0, self.said)       # given again another day: the laptop has it
         self.assertEqual(len(self.logs()), 2)
+
+    def test_a_saved_log_that_is_gone_from_this_computer_is_saved_again(self):
+        """No erase rests on a log that is nowhere: the flash is read again, and the erase is for that copy."""
+        fc = FakeFc(log())
+        flash = fc.flash
+        self.assertEqual(self.run_(self.companion(Pilot(to_erase="no"), fc), offline=True), 0, self.said)
+        (b,) = self.batches()
+        (self.home / "batches" / b["id"] / b["items"][0]["name"]).unlink()
+        self.run_(self.companion(Pilot(to_erase="yes"), fc), offline=True)
+        self.assertFalse(self.told("still holds the log saved before"), self.said)
+        self.assertEqual([f.read_bytes() for f in (self.home / "batches").rglob("*.bbl")], [flash])
+        self.assertEqual(fc.flash, b"")
+
+    def test_the_same_log_by_cable_and_as_a_file_is_one_log(self):
+        fc = FakeFc(log())
+        saved = self.root / "BTFL_BLACKBOX_LOG_OTTO_20261011_090000_BETAFPVG473_V2.bbl"
+        saved.write_bytes(fc.flash)
+        self.assertEqual(self.run_(self.companion(Pilot(Place="park", to_erase="no"), fc), logs=[saved], offline=True), 0, self.said)
+        self.assertEqual(len(self.logs()), 1)
+        self.assertTold(saved.name, "already")
+
+    def test_a_log_given_as_a_file_erases_nothing(self):
+        """The flash that seems to hold it was never read by this companion: it is not saved a second time, and its
+        erase is the Configurator's, where the file was saved."""
+        fc = FakeFc(log())
+        flash = fc.flash
+        saved = self.root / "BTFL_BLACKBOX_LOG_OTTO_20261011_090000_BETAFPVG473_V2.bbl"
+        saved.write_bytes(flash)
+        self.assertEqual(self.run_(self.companion(Pilot(Place="park")), logs=[saved], offline=True), 0, self.said)
+        pilot = Pilot(to_erase="yes")
+        self.assertEqual(self.run_(self.companion(pilot, fc), offline=True), 0, self.said)
+        self.assertEqual(pilot.was_asked("to erase"), [])
+        self.assertEqual(pilot.was_asked("Place"), [])
+        self.assertEqual(fc.flash, flash)
+        self.assertEqual(self.logs(), {saved.name: flash})
+        self.assertTold("Betaflight Configurator")
+        self.assertNotIn(str(companion.MSP_DATAFLASH_ERASE), fc.asked)
+
+    def test_giving_up_a_batch_that_holds_the_quads_log_is_said_with_the_log(self):
+        """The flash was erased on the word that the log is saved: the folder that holds it is not one to delete
+        without knowing. The way to give the batch up names the log, and a log that went with its folder is said."""
+        self.clip("VID0001.mov")
+        fc = FakeFc(log())
+        self.assertEqual(self.run_(self.companion(Pilot(Place="park", to_erase="yes"), fc), card=self.card, offline=True), 0, self.said)
+        self.assertEqual(fc.flash, b"")
+        (name,) = self.logs()
+        (b,) = self.batches()
+        (self.home / "batches" / b["id"] / "VID0001.mov").unlink()
+        self.assertEqual(self.run_(self.companion(), offline=True), 1, self.said)
+        self.assertTold("VID0001.mov", "not on this computer", name, "--log")
+        shutil.rmtree(self.home / "batches" / b["id"])
+        self.assertEqual(self.run_(self.companion(), offline=True), 1, self.said)
+        self.assertTold(name, "went with")
+        self.assertEqual(self.run_(self.companion(), offline=True), 0, self.said)      # said once
+
+    def test_a_board_that_says_little_of_itself_still_gives_its_log(self):
+        fc = FakeFc(log())
+        fc.board = b"S474"                                                   # the short form: no target, no board name
+        flash = fc.flash
+        self.assertEqual(self.run_(self.companion(Pilot(Place="park", to_erase="no"), fc), offline=True), 0, self.said)
+        (name,) = self.logs()
+        self.assertRegex(name, r"^BTFL_BLACKBOX_LOG_OTTO_20261011_1\d{5}_UNKNOWN\.bbl$")
+        self.assertEqual(self.logs()[name], flash)
 
     def test_two_logs_under_one_name_are_not_one_file_in_the_batch(self):
         first, second = self.root / "a" / "BTFL_BLACKBOX_LOG_OTTO_20261010_203503_BETAFPVG473_V2.bbl", self.root / "b" / "btfl_blackbox_log_otto_20261010_203503_BETAFPVG473_V2.bbl"

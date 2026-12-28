@@ -11,9 +11,9 @@ What a run does, in this order:
 
   1. asks the server how the batches handed in before are doing; the copy this computer kept of one goes when the
      server is done with it and says it has its clips
-  2. saves the quad's blackbox log (or takes one saved with the Betaflight Configurator: --log FILE), checks it, and
+  2. asks where you flew, the day, tags and a note, when there is something new to name
+  3. saves the quad's blackbox log (or takes one saved with the Betaflight Configurator: --log FILE), checks it, and
      offers to erase the flash
-  3. asks where you flew, the day, tags and a note, when there is something new to name
   4. copies the clips that are new on the card: not the ones the server has or is getting, not the ones copied before
   5. uploads what waits, each file from the last byte the server has, and hands the batch in
   6. offers to delete from the card the clips the server has
@@ -61,6 +61,8 @@ PIECE = 1 << 20            # bytes of each end of a clip that its fingerprint re
 SEND = 32 << 20            # bytes in one upload request; what arrived of one cut off is kept by the server
 MAX_FILE = 4 << 30         # the largest file the drop takes: the largest a FAT32 card holds
 BATCH_FILES = 200          # files in one batch (the drop takes 500): a card full of clips goes up as several
+BATCH_BYTES = 8 << 30      # bytes in one batch, and never more than half of what the server's drop takes
+HELLO = 20.0               # seconds the run's first question to the server may take
 MARGIN = 256 << 20         # room this computer keeps after a collect
 TRIES = 5                  # times in a row an upload request may fail before the run gives up
 SIDECAR = "import.json"
@@ -83,6 +85,11 @@ def _plain(name) -> bool:
         return len(name.encode()) <= 200 and not any(ord(c) < 32 or ord(c) == 127 for c in name)
     except UnicodeEncodeError:
         return False
+
+
+def plain(text, most: int = 300) -> str:
+    """What a server said, fit for a terminal: its printable characters, and not too many of them."""
+    return "".join(c for c in text if c.isprintable())[:most] if isinstance(text, str) else ""
 
 
 def is_clip(name) -> bool:
@@ -218,8 +225,7 @@ class DropClient:
             said = json.loads(body).get("error")
         except (ValueError, AttributeError):
             said = None
-        said = "".join(c for c in said if c.isprintable())[:300] if isinstance(said, str) else ""      # it goes to a terminal
-        raise DropError(status, said or f"{what}: the server answered {status}")
+        raise DropError(status, plain(said) or f"{what}: the server answered {status}")
 
     def _ask(self, what: str, method: str, path: str, body=None):
         """A question of the drop's own: its answer as JSON, or a DropError."""
@@ -449,6 +455,8 @@ def default_home(system: str | None = None, env=None, home: Path | None = None) 
 def private_dir(folder: Path) -> None:
     """A folder of the companion's own, for this user alone where the system has such modes (on Windows the user's
     own profile folder is what keeps others out)."""
+    if folder.is_dir():                 # one that was there (--home on a folder of the pilot's) stays as it is
+        return
     folder.mkdir(parents=True, exist_ok=True)
     if os.name == "posix":
         os.chmod(folder, 0o700)
@@ -602,6 +610,10 @@ class SerialLine:
         return got
 
     def close(self) -> None:
+        import fcntl
+        import termios
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(self.fd, termios.TIOCNXCL)
         with contextlib.suppress(OSError):
             os.close(self.fd)
 
@@ -610,6 +622,7 @@ def open_quad(port: str) -> SerialLine:
     """The line to a flight controller on `port`. Python's own library has a serial port on Linux and macOS only."""
     if sys.platform == "win32":
         raise OSError("the quad's cable is not read on Windows: give the log saved with the Betaflight Configurator (--log FILE)")
+    import fcntl
     import termios
     import tty
     try:
@@ -623,6 +636,8 @@ def open_quad(port: str) -> SerialLine:
     try:
         tty.setraw(fd)
         termios.tcflush(fd, termios.TCIOFLUSH)
+        with contextlib.suppress(OSError):                  # this run's alone: another program's bytes would land in a reply
+            fcntl.ioctl(fd, termios.TIOCEXCL)
     except BaseException:
         os.close(fd)
         raise
@@ -679,11 +694,13 @@ def core_temp(status: bytes) -> int | None:
 
 def board_name(info: bytes) -> str:
     """The board's name from MSP_BOARD_INFO: after a 4-byte identifier, the hardware revision (u16) and two bytes,
-    the length-prefixed target name and board name; the target when the board has no name."""
-    p = 8
-    target = info[p + 1:p + 1 + info[p]]
-    p += 1 + info[p]
-    board = info[p + 1:p + 1 + info[p]] if p < len(info) else b""
+    the length-prefixed target name and board name; the target when the board has no name, and nothing when the
+    answer is too short to hold either."""
+    def text(p: int) -> tuple[bytes, int]:
+        n = info[p] if p < len(info) else 0
+        return (info[p + 1:p + 1 + n] if p + 1 + n <= len(info) else b""), p + 1 + n
+    target, p = text(8)
+    board, _ = text(p)
     return (board or target).decode("ascii", "replace")
 
 
@@ -786,7 +803,7 @@ class Blackbox:
         if not flash.used:
             return None
         craft = self.link.request(MSP_NAME).decode("utf-8", "replace")
-        board = board_name(self.link.request(MSP_BOARD_INFO))
+        board = board_name(self.link.request(MSP_BOARD_INFO)) or "UNKNOWN"
         path = Path(folder) / log_name(craft, board, self.clock())
         part = path.with_name(path.name + ".part")
         temp = peak = polled = None
@@ -865,7 +882,7 @@ class Card:
         clips, others = [], []
         with os.scandir(self.folder) as entries:
             for e in entries:
-                st = e.stat(follow_symlinks=False)
+                st = os.lstat(e.path)                       # asked as it is asked again before a clip is kept or deleted
                 if stat.S_ISDIR(st.st_mode):
                     continue
                 if stat.S_ISREG(st.st_mode) and is_clip(e.name):
@@ -885,6 +902,55 @@ def card_at(folder) -> Card:
 
 # ---- what this computer remembers ---------------------------------------------------------------------------------
 
+class ListError(OSError):
+    """The companion's list could not be written: this computer's trouble (a full disk), never the server's."""
+
+
+def local(e) -> bool:
+    """Whether an error is about a file on this computer, and not about the way to the server."""
+    return isinstance(e, OSError) and bool(e.filename)
+
+
+def _limits(device) -> dict:
+    """What a server said its drop takes, as far as it is a number: {"quota": bytes}."""
+    quota = device.get("quota") if isinstance(device, dict) else None
+    return {"quota": quota} if isinstance(quota, int) and not isinstance(quota, bool) and quota > 0 else {}
+
+
+def _listed(state: dict) -> bool:
+    """Whether a list read from the disk is one this companion wrote: every part a run relies on is of its kind."""
+    def text(x) -> bool:
+        return isinstance(x, str)
+
+    def number(x) -> bool:
+        return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+    def item(i) -> bool:
+        if not (isinstance(i, dict) and _plain(i.get("name")) and number(i.get("size")) and i.get("kind") in ("clip", "log")):
+            return False
+        if i["kind"] == "clip":
+            return text(i.get("fingerprint"))
+        return isinstance(i.get("mark"), dict) and number(i["mark"].get("size")) and text(i["mark"].get("ends"))
+
+    def batch(b) -> bool:
+        return (isinstance(b, dict) and text(b.get("id")) and re.fullmatch(_BATCH, b["id"]) is not None and text(b.get("date"))
+                and text(b.get("created_at")) and b.get("stage") in ("pending", "committed", "done")
+                and isinstance(b.get("items"), list) and all(item(i) for i in b["items"])
+                and isinstance(b.get("kept", []), list) and isinstance(b.get("tags", []), list))
+
+    placing = state.get("placing")
+    return (isinstance(state.get("batches"), list) and all(batch(b) for b in state["batches"])
+            and isinstance(state.get("said"), dict) and isinstance(state.get("limits"), dict)
+            and all(isinstance(state.get(k), list) and all(text(f) for f in state[k]) for k in ("had", "unread"))
+            and isinstance(state.get("gone"), list)
+            and all(isinstance(g, dict) and text(g.get("id")) and re.fullmatch(_BATCH, g["id"]) is not None
+                    and isinstance(g.get("names"), list) and all(text(n) for n in g["names"]) for g in state["gone"])
+            and (placing is None or isinstance(placing, dict) and text(placing.get("batch")) and text(placing.get("name"))))
+
+
+_BATCH = r"[0-9]{8}-[0-9]{6}-[a-z0-9]{1,16}"
+
+
 class Store:
     """The companion's list, in one JSON file beside the batches' folders: the batches and their files, what the
     pilot said last, and the fingerprints the server said it has. A change is written before it counts: to a new
@@ -895,18 +961,33 @@ class Store:
         self.state = self._load()
 
     def _load(self) -> dict:
-        fresh = {"version": 1, "batches": [], "said": {}, "had": [], "placing": None}
+        """The list as it is on the disk. One that is not this companion's (cut short, written over by something
+        else) is not guessed at and not written over: the run stops, and says where the batches' files are."""
+        fresh = {"version": 1, "batches": [], "said": {}, "had": [], "unread": [], "gone": [], "limits": {}, "placing": None}
+        path = self.home / "state.json"
         try:
-            state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            state = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return fresh
-        if not isinstance(state, dict) or state.get("version", 1) != 1:
-            raise RuntimeError(f"{self.home / 'state.json'} was written by a newer companion: get the newer acroscope_companion.py")
-        return {**fresh, **state}
+        except ValueError:
+            state = None
+        version = state.get("version", 1) if isinstance(state, dict) else 1
+        if isinstance(version, int) and not isinstance(version, bool) and version > 1:
+            raise RuntimeError(f"{path} was written by a newer companion: get the newer acroscope_companion.py")
+        state = {**fresh, **state} if isinstance(state, dict) else None
+        if state is None or version != 1 or not _listed(state):
+            raise RuntimeError(f"{path} cannot be read as this companion's list, so nothing is done. Put a copy of it back, or move it "
+                               f"away to start a new list. The files of the batches it listed stay in {self.home / 'batches'}: a folder "
+                               "there is taken in again with --card FOLDER (its clips) and --log FILE (a log).")
+        return state
 
     def _write(self, state: dict) -> None:
-        private_dir(self.home)
-        write_private(self.home / "state.json", json.dumps(state, indent=1, ensure_ascii=False).encode())
+        path = self.home / "state.json"
+        try:
+            private_dir(self.home)
+            write_private(path, json.dumps(state, indent=1, ensure_ascii=False).encode())
+        except OSError as e:
+            raise ListError(e.errno or errno.EIO, e.strerror or str(e), str(path)) from e
 
     def update(self, change):
         """`change(state)` on a copy, written and then taken; when it raises or cannot be written, nothing changed."""
@@ -921,7 +1002,7 @@ class Store:
         return next((b for b in self.state["batches"] if b["id"] == batch), None)
 
     def dir(self, batch: str) -> Path:
-        if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-z0-9]{1,16}", batch):
+        if not re.fullmatch(_BATCH, batch):
             raise ValueError(f"{batch}: not a batch id")
         return self.home / "batches" / batch
 
@@ -1023,20 +1104,27 @@ class Companion:
         except ValueError as e:
             raise Stop(str(e)) from None
         try:
-            device = self.connect(url, token).device()
+            server = self.connect(url, token)
+            server.timeout = min(server.timeout, HELLO)     # a small question: a server that is not there is not waited for
+            device = server.device()
         except DropError as e:
             if e.status == 401:
                 raise Stop("the server does not take this code's token: pair a new device in the player (config page, devices tab).") from None
             raise Stop(f"what answers at {url} is not the drop: {e}") from None
         except (OSError, http.client.HTTPException) as e:
             raise Stop(f"the server does not answer at {url} ({why(e)}).") from None
+        name = plain(device["name"], 80) or "this computer"
         with lock(self.home):
             store = Store(self.home)
             before = store.pairing
-            store.pair(url, token, device["name"])
-            if before and before["url"] != url:             # what another server said it has says nothing of this one
-                store.update(lambda s: s.update(had=[]))
-        return device["name"]
+            store.pair(url, token, name)
+
+            def change(s):
+                if before and before["url"] != url:         # what another server said, it said of itself
+                    s.update(had=[], unread=[], gone=[])
+                s["limits"] = _limits(device)
+            store.update(change)
+        return name
 
     # ---- a run ---------------------------------------------------------------------------------------------------
 
@@ -1060,6 +1148,7 @@ class Companion:
         self._mend()
         server = self._server(offline)
         if server:
+            self._take_back(server)
             server = self._look_in(server)
         card = self._card(card)
         plan = None
@@ -1088,13 +1177,16 @@ class Companion:
         self._summary()
 
     def _mend(self) -> None:
-        """What a run that was stopped left behind: copies on their way in, and a file whose place in its batch was
-        noted and not taken. A batch whose folder the pilot deleted is off the list (that is how one is given up); one
-        that misses a file is said."""
+        """What a run that was stopped left behind: copies on their way in, a file whose place in its batch was noted
+        and not taken, a copy that was to be deleted and was not. A batch whose folder the pilot deleted is off the
+        list (that is how one is given up); one that misses a file is said, and so is a folder that is on no list."""
         if self.store.tmp.is_dir():
             for p in self.store.tmp.iterdir():
                 with contextlib.suppress(OSError):
                     p.unlink()
+        for b in self.store.state["batches"]:
+            if b["stage"] == "done":
+                self._clear(b, title(b))
         given_up = []
 
         def change(s):
@@ -1111,6 +1203,8 @@ class Companion:
                 if b["stage"] == "committed" or (b["stage"] == "pending" and b["items"]):
                     s["batches"].remove(b)
                     given_up.append(b)
+                    if b["stage"] == "pending":             # what it left staged is taken back when the server is in reach
+                        s["gone"] = (s["gone"] + [{"id": b["id"], "names": [i["name"] for i in b["items"]]}])[-50:]
                 elif b.get("kept"):
                     b["kept"] = []
             s["batches"] = [b for b in s["batches"] if b["stage"] != "pending" or b["items"]]
@@ -1119,8 +1213,14 @@ class Companion:
                 s["batches"].remove(old)
         self.store.update(change)
         for b in given_up:
-            self.say(f"{title(b)}: its folder is gone from this computer, so the batch is off the list. " + (
-                "Clips of it that are still on the card are new again." if b["stage"] == "pending" else "It was handed in: the player says how it went."))
+            logs = [i["name"] for i in b["items"] if i["kind"] == "log"]
+            gone = f"{title(b)}: its folder is gone from this computer, so the batch is off the list. "
+            if b["stage"] != "pending":
+                self.say(gone + "It was handed in: the player says how it went.")
+            elif logs:
+                self.fail(gone + f"The quad's log it held ({', '.join(logs)}) went with it. Clips of it that are still on the card are new again.")
+            else:
+                self.say(gone + "Clips of it that are still on the card are new again.")
         for b in self.store.state["batches"]:
             if b["stage"] != "pending":
                 continue
@@ -1129,8 +1229,55 @@ class Companion:
                 if not f.is_file() or f.stat().st_size != i["size"]:
                     self.broken.add(b["id"])
                     self.fail(f"{i['name']} of {title(b)} is not on this computer as it was collected, so the batch is not handed in. "
-                              f"Put the file back, or delete the folder to give the batch up: {self.store.dir(b['id'])}")
+                              f"Put the file back, or give the batch up. {self._way_out(b)}")
                     break
+        listed, strays = {b["id"] for b in self.store.state["batches"]}, []
+        with contextlib.suppress(OSError):
+            for d in sorted((self.home / "batches").iterdir()):
+                if d.name in listed or not d.is_dir():
+                    continue
+                try:
+                    d.rmdir()                               # one a run made and never filled
+                except OSError:
+                    strays.append(d.name)
+        if strays:
+            one = len(strays) == 1
+            self.say(f"{count(len(strays), 'folder')} in {self.home / 'batches'} {'is' if one else 'are'} on no list of this companion "
+                     f"({', '.join(strays[:5])}{', ...' if len(strays) > 5 else ''}): nothing is done with {'it' if one else 'them'}. "
+                     "Take the files in again (--card FOLDER for clips, --log FILE for a log), or delete the folder.")
+
+    def _way_out(self, b: dict) -> str:
+        """How a batch that cannot go is given up, and what must not go with it."""
+        folder = self.store.dir(b["id"])
+        logs = [i["name"] for i in b["items"] if i["kind"] == "log" and (folder / i["name"]).is_file()]
+        return f"To give it up, delete its folder: {folder}." + (
+            f" It holds the quad's log ({', '.join(logs)}): move that out first and give it again with --log FILE, or it is lost." if logs else "")
+
+    def _clear(self, b: dict, named: str) -> bool:
+        """This computer's copy of a batch the server is done with: every file but the clips that stay (`kept`).
+        What cannot be deleted now (a file another program holds) is said, and the next run tries again."""
+        folder, kept, left = self.store.dir(b["id"]), b.get("kept") or [], []
+        if not folder.is_dir():
+            return True
+        for i in b["items"]:
+            if i["name"] not in kept:
+                try:
+                    (folder / i["name"]).unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    left.append(f"{i['name']} ({why(e)})")
+        if not kept and not left:
+            shutil.rmtree(folder, ignore_errors=True)
+        if left:
+            self.fail(f"{named}: the server is done with it, but this computer's copy could not be deleted: {', '.join(left)}. "
+                      f"The next run tries again: {folder}")
+        return not left
+
+    def _most(self) -> int:
+        """The bytes a batch may hold: half of what the server's drop takes at most, as far as that is known."""
+        quota = self.store.state["limits"].get("quota")
+        return min(BATCH_BYTES, quota // 2) if quota else BATCH_BYTES
 
     # ---- the server ----------------------------------------------------------------------------------------------
 
@@ -1143,8 +1290,9 @@ class Companion:
             self.say("not paired with a server yet: this run only collects. Pair with: acroscope_companion.py pair")
             return None
         server = self.connect(pairing["url"], pairing["token"])
+        patient, server.timeout = server.timeout, min(server.timeout, HELLO)
         try:
-            server.device()
+            limits = _limits(server.device())
         except DropError as e:
             if e.status == 401:
                 self.fail("the server no longer takes this computer's token (was the device revoked?): pair again with "
@@ -1155,7 +1303,27 @@ class Companion:
         except (OSError, http.client.HTTPException) as e:
             self.say(f"the server does not answer ({why(e)}): this run only collects. Run it again when the server is in reach.")
             return None
+        finally:
+            server.timeout = patient
+        if limits != self.store.state["limits"]:
+            self.store.update(lambda s: s.update(limits=limits))
         return server
+
+    def _take_back(self, server) -> None:
+        """What the batches given up since left staged on the server: taken back, so the server does not call their
+        clips on their way for as long as it keeps a staging nobody finishes. A batch whose commit had arrived is
+        the server's, and stays."""
+        for g in list(self.store.state["gone"]):
+            try:
+                for name in [*g["names"], SIDECAR]:
+                    if _plain(name):
+                        server.delete(g["id"], name)
+            except DropError as e:
+                if not 400 <= e.status < 500:               # the server is in trouble: asked again at the next run
+                    return
+            except (OSError, http.client.HTTPException):    # handed in after all is a refusal (4xx): not ours to take, and let go
+                return
+            self.store.update(lambda s, g=g: s.update(gone=[x for x in s["gone"] if x["id"] != g["id"]]))
 
     def _known(self, server, fingerprints: list[str]) -> tuple[set, set]:
         """(the clips the server has, the ones on their way to it), of the ones asked about and of no other. An
@@ -1198,7 +1366,7 @@ class Companion:
                 elif row["status"] == "done":
                     self._done(server, b, row)
                 elif row["status"] == "failed":
-                    self.fail(f"{title(b)}: it failed on the server: {row.get('error') or 'the server does not say why'}. This computer keeps "
+                    self.fail(f"{title(b)}: it failed on the server: {plain(row.get('error')) or 'the server does not say why'}. This computer keeps "
                               "its copy. Try the batch again in the player's inbox, then run this again.")
                 else:
                     self.say(f"{title(b)}: handed in, the server is not done with it yet. This computer keeps its copy until it is.")
@@ -1206,38 +1374,51 @@ class Companion:
             self.fail(f"the server could not say how the batches are doing: {e}. Nothing was deleted.")
             return None
         except (OSError, http.client.HTTPException) as e:
+            if local(e):
+                raise
             self.say(f"the server stopped answering ({why(e)}): this run only collects.")
             return None
         return server
 
     def _done(self, server, b: dict, row: dict) -> None:
+        """A batch the server is done with: what it made of the clips is said, and this computer's copy goes, but
+        for the clips the server does not have."""
         folder = self.store.dir(b["id"])
         clips = [i for i in b["items"] if i["kind"] == "clip" and (b["stage"] != "done" or i["name"] in b.get("kept", []))]
         have = self._known(server, [i["fingerprint"] for i in clips])[0] if clips else set()
         kept = [i["name"] for i in clips if i["fingerprint"] not in have]
-        said = {k: row.get(k) for k in ("status", "session", "place") if isinstance(row.get(k), str)}
-        named = dict(b, place=said.get("place") or b.get("place"), date=(said.get("session") or b["date"])[:10])
+        said = {k: plain(row.get(k), 80) for k in ("status", "session", "place") if isinstance(row.get(k), str)}
+        named = title(dict(b, place=said.get("place") or b.get("place"), date=(said.get("session") or b["date"])[:10]))
         first = b["stage"] != "done"
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+
+        def under(key: str) -> list[dict]:
+            names = result.get(key) if isinstance(result.get(key), list) else []
+            return [i for i in clips if i["name"] in names]
+        short, unread = under("short"), under("broken")
 
         def change(s):
             mine = next(x for x in s["batches"] if x["id"] == b["id"])
             mine.update(stage="done", server=said, kept=kept)
             s["had"] = (s["had"] + sorted(have - set(s["had"])))[-5000:]
+            s["unread"] = (s["unread"] + sorted({i["fingerprint"] for i in unread} - set(s["unread"])))[-5000:]
         self.store.update(change)                            # first what stays is noted, then the rest goes
-        for i in b["items"]:
-            if i["name"] not in kept:
-                with contextlib.suppress(FileNotFoundError):
-                    (folder / i["name"]).unlink()
-        if not kept:
-            shutil.rmtree(folder, ignore_errors=True)
-            what = count(sum(1 for i in b["items"] if i["kind"] == "clip"), "clip") + ", " + count(sum(1 for i in b["items"] if i["kind"] == "log"), "log")
-            self.say(f"{title(named)}: the server is done with it ({what}). This computer's copy is deleted." if first
-                     else f"{title(named)}: the server has the rest of it now. This computer's copy is deleted.")
-        else:
-            self.fail(f"{title(named)}: the server is done with the batch, but it does not have {', '.join(kept)}. "
+        cleared = self._clear(self.store.batch(b["id"]), named)
+        if kept:
+            self.fail(f"{named}: the server is done with the batch, but it does not have {', '.join(kept)}. "
                       f"{'Its copy stays' if len(kept) == 1 else 'Their copies stay'} here: {folder}. "
                       "A clip that is still on the card goes up again by itself. For one that is not: copy it into a folder of its own and "
                       "run this with --card and that folder.")
+        elif cleared:
+            what = count(sum(1 for i in b["items"] if i["kind"] == "clip"), "clip") + ", " + count(sum(1 for i in b["items"] if i["kind"] == "log"), "log")
+            self.say(f"{named}: the server is done with it ({what}). This computer's copy is deleted." if first
+                     else f"{named}: the server has the rest of it now. This computer's copy is deleted.")
+        if short:
+            self.say(f"  {', '.join(i['name'] for i in short)}: too short to keep, the server binned {'it' if len(short) == 1 else 'them'}.")
+        if unread:
+            one = len(unread) == 1
+            self.fail(f"  {', '.join(i['name'] for i in unread)}: the server could not read {'it' if one else 'them'}, and set aside what came. "
+                      f"{'Its copy' if one else 'Their copies'} on the card {'is' if one else 'are'} not offered for deleting.")
 
     # ---- the card ------------------------------------------------------------------------------------------------
 
@@ -1288,14 +1469,15 @@ class Companion:
             try:
                 have, arriving = self._known(server, ask)
                 asked = True
-                self._remember(have)
             except DropError as e:
                 self.fail(f"the server could not say which clips it has: {e}. Nothing is uploaded or freed in this run.")
                 server = None
             except (OSError, http.client.HTTPException) as e:
                 self.say(f"the server stopped answering ({why(e)}): this run only collects.")
                 server = None
-        if not asked:
+        if asked:
+            self._remember(have)
+        else:
             have = set(ask) & set(self.store.state["had"])
         fresh = [c for c in clips if c.name in prints and c.name not in twins and prints[c.name] not in here | have | arriving]
         large = [c for c in fresh if c.size > MAX_FILE]
@@ -1369,7 +1551,8 @@ class Companion:
         the rename is put right by the next (`_mend`). When the note cannot be written, nothing moved."""
         current = self.store.batch(self.batch) if self.batch else None
         new = None
-        if current is None or len(current["items"]) >= BATCH_FILES:
+        if current is None or len(current["items"]) >= BATCH_FILES or (
+                current["items"] and sum(i["size"] for i in current["items"]) + item["size"] > self._most()):
             now = self.clock()
             new = {"id": batch_id(now), "place": self.words["place"], "date": self.words["date"], "created_at": now.isoformat(timespec="seconds"),
                    "tags": self.words["tags"], "note": self.words["note"], "stage": "pending", "items": []}
@@ -1432,7 +1615,8 @@ class Companion:
 
     def _flash(self, box: Blackbox):
         """What there is to do with the quad's flash: ("new", bytes) for a log to save, ("saved", item) for one this
-        computer saved before and the flash still holds, None for nothing."""
+        computer saved off it before and the flash still holds, ("file", item) for one the pilot gave as a file,
+        None for nothing."""
         try:
             flash = box.flash()
             if not flash.present:
@@ -1443,13 +1627,16 @@ class Companion:
                 return None
             for _, item in self._saved_logs():
                 if item["mark"]["size"] == flash.used and box.holds(item["mark"]):
-                    return "saved", item
+                    return ("file" if item.get("from") == "file" else "saved"), item
             return "new", flash.used
         except OSError as e:
             self.fail(f"the quad does not answer as a Betaflight flight controller does ({why(e)}). Its flash is left as it is.")
             return None
 
     def _log(self, box: Blackbox, job) -> None:
+        if job[0] == "file":                                # never read off the quad by this companion: no erase rests on it
+            return self.say(f"the quad: its flash holds the log you gave as a file ({job[1]['name']}). It is not saved again, and not "
+                            "erased from here: erase the flash in the Betaflight Configurator, where you saved it.")
         if job[0] == "saved":
             item = job[1]
             self.say(f"the quad: its flash still holds the log saved before ({item['name']}): it is not saved again.")
@@ -1536,7 +1723,9 @@ class Companion:
                     return next((line.split(":", 1)[1].strip() for line in lines if line.startswith(f"H {key}:")), "")
                 board = header("Board information").split(" ")[-1] or "UNKNOWN"
                 name = log_name(header("Craft name"), board, datetime.fromtimestamp(os.path.getmtime(f)))
-            self._place(part, {"name": name, "size": mark["size"], "kind": "log", "mark": mark})
+            if mark in [i["mark"] for _, i in self._saved_logs()]:      # the cable brought the same log in this run
+                return self.say(f"{f.name}: this computer has this log already.")
+            self._place(part, {"name": name, "size": mark["size"], "kind": "log", "mark": mark, "from": "file"})
             self.say(f"the saved log is taken in as {name}.")
         except (OSError, Stop) as e:
             self.fail(f"{f.name}: not taken in: {e if isinstance(e, Stop) else why(e)}")
@@ -1580,7 +1769,9 @@ class Companion:
             "date": self._until("Day flown", said.get("date", today) if same else today, day, "a day is written YYYY-MM-DD, like 2026-12-28."),
             "tags": self._until("Tags, with commas between them", ", ".join(said.get("tags", [])) if same else "", tags,
                                 "a tag is at most 40 characters."),
-            "note": self._until("Note", said.get("note", "") if same else "", lambda t: " ".join(t.split())[:2000], ""),
+            # one line of what a file and a terminal can hold: a byte the terminal could not read comes as half a character
+            "note": self._until("Note", said.get("note", "") if same else "",
+                                lambda t: " ".join("".join(c for c in t if c.isprintable() or c.isspace()).split())[:2000], ""),
         }
         self.store.update(lambda s: s.update(said=dict(words, on=today)))
         if not words["place"]:
@@ -1606,6 +1797,8 @@ class Companion:
                     return self.fail(f"{title(b)}: the server has no room for it right now ({e}). Run this again later.")
                 return self.fail(f"{title(b)}: not handed in: {e}")
             except (OSError, http.client.HTTPException) as e:
+                if local(e):
+                    raise
                 return self.fail(f"{title(b)}: the connection broke ({why(e)}). What went up stays up: run it again to go on.")
 
     def _hand_in(self, server, b: dict) -> None:
@@ -1616,6 +1809,11 @@ class Companion:
         side = sidecar(b, (self.store.pairing or {}).get("device")).encode()
         items = sorted(b["items"], key=lambda i: (i["kind"] != "log", i["name"]))       # the logs first: small, and ingest wants them first
         total = sum(i["size"] for i in items)
+        quota = _limits(server.device()).get("quota")
+        if quota and total + len(side) > quota:
+            raise Stop(f"{title(b)}: it is larger than the server's drop takes in all ({size(total)}, and the drop takes {size(quota)}), "
+                       f"so it cannot go up as it is. {self._way_out(b)} Its clips that are still on the card are then collected again, "
+                       "in batches that fit.")
         self.say(f"{title(b)}: uploading {count(len(items), 'file')}, {size(total)}.")
         try:
             server.put(batch, SIDECAR, side)
@@ -1627,7 +1825,17 @@ class Companion:
                 raise
             self._committed(batch, row)
             return self.say(f"{title(b)}: it was handed in before (the answer was lost then).")
-        ups = {i["name"]: server.declare(batch, i["name"], i["size"]) for i in items}
+        ups = {}
+        try:
+            for i in items:
+                ups[i["name"]] = server.declare(batch, i["name"], i["size"])
+        except DropError as e:
+            if e.status == 507:                             # no room for all of it now: what has no byte there yet holds none either
+                for name, upload in ups.items():
+                    with contextlib.suppress(DropError, OSError, http.client.HTTPException):
+                        if server.offset(upload) == 0:
+                            server.delete(batch, name)
+            raise
         sent, up = [], 0
         for i in items:
             if i["kind"] == "clip" and server.offset(ups[i["name"]]) < i["size"]:        # not whole here: so a yes is not about our own
@@ -1639,7 +1847,8 @@ class Companion:
                     continue
                 if i["fingerprint"] in arriving:
                     raise Stop(f"{title(b)}: {i['name']} is on its way to the server from another device, so it is not sent again and the batch waits. "
-                               "Run this again when that device's batch is done.")
+                               "Run this again when that device's batch is done. (Was that device this computer, before it was paired again? "
+                               "Then revoke the old one on the player's config page, devices tab: what it left half up goes with it.)")
             before = up
             server.send(batch, i["name"], folder / i["name"], piece=self.piece,
                         progress=lambda at, i=i, before=before: self.tick(f"uploading {i['name']}: {(before + at) * 100 // max(total, 1)}% of {size(total)}"))
@@ -1655,7 +1864,7 @@ class Companion:
         self.say(f"{title(b)}: handed in. The server takes it from here; this computer keeps its copy until the server is done.")
 
     def _committed(self, batch: str, row: dict) -> None:
-        said = {k: row.get(k) for k in ("status", "session", "place") if isinstance(row.get(k), str)}
+        said = {k: plain(row.get(k), 80) for k in ("status", "session", "place") if isinstance(row.get(k), str)}
         self.store.update(lambda s: next(x for x in s["batches"] if x["id"] == batch).update(stage="committed", server=said))
 
     def _let_go(self, batch: str, item: dict) -> None:
@@ -1672,7 +1881,8 @@ class Companion:
 
     def _free(self, card: Card, server) -> None:
         """Delete from the card the clips the server has: asked about now, named to the pilot, and after a yes each
-        one read off the card again right before it goes. On its way to the server is never enough."""
+        one read off the card again right before it goes. On its way to the server is never enough, and a clip the
+        server said it could not read is not offered."""
         try:
             clips, _ = card.files()
             prints = {}
@@ -1685,7 +1895,14 @@ class Companion:
         except (OSError, http.client.HTTPException) as e:
             return self.say(f"the card is not freed: {why(e)}.")
         self._remember(have)
-        offer = [c for c in clips if prints.get(c.name) in have]
+        unread = set(self.store.state["unread"])
+        offer = [c for c in clips if prints.get(c.name) in have - unread]
+        aside = [c for c in clips if prints.get(c.name) in have & unread]
+        if aside:                                           # what is on the card may be the only copy that plays
+            one = len(aside) == 1
+            self.say(f"{', '.join(c.name for c in aside)}: the server could not read {'it' if one else 'them'}, so "
+                     f"{'it stays' if one else 'they stay'} on the card. Play {'it' if one else 'them'} from the card, and delete "
+                     f"{'it' if one else 'them'} there yourself if {'it is' if one else 'they are'} no good.")
         if not offer:
             return
         self.say(f"{count(len(offer), 'clip')} on the card {'is' if len(offer) == 1 else 'are'} on the server ({size(sum(c.size for c in offer))}):")
@@ -1740,8 +1957,11 @@ def main(argv=None) -> int:
         import getpass
         try:
             name = c.pair(getpass.getpass("The pairing code from the player (config page, devices tab). It is not shown as you paste it: "))
-        except (Stop, Busy) as e:
+        except (Stop, Busy, RuntimeError) as e:             # a list that cannot be read, too: nothing is paired over it
             print(e, file=sys.stderr)
+            return 1
+        except OSError as e:
+            print(f"not paired: {why(e)}{f' ({e.filename})' if e.filename else ''}.", file=sys.stderr)
             return 1
         except (EOFError, KeyboardInterrupt):
             print("\nnot paired.", file=sys.stderr)

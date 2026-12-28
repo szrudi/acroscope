@@ -285,6 +285,8 @@ class MspTest(unittest.TestCase):
         self.assertEqual(companion.board_name(info), "BETAFPVG473_V2")
         self.assertEqual(companion.board_name(b"S474" + bytes(4) + bytes([9]) + b"STM32G47X" + bytes([0])), "STM32G47X")
         self.assertEqual(companion.board_name(b"S474" + bytes(4) + bytes([9]) + b"STM32G47X"), "STM32G47X")
+        for short in (b"", b"S474", b"S474" + bytes(4), b"S474" + bytes(4) + bytes([9]) + b"STM"):     # an older firmware's answer
+            self.assertEqual(companion.board_name(short), "", short)
 
     def test_the_core_temperature_when_the_firmware_tells_it(self):
         status = bytes(15) + bytes([1, 0xAA]) + bytes([26]) + bytes(4) + bytes([0])
@@ -473,8 +475,13 @@ class BlackboxTest(Tmp):
             try:
                 saved = companion.Blackbox(line, clock=lambda: AT).download(self.root)
                 self.assertEqual(saved.path.read_bytes(), fc.flash)
+                # the line is this run's alone: a second program's bytes would land in the middle of a reply
+                if os.geteuid():                                     # root may open what is another's alone
+                    with self.assertRaisesRegex(OSError, "in use"):
+                        companion.open_quad(os.ttyname(slave))
             finally:
                 line.close()
+            companion.open_quad(os.ttyname(slave)).close()             # let go of: the Configurator can have it
         finally:
             stop.set()
             t.join(2)
@@ -574,7 +581,8 @@ class SystemsTest(Tmp):
 class StoreTest(Tmp):
     def test_a_change_is_written_whole_or_not_at_all(self):
         store = companion.Store(self.root / "home")
-        store.update(lambda s: s["batches"].append({"id": "20261010-123023-abcdef", "items": []}))
+        store.update(lambda s: s["batches"].append({"id": "20261010-123023-abcdef", "date": "2026-10-10", "created_at": "2026-10-10T12:30:23+02:00",
+                                                    "stage": "pending", "items": []}))
         self.assertEqual(companion.Store(self.root / "home").state["batches"][0]["id"], "20261010-123023-abcdef")
         before = (self.root / "home" / "state.json").read_bytes()
 
@@ -598,7 +606,7 @@ class StoreTest(Tmp):
 
     @unittest.skipUnless(POSIX, "modes as POSIX has them")
     def test_the_token_is_in_a_file_only_the_user_can_read(self):
-        os.umask(os.umask(0o022))
+        self.addCleanup(os.umask, os.umask(0o022))                    # a mask that would leave the file open to all
         store = companion.Store(self.root / "home")
         store.pair("https://acroscope.example.org", TOKEN, "laptop")
         f = self.root / "home" / "pairing.json"
@@ -609,6 +617,37 @@ class StoreTest(Tmp):
         f.chmod(0o644)                                               # loosened since: tightened again when it is read
         companion.Store(self.root / "home").pairing
         self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(POSIX, "modes as POSIX has them")
+    def test_a_folder_that_was_there_keeps_its_mode(self):
+        """--home on a folder the pilot shares: the token's file is the pilot's alone, the folder stays as it was."""
+        home = self.root / "shared"
+        home.mkdir()
+        home.chmod(0o755)
+        companion.Store(home).pair("https://acroscope.example.org", TOKEN, "laptop")
+        self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((home / "pairing.json").stat().st_mode), 0o600)
+
+    def test_a_list_that_cannot_be_read_is_not_guessed_at(self):
+        home = self.root / "home"
+        home.mkdir()
+        good = {"id": "20261010-123023-abcdef", "date": "2026-10-10", "created_at": "2026-10-10T12:30:23+02:00", "stage": "pending",
+                "items": [{"name": "VID0001.mov", "size": 3, "kind": "clip", "fingerprint": "a" * 64}]}
+        wrong = [b"", b"{", b"[]", b"\xff\xfe", b'{"version": 1, "batches": 5}', b'{"version": 1, "batches": [], "had": 7}',
+                 b'{"version": 1, "batches": [], "said": []}', b'{"version": 1, "batches": [], "placing": "x"}',
+                 b'{"version": 1, "batches": [], "gone": [{"id": "../x", "names": []}]}',
+                 b'{"version": 1, "batches": [], "gone": [{"id": "20261010-123023-abcdef", "names": [5]}]}']
+        for change in ({"id": "../x"}, {"stage": "lost"}, {"items": {}}, {"date": 5}, {"items": [{"name": "VID0001.mov"}]},
+                       {"items": [dict(good["items"][0], name="../VID0001.mov")]}, {"items": [dict(good["items"][0], size="3")]},
+                       {"items": [dict(good["items"][0], kind="log")]}, {"items": [dict(good["items"][0], fingerprint=None)]}):
+            wrong.append(json.dumps({"version": 1, "batches": [dict(good, **change)]}).encode())
+        for text in wrong:
+            (home / "state.json").write_bytes(text)
+            with self.assertRaisesRegex(RuntimeError, "cannot be read", msg=text):
+                companion.Store(home)
+            self.assertEqual((home / "state.json").read_bytes(), text)
+        (home / "state.json").write_text(json.dumps({"version": 1, "batches": [good]}))
+        self.assertEqual(companion.Store(home).state["batches"], [good])
 
     def test_a_state_from_a_newer_companion_is_not_written_over(self):
         home = self.root / "home"
