@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -1137,16 +1138,23 @@ class CommandTest(_Prep):
         drop.create(DEV, B, NAME, len(LOG))
         self.assertEqual(self.run_it(), [{"batch": B, "name": NAME, "prepared": False}])           # not here whole
         drop.append(DEV, B, NAME, 0, io.BytesIO(LOG), len(LOG))
-        with mock.patch("builtins.print") as progress:
+        with mock.patch("builtins.print") as said:
             self.assertEqual(self.run_it(), [{"batch": B, "name": NAME, "prepared": True}])
-        self.assertEqual(progress.call_args[0][0], f"{NAME}: decoding arm 2/2")
-        self.assertIs(progress.call_args[1]["file"], __import__("sys").stderr)                     # into the server's log
+        said.assert_not_called()                                             # the server's child: no line an arm
         self.put("bad.bbl", LOG)
 
         def reader(path):
             raise ValueError("not a blackbox log")
-        with mock.patch.object(orangebox.reader, "Reader", reader):
+        with mock.patch.object(orangebox.reader, "Reader", reader), mock.patch("builtins.print") as said:
             self.assertEqual(self.run_it("bad.bbl"), [{"batch": B, "name": "bad.bbl", "prepared": False, "error": "ValueError: not a blackbox log"}])
+        said.assert_called_once_with("bad.bbl: not decoded ahead: ValueError: not a blackbox log", file=sys.stderr)   # one line, into the server's log
+
+    def test_by_hand_on_a_terminal_it_says_each_arm(self):
+        self.put(NAME, LOG)
+        terminal = mock.Mock(isatty=lambda: True)
+        with mock.patch.object(sys, "stderr", terminal), mock.patch("builtins.print") as said:
+            self.assertEqual(self.run_it(), [{"batch": B, "name": NAME, "prepared": True}])
+        self.assertEqual(said.call_args_list, [mock.call(f"{NAME}: decoding arm {i}/2", file=terminal) for i in (1, 2)])
 
     def test_held_back_for_room_is_its_own_exit(self):
         self.put(NAME, LOG)

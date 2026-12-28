@@ -249,6 +249,9 @@ What it rests on:
 
 `acroscope prepare <device> <batch> <name>` is the child the turn runs.
 
+- In the server's log a log's preparation is one line when it starts, and one more when it failed or was stopped.
+- Run by hand on a terminal, the command says each arm as it decodes it.
+
 ## When a batch fails
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
