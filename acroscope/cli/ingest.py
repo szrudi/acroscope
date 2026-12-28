@@ -77,7 +77,11 @@ def cmd_ingest(a):
 def cmd_prepare(a):
     if sessions.remote():
         sys.exit("prepare runs where the data is: on the server (unset ACROSCOPE_URL there)")
-    rec = prepare.prepare(a.device, a.batch, a.name, progress=lambda m: print(m, file=sys.stderr))
+    try:
+        rec = prepare.prepare(a.device, a.batch, a.name, progress=lambda m: print(m, file=sys.stderr))
+    except prepare.NoRoom:
+        out({"batch": a.batch, "name": a.name, "prepared": False, "held": "the cache's disk is short of room"})
+        sys.exit(prepare.HELD_BACK)
     out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))
 
 

@@ -18,8 +18,10 @@ notes it as a decode that failed is noted: neither is tried again. The laptop's 
 push user's ground.
 
 The quota a device's staging is held against is of the data's disk. What is decoded of a log is some four times its
-size, on the cache's: nothing is prepared while that disk has less than PREP_MIN_FREE free (`room`).
+size, on the cache's: nothing is prepared while that disk has less than PREP_MIN_FREE free (`room`, `NoRoom`). A
+file held back for that is not one that failed: it is prepared when there is room again.
 """
+import errno
 import json
 import os
 import shutil
@@ -32,6 +34,11 @@ from ..sources import blackbox
 
 
 VERSION = 1          # of prep.json: what was prepared under another is not taken
+HELD_BACK = 75       # the exit of a `prepare` child that was held back for room (sysexits' "try again later")
+
+
+class NoRoom(Exception):
+    """The cache's disk is short of the room kept free: nothing was prepared, and that says nothing of the file."""
 
 
 def room() -> bool:
@@ -68,25 +75,36 @@ def waiting() -> list[dict]:
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     """One staged log decoded ahead of its batch's commit: its record, or None when there is nothing to prepare (not
-    a log, not here whole) or the file was taken back or sent again meanwhile. The record and the arms appear under
-    the file's name together, in one rename, once the file was seen unchanged: a preparation cut short is none."""
+    a log, not here whole), the file was taken back or sent again meanwhile, or the disk filled under the decode.
+    The record and the arms appear under the file's name together, in one rename, once the file was seen unchanged:
+    a preparation cut short is none. NoRoom when the cache's disk is short of room before it starts."""
     src, declared = drop.staged_file(device, batch, name)
     folder = drop.prep(device, batch, name)
     try:
         stamp = drop.file_stamp(src)
     except OSError:
         return None
-    if not name.lower().endswith(".bbl") or stamp is None or stamp[1] != declared or not room():
+    if not name.lower().endswith(".bbl") or stamp is None or stamp[1] != declared:
         return None
-    folder.parent.mkdir(parents=True, exist_ok=True)
+    if not room():
+        raise NoRoom(name)
     # this run's own, so no two ever write the same arms; beside where it ends up (one rename away, on one disk) and
     # named after its file, so what a run that was killed left can go with the file (drop.unprepare)
-    work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
+    for again in (True, False):
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
+            break
+        except FileNotFoundError:           # the batch's folder went between the two (drop._prune, as another file
+            if not again:                   # of the batch was taken back): made again, once
+                raise
     try:
         rec = _made(stamp) | {"name": name}
         try:
             blackbox.decode_into(src, work / "arms", progress)
         except Exception as e:  # noqa: BLE001  (not a log the decoder reads: ingest will say what it finds)
+            if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+                return None                 # the disk filled under it: nothing of the file's, and nothing is noted
             rec["error"] = f"{type(e).__name__}: {e}".replace(str(src), name)[:200]
         try:
             same = drop.file_stamp(src) == stamp

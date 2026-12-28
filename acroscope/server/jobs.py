@@ -236,7 +236,7 @@ def prepare_staged() -> bool:
     A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
     a server started later does not try it either; one that left nothing at all is not started again by this
     server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room (the child
-    asks too: the disk can fill between the two), and tried when there is room again."""
+    asks too, and says so by its exit: the disk can fill between the two), and tried when there is room again."""
     global _no_room
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["stamp"])
@@ -252,14 +252,15 @@ def prepare_staged() -> bool:
         print(f"prepare {f['batch']}/{f['name']}", flush=True)
         try:
             code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=PREPARE_TIMEOUT)
-            why = f"the decode ended with {code}" if code else None
+            why = f"the decode ended with {code}" if code not in (0, prepare.HELD_BACK) else None
         except subprocess.TimeoutExpired:
             why = f"the decode took over {PREPARE_TIMEOUT} s"
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
             prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
-        elif not prepare.room():
-            _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
+        elif code == prepare.HELD_BACK or not prepare.room():
+            _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
+                                                    # decode and still is): held back, not tried
         return True
     _no_room = False                                # nothing is held back any more: the next one that is, is said
     return False

@@ -235,6 +235,8 @@ What bounds it:
 - **Room.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's quota does
   not see. Nothing is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB). The server's
   log says so, once, when it holds a log back for that. The log is prepared when there is room again.
+- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back. A disk
+  that fills in the middle of a decode leaves nothing. Neither is noted with the file.
 - **No limit on a log's size** beyond those two: ingest has none on what it decodes either.
 
 What it rests on:

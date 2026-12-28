@@ -396,7 +396,8 @@ class PrepareTest(_Prep):
         with mock.patch.object(prepare.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1000)) as asked:
             with mock.patch.object(prepare, "PREP_MIN_FREE", 1001):
                 self.assertFalse(prepare.room())
-                self.assertIsNone(prepare.prepare(DEV, B, NAME))
+                with self.assertRaises(prepare.NoRoom):                      # held back: said apart from "nothing to prepare"
+                    prepare.prepare(DEV, B, NAME)
             self.assertEqual(self.tree(self.cache), [])                      # not a folder made for it
             asked.assert_called_with(Path(self.tmp.name))                    # asked of the disk the cache will be on, before it is there
             with mock.patch.object(drop, "CACHE_DIR", self.cache / "not" / "there" / "yet"), mock.patch.object(prepare, "PREP_MIN_FREE", 1000):
@@ -406,6 +407,48 @@ class PrepareTest(_Prep):
                 self.assertIsNotNone(prepare.prepare(DEV, B, NAME))
                 self.assertTrue(prepare.room())
                 asked.assert_called_with(self.cache)                         # and of the cache itself once it is there
+
+    def test_a_batch_folder_that_went_under_the_run_is_made_again(self):
+        """Another file of the batch taken back just then takes the batch's folder with its last (drop._prune): the
+        run makes it again, once, and the file is not failed for it."""
+        self.put(NAME, LOG)
+        real, went = tempfile.mkdtemp, []
+
+        def mkdtemp(prefix=None, dir=None):
+            if len(went) < self.goes:
+                went.append(dir)
+                os.rmdir(dir)                                                # as the prune does, between the two
+            return real(prefix=prefix, dir=dir)
+        with mock.patch.object(prepare.tempfile, "mkdtemp", mkdtemp):
+            self.goes = 1
+            self.assertEqual(prepare.prepare(DEV, B, NAME)["name"], NAME)
+            self.assertEqual(prepare.waiting(), [])
+            drop.unprepare(DEV, B, NAME)
+            self.goes = 3                                                    # again and again: something else is wrong
+            with self.assertRaises(FileNotFoundError):
+                prepare.prepare(DEV, B, NAME)
+        self.assertEqual(len(went), 3)                                       # the one of the first run, and two
+        self.assertEqual(self.files(self.cache), [])
+
+    def test_a_disk_that_fills_under_the_decode_says_nothing_of_the_file(self):
+        """No room left in the middle of a decode is the disk's failure: nothing is left, nothing is noted with the
+        file, and it waits as before. Any other error of the decode is the file's, as ever."""
+        self.put(NAME, LOG)
+
+        def full(path, folder, progress=None):
+            folder.mkdir(parents=True)
+            (folder / "arm-01.bin").write_bytes(b"half")
+            raise OSError(self.errno, os.strerror(self.errno))
+        with mock.patch.object(blackbox, "decode_into", full):
+            for self.errno in (errno.ENOSPC, errno.EDQUOT):
+                with self.subTest(errno=self.errno):
+                    self.assertIsNone(prepare.prepare(DEV, B, NAME))
+                    self.assertEqual(self.tree(self.cache), [])
+                    self.assertEqual([f["name"] for f in prepare.waiting()], [NAME])
+            self.errno = errno.EIO
+            self.assertEqual(prepare.prepare(DEV, B, NAME)["error"], "OSError: [Errno 5] Input/output error")
+        self.assertEqual(self.tree(self.prep()), ["prep.json"])
+        self.assertEqual(prepare.waiting(), [])
 
     def test_what_was_prepared_under_another_version_is_prepared_again(self):
         self.put(NAME, LOG)
@@ -1039,6 +1082,20 @@ class BackgroundTest(_Prep):
             self.assertTrue(self.jobs.prepare_staged())                      # room again: tried
         self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")] * 2)
 
+    def test_a_child_held_back_for_room_is_tried_again_whatever_the_server_sees_then(self):
+        """The child says by its exit that it was held back for room. The server may find room again by the time it
+        looks: the file is one held back all the same, not one tried, and nothing is noted with it."""
+        self.put("a.bbl", LOG)
+        self.child = lambda *a: prepare.HELD_BACK
+        with mock.patch("builtins.print") as said:
+            self.assertTrue(self.jobs.prepare_staged())
+            said.assert_called_once_with(f"prepare {B}/a.bbl", flush=True)   # no failure said
+            self.assertEqual(self.tree(self.cache), [])                      # and none noted
+            self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
+            self.assertTrue(self.jobs.prepare_staged())
+        self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")] * 2)
+        self.assertEqual(prepare.waiting(), [])
+
     def test_the_loop_takes_that_turn(self):
         turns, sleeps = [], []
 
@@ -1090,6 +1147,13 @@ class CommandTest(_Prep):
             raise ValueError("not a blackbox log")
         with mock.patch.object(orangebox.reader, "Reader", reader):
             self.assertEqual(self.run_it("bad.bbl"), [{"batch": B, "name": "bad.bbl", "prepared": False, "error": "ValueError: not a blackbox log"}])
+
+    def test_held_back_for_room_is_its_own_exit(self):
+        self.put(NAME, LOG)
+        with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62), self.assertRaises(SystemExit) as e:
+            self.run_it()
+        self.assertEqual((e.exception.code, prepare.HELD_BACK), (75, 75))    # sysexits' "try again later", and no failure's
+        self.assertEqual(self.tree(self.cache), [])
 
     def test_it_runs_where_the_data_is(self):
         self.put(NAME, LOG)
