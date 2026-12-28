@@ -191,6 +191,20 @@ class ConfigPageTest(unittest.TestCase):
         self.assertIsNone(player.query_selector("#tagbar a"))
         self.assertIsNone(player.query_selector("#tagmgr"))                 # the manager left the player
 
+    def test_the_tab_is_drawn_once_when_the_page_opens(self):
+        """One drawing of the open tab, one round of questions to the server. A second one, started beside the
+        first, came back later and drew over what had been chosen meanwhile (the OSD tab's font, back at the
+        default with the pilot's own .mcm loaded)."""
+        ctx = self.browser.new_context(**DESKTOP)
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        asked = []
+        page.on("request", lambda r: asked.append(r.url.partition("/api/")[2]))
+        page.goto(self.url + "/config#osd")
+        page.wait_for_selector("#oDump")
+        page.wait_for_load_state("networkidle")
+        self.assertEqual((asked.count("osd"), asked.count("osd/doc"), asked.count("tricks")), (1, 1, 1), asked)
+
     def test_the_build_the_server_is(self):
         """Under whatever tab is open, quietly: the version the server says (GET /api/version) and, when its build
         knew it, the start of the commit, the whole of it on hover. A server that does not say (an older one, a
@@ -620,8 +634,15 @@ class ConfigPageTest(unittest.TestCase):
         rather than putting the switch back."""
         page = self.open("/config#detection")
         self.fold(page, "advanced")
-        page.uncheck(".trk[data-id=roll] [data-on]")
+        # the switch's write is held on its way until the save is clicked: "straight after" on any machine, where a
+        # quick one has the answer, and the text drawn again, before a click can land
+        held = []
+        page.route("**/api/tricks/layer?*", lambda route: route.continue_() if held or route.request.method != "POST" else held.append(route))
+        with page.expect_request(lambda r: r.method == "POST" and "/api/tricks/layer" in r.url):
+            page.uncheck(".trk[data-id=roll] [data-on]")
         page.click("#layerSave")
+        self.assertEqual(len(held), 1)
+        held[0].continue_()
         page.wait_for_function("() => /changed since/.test(document.querySelector('#err').textContent)")
         self.assertEqual(self.layer(), {"version": 1, "trick": [{"id": "roll", "enabled": False}]})
 

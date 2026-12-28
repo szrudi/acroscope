@@ -35,11 +35,12 @@ jobs:
       ACROSCOPE_URL: ""               # a database of each test's own, never a server
       PLAYWRIGHT_BROWSERS_PATH: /opt/ms-playwright      # where root puts the browser and the tests' user finds it
     steps:
-      # the Dockerfile's packages, and git: before the checkout, so that it is a clone (the tests ask git about it)
-      - name: what the image has, and git
+      # the Dockerfile's packages, and what the tests ask the machine with: git (before the checkout, so that it is
+      # a clone) and ps
+      - name: what the image has, and the tests' tools
         run: |
           apt-get update -q
-          apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core sqlite3 git ca-certificates
+          apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core sqlite3 git ca-certificates procps
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

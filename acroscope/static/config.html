@@ -919,8 +919,8 @@ setPhone();
   tab = known(location.hash.slice(1)) || known((() => { try { return localStorage.getItem('acro.cfgtab'); } catch { return null; } })()) || 'tags';
   const sessions = await loadSays();
   SESS = sessions.error ? [] : sessions.filter(s => s.moments).map(s => ({session: s.session, moments: s.moments}));
+  show(tab);                                          // the tab is there; it is drawn once, when load() has what it draws from
   await load();
-  show(tab);
 })();
 </script>
 </body>
