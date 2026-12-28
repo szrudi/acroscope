@@ -276,7 +276,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - Conventions the metrics ship (`metrics.CONVENTIONS`) are the single place for sign/scaling facts. Keep them true.
 - The player and the configuration page are tested in a headless Chromium (`tests/test_player.py`,
   `tests/test_config_page.py`, Playwright): a server child on a scratch
-  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px), the layout measured, the
+  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px, and on its side), the layout measured, the
   dialogs answered, touch gestures dispatched. One-time setup per machine, no root: `scripts/browser-setup.sh`
   (Playwright into `.venv` as the `e2e` extra, the browser into `~/.cache/ms-playwright`, the five libraries
   trixie lacks unpacked into `~/.cache/acroscope-browser`); without it the tests skip. A player change gets a test
