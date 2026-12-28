@@ -46,6 +46,9 @@ curl -O https://raw.githubusercontent.com/szrudi/acroscope/main/desktop/acroscop
 - A code for an address that is not `https` is refused, unless the server is on this computer or the home network.
 - Revoking the device on the devices tab stops the token. The companion then says so; pair again for a new one.
   What waits on the computer stays there.
+- Paired again, this computer is a new device to the server. A batch the old pairing left half uploaded is another
+  device's then, and the companion says its clip is on its way from another device. Revoke the old device on the
+  devices tab: what it left half up goes with it, and the batch goes up from here.
 
 ## A flying day
 
@@ -108,6 +111,20 @@ card, your words for the day. They wait on the computer.
 - Without the server it cannot ask which clips are there already. It leaves out the ones the server said it has at
   an earlier run, and the ones this computer collected.
 
+## What a batch holds
+
+A batch is what one run collected: the quad's log, the new clips, your words for the day.
+
+- **At most 200 files and 8 GB**, and never more than half of what the server's drop takes. A full card goes up as
+  several batches, one after the other.
+- **A clip larger than that** is a batch of its own.
+- **No room on the server right now** (another device is uploading): the batch waits, and holds no room there while
+  it does. Run the companion again later.
+- **A batch larger than the server's drop takes in all** cannot go up. This happens to one collected before the
+  computer was paired, on a server with a small drop. The companion says so before a byte of it is sent. Give the
+  batch up ([below](#what-it-keeps-on-the-computer)): its clips are collected again in batches that fit.
+- **Batches go up in the order they were made.** One that cannot go holds back the ones after it.
+
 ## What it deletes, and when
 
 Three things, and nothing else.
@@ -124,6 +141,9 @@ The computer's copy:
 - A failed batch is said with the server's reason. Try it again in the player's inbox, then run the companion again.
 - When the server is done with a batch but does not have one of its clips, that clip's copy stays and the companion
   says where. A clip still on the card goes up again by itself.
+- When a batch is done the companion says what the server made of its clips: which were
+  [too short to keep](ingest.md#a-clip-too-short-to-keep), and which it [could not read](ingest.md#an-unreadable-clip).
+- A copy that cannot be deleted at that moment (another program holds the file) is said, and goes at the next run.
 
 The card:
 
@@ -134,6 +154,10 @@ The card:
 - After the yes, each clip is checked once more: still the same file, the same size and time, the same
   [fingerprint](drop.md#which-clips-the-server-has). A clip that changed, or another recording under the same name,
   stays.
+- **A clip the server could not read is not offered**, though the server has what came of it: the card's copy may
+  be the only one that plays. The companion says so at every run that finds the clip on the card. Play it from the
+  card, and delete it there yourself if it is no good.
+- It knows this of the clips this computer sent. Of a clip another device sent, the server says only that it has it.
 - Nothing but clips is ever deleted from a card: other files there are left alone.
 - The companion does not eject the card. Eject it before you take it out.
 
@@ -145,7 +169,11 @@ The flash:
   another quad, is not erased.
 - A log saved before and still on the flash (you said no, or the run stopped) is not saved again. The erase is
   offered again.
-- A log taken in from a file (`--log`) erases nothing.
+- A log taken in from a file (`--log`) erases nothing. A quad plugged in later whose flash holds that log is not
+  read again and not erased: the companion did not read the log off the quad itself. Erase the flash in the
+  Betaflight Configurator, where you saved the file.
+- A saved log that is gone from the computer before the server has it is no reason to erase: the flash is read
+  again.
 
 The server asked wrongly, or not the drop at all (a login page in front of it, an answer cut short): nothing is
 deleted and nothing is handed in on such an answer.
@@ -188,7 +216,11 @@ By itself, a card is a plugged-in drive that has a `DCIM` folder with at least o
 | Windows | not read | `--log FILE` |
 
 - `--quad PORT` names the port when it is not found, or when several could be it.
-- The Betaflight Configurator must be disconnected: one program has the port at a time.
+- The Betaflight Configurator must be disconnected: one program has the port at a time. While the companion reads,
+  the port is its alone.
+- macOS gives a USB serial port no name that says what is behind it. The one `/dev/cu.usbmodem*` there is taken for
+  the quad and asked for its flash: unplug other USB serial devices, or name the port with `--quad`.
+- A log given as a file and the same log on the cable in one run are taken in once.
 - On Linux your user must be allowed to open the port (the `dialout` group, on most systems).
 - The log is named as the Configurator names one, `BTFL_BLACKBOX_LOG_<CRAFT>_<date>_<time>_<board>.bbl`, with the
   computer's time: the server reads the download's time from the name.
@@ -206,19 +238,35 @@ One folder:
 | macOS | `~/Library/Application Support/acroscope-companion` |
 | Windows | `%LOCALAPPDATA%\acroscope-companion` |
 
-`--home FOLDER` or `ACROSCOPE_COMPANION_HOME` names another one.
+`--home FOLDER` or `ACROSCOPE_COMPANION_HOME` names another one. The companion makes its folder for your user
+alone; a folder that was there keeps its mode, and the token's file is yours alone either way.
 
 | In it | What it is |
 |---|---|
 | `pairing.json` | the server's address and this computer's token |
-| `state.json` | the list: the batches and their files, your last words, what the server said it has |
+| `state.json` | the list: the batches and their files, your last words, what the server said it has, could not read and takes |
 | `batches/<id>/` | a batch's clips and logs, until the server is done with it |
 | `tmp/` | copies on their way in; emptied at every run |
 | `lock` | what keeps two runs apart |
 
-- To give a batch up, delete its folder under `batches/`. The next run takes it off the list, and its clips are new
-  on the card again.
 - Nothing about an upload is kept: each run asks the server where a file ends.
+
+Giving a batch up:
+
+- Delete its folder under `batches/`. The next run takes the batch off the list, takes back from the server what
+  was sent of it, and its clips are new on the card again.
+- **A batch that holds the quad's log**: move the log out of the folder first, and give it again with `--log FILE`.
+  After an erase the flash no longer has it, so the folder holds the only copy. The companion names the log when it
+  says how to give a batch up, and says so when a log went with a deleted folder.
+- A batch already handed in is the server's: deleting its folder takes it off the list here and changes nothing
+  there.
+
+When the list is not what it should be:
+
+- `state.json` that cannot be read stops the run before anything is done. Put a copy of it back, or move it away to
+  start a new list.
+- A folder under `batches/` that is on no list is named at every run, and nothing is done with it. Take its files
+  in again with `--card FOLDER` (its clips) and `--log FILE` (a log), or delete it.
 
 ## Linux, macOS, Windows
 
@@ -247,6 +295,10 @@ Known edges:
   run once.
 - A server with a certificate of your own authority: set `SSL_CERT_FILE` to the authority's file.
 - On Windows the quad's cable is not read, because Python has no serial port there without an extra package.
+- On macOS a terminal may need leave to read removable volumes (System Settings, Privacy & Security, Files and
+  Folders). Without it the companion finds no card. Not tried.
+- With Python from the Microsoft Store, Windows keeps `%LOCALAPPDATA%` for that Python apart from the folder of
+  that name you see in Explorer. `--home` names a folder you can find. Not tried.
 
 ## For those who change it
 

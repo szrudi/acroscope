@@ -157,15 +157,25 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   days against an `acroscope serve` child, a folder for the card, `FakeFc` and the other stand-ins in
   `tests/desktop_standins.py`): the card is only read, and the one change to it is deleting clips the server says it
   has (`have`, never `arriving`, and only fingerprints that were asked about), after a typed `yes` to a question that
-  names them, each read off the card again right before its delete (`Companion._free`); the computer's copy of a
+  names them, each read off the card again right before its delete (`Companion._free`), and never a clip its own
+  batch's `result` named as `broken` (the state's `unread`: the card's copy may be the only one that plays); the
+  computer's copy of a
   batch goes when the server reports the batch done, and a clip's only when the server also has that clip (`_done`);
   the flash is erased only after a typed `yes` and only while it holds the log that was saved and verified
-  (`Blackbox.holds`; `erase` refuses otherwise); a file is put in its batch by a note in the list (`placing`) and
+  (`Blackbox.holds`; `erase` refuses otherwise), never for a log given as a file (`from: file`) or one whose copy is
+  gone from the computer before its batch is done (`_saved_logs`); a file is put in its batch by a note in the list
+  (`placing`) and
   then one rename, which the next run mends (`_mend`); a collect never joins an earlier run's batch; the token is in
   `pairing.json` (mode 600) and nothing prints it; a clip the server has or is getting is not collected, and one
   another device is sending makes the batch wait; an answer that is not the drop's frees nothing and hands nothing
-  in. What differs per system is one section of the file, tested with stand-ins: only Linux runs here, so a PR says
-  what macOS and Windows were not shown.
+  in; a batch is given up by deleting its folder, so every line that says so names the quad's log the folder holds
+  (`_way_out`), and what the batch left staged is taken back (`gone`, `_take_back`); a batch holds at most
+  `BATCH_BYTES` and half the drop's quota (`_most`), and one that cannot fit stages nothing; a `state.json` that is
+  not the companion's own stops the run (`_listed`); an error that names a file is this computer's and is never told
+  as the server's (`local`); what a server says is printed through `plain`. What differs per system is one section of
+  the file, tested with stand-ins: only Linux runs here, and `.github/workflows/desktop.yml` runs
+  `tests.test_desktop` (the parts, nothing installed) on Linux, macOS and Windows, so a PR says what the flows were
+  not shown on macOS and Windows.
 - OSD reader (`acroscope/sources/osd.py`): every layout is a profile derived from Betaflight's own (#10,
   `sources/osdprofile.py` over `sources/betaflight.py`: the dump's `osd_*_pos`/`osd_tim1`/`osd_tim2`, the `.mcm`
   font rendered into digit templates, the DVR's grid at x 3, y -4, 24 x 36 px; STATS rows found by their labels). The
