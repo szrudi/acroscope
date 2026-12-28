@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS bin (
 -- a clip's fingerprint (#135; ingest.fingerprints: its size, its first MiB and its last, as the companion app works
 -- it out on the card), by the batch that brought the clip and its name there; `batch` '' and the clip's file for one
 -- held from before that no batch noted. Written when the bytes are the server's own (a drop's commit, ingest's take)
--- and kept whatever becomes of the clip: deleted, its bin emptied, its session gone, it still went up
+-- and, once its batch took the clip in, kept whatever becomes of the clip: deleted, its bin emptied, its session
+-- gone, it still went up
 CREATE TABLE IF NOT EXISTS fingerprints (
   batch TEXT NOT NULL, source TEXT NOT NULL, fingerprint TEXT NOT NULL,
   PRIMARY KEY (batch, source));
@@ -1243,17 +1244,19 @@ class Db:
 
     def forget_fingerprints(self, batch: str) -> None:
         """What is noted of a batch's clips that it has not taken in, gone: what a commit noted of a batch it never
-        moved into the inbox. What is noted of a clip the batch took in (batch_clips) stays, as it does for good."""
+        moved into the inbox. What is noted of a clip the batch took in stays, as it does for good. Taken in is
+        recorded (batch_clips): a clip a run took out of the inbox and stopped on is not, so this is for a batch
+        no run has begun on."""
         self.c.execute("DELETE FROM fingerprints WHERE batch = ? AND NOT EXISTS (SELECT 1 FROM batch_clips bc "
                        "WHERE bc.batch = fingerprints.batch AND bc.source = fingerprints.source)", (batch,))
 
     def noted_ahead(self) -> list[str]:
         """The pending batches from devices with something noted of a clip they have not taken in: the ones waiting
         for ingest in the inbox, and the ones a commit noted and was cut short before it moved them there."""
-        return [r["batch"] for r in self.c.execute(
-            "SELECT DISTINCT f.batch FROM fingerprints f JOIN batches b ON b.id = f.batch "
-            "WHERE b.status = 'pending' AND b.device IS NOT NULL AND NOT EXISTS "
-            "(SELECT 1 FROM batch_clips bc WHERE bc.batch = f.batch AND bc.source = f.source) ORDER BY f.batch")]
+        return [r["id"] for r in self.c.execute(         # from the batches: the few pending ones, each one's notes by its id
+            "SELECT b.id FROM batches b WHERE b.status = 'pending' AND b.device IS NOT NULL AND EXISTS "
+            "(SELECT 1 FROM fingerprints f WHERE f.batch = b.id AND NOT EXISTS "
+            "(SELECT 1 FROM batch_clips bc WHERE bc.batch = f.batch AND bc.source = f.source)) ORDER BY b.id")]
 
     def fingerprints(self, asked) -> dict[str, str]:
         """Of the fingerprints `asked`, the ones noted: 'have' for a clip a batch that is done took in, and for one

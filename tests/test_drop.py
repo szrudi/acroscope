@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -1480,6 +1481,31 @@ class KnownTest(_Drop):
         self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
         self.assertEqual(len(self.noted()), 2)
 
+    def test_an_inbox_that_cannot_be_looked_at_forgets_nothing(self):
+        """A batch waiting in the inbox is told from one that never moved by its folder there. With the inbox not
+        there (the data's disk not mounted) or not to be read, no folder is known to be gone."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, noted = [fp(CLIP)], self.noted()
+        with mock.patch.object(ingest, "INBOX_DIR", self.inbox.parent / "nowhere"):
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.inbox.chmod(0)                                                  # (root looks all the same: the folder is there)
+        self.addCleanup(self.inbox.chmod, 0o755)
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.assertEqual(self.noted(), noted)
+
+    def test_a_forgetting_that_fails_costs_no_answer(self):
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        said = io.StringIO()
+        with mock.patch.object(Db, "forget_fingerprints", side_effect=sqlite3.OperationalError("database is locked")), \
+                mock.patch("sys.stdout", said):
+            self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertIn("database is locked", said.getvalue())                 # into the server's log
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})      # for the next question to forget
+
     def test_a_staged_clip_gone_from_beside_the_server_holds_no_question_back(self):
         self.put("VID00001.mov", CLIP)
         self.put("VID00002.mov", self.OTHER_CLIP)
@@ -1505,7 +1531,7 @@ class KnownTest(_Drop):
             f = self.staged("VID00001.mov")
             was = os.stat(f)
             f.write_bytes(twin)                                              # changed from beside the server, at its length
-            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 1))
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 2_000_000_000))    # a step any filesystem keeps
             self.assertEqual(drop.known([fp(CLIP), fp(twin)])["arriving"], [fp(twin)])
             self.assertEqual(of.call_count, 2)
 

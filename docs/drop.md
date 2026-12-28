@@ -205,7 +205,7 @@ A device is trusted like the push user, no further:
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
 - **It asks about a clip by its fingerprint**: working one out takes the clip's size, its first MiB and its last.
-  The answer says whether the server has that clip, and nothing else of it.
+  The answer says whether the server has that clip or is getting it, and nothing else of it.
 
 ## What a device hears
 

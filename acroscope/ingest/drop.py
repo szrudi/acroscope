@@ -26,8 +26,8 @@ staged batch is listed to a device: it hears of the batches it handed in, and of
 against the quota (`usage`).
 
 One thing a device hears of a batch that is not its own (`known`, #135): of the clips it asks about by their
-fingerprint (`fingerprints`), which the server has and which are on their way to it. A fingerprint is made from a
-clip's bytes, so a device can ask only about clips it holds, and the answer names no batch, device or file. The
+fingerprint (`fingerprints`), which the server has and which are on their way to it. Working a fingerprint out
+takes the clip's size and its two ends, and the answer names no batch, device or file. The
 devices are one pilot's: two of them reading the same card must not send a clip twice, nor keep on the card one the
 other sent.
 """
@@ -693,7 +693,10 @@ def _staged_prints() -> set[str]:
                     pass
         for f in set(_prints) - here:
             del _prints[f]
-        _forget_unmoved()
+        try:
+            _forget_unmoved()
+        except Exception as e:  # noqa: BLE001  (a tidying: the question is answered without it, as the notes say)
+            print(f"drop: what a commit noted of a batch it never moved stays for now: {type(e).__name__}: {e}", flush=True)
     return out
 
 
@@ -701,12 +704,22 @@ def _forget_unmoved() -> None:
     """What a commit noted of a batch it never moved (cut short between its note and the rename), forgotten. Such a
     batch is pending and not in the inbox, and its clips are found in the staging for as long as they are staged.
     Noted beside that, one taken back since, or gone with its batch or its device, would be arriving for good, and no
-    device would send it. Under the lock a commit holds from its note to its move. What is noted of a clip ingest
-    took in stays (a batch whose last write failed after its folder left the inbox reads the same)."""
+    device would send it. Under the lock a commit holds from its note to its move.
+
+    The folder in the inbox is what tells such a batch from one that is waiting for ingest or that a run stopped on
+    (its clips taken and not yet recorded: `forget_fingerprints` leaves only the recorded ones). So nothing is
+    forgotten unless the folder is known to be gone: an inbox that is not there or cannot be looked at (the data's
+    disk not mounted) says nothing. What is noted of a clip ingest recorded stays whatever the folder: a batch whose
+    last write failed after its folder left the inbox reads like one that never moved."""
     db = sessions.store()
     for batch in db.noted_ahead():
-        if not os.path.lexists(ingest.INBOX_DIR / batch):
-            db.forget_fingerprints(batch)
+        try:
+            os.lstat(ingest.INBOX_DIR / batch)
+        except FileNotFoundError:
+            if ingest.INBOX_DIR.is_dir():
+                db.forget_fingerprints(batch)
+        except OSError:
+            pass
 
 
 def known(asked) -> dict:
