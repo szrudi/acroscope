@@ -46,6 +46,9 @@ and revoked ones).
 - **when it expires**;
 - **the preview image**, picked from frames across the window, or `this frame` at the playhead.
 
+A change of the window lets go of the picked image: its frames are other ones. A tap on `as marked` or `±2 s` while it
+is lit changes nothing, and the image stays.
+
 Then:
 
 - `preview` renders the bundle into the server's cache and shows the viewer itself in the panel.

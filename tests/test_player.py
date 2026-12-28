@@ -1621,6 +1621,29 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(page.evaluate(self.WINDOW), ["0:04.1", "0:16.0", ""])
         self.assertIsNone(page.evaluate("() => SH.poster"))
 
+    def test_share_window_tap_that_changes_nothing_keeps_the_image(self):
+        """A tap on the choice the window already has changes nothing, so a picked preview image stays; also when
+        the same time was written another way. A tap that changes the window lets go of it."""
+        mid = self.api.tag(self.LONG, "2026-10-08_001.mp4", 3.5, 14.0, "kept", [])["id"]
+        self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mid}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        state = "() => [$('#shFrom').value, $('#shTo').value, SH.poster, [...document.querySelectorAll('#shThumbs img.on')].map(e => +e.dataset.t)]"
+        page.click("#shThumbs img >> nth=1")
+        picked = page.evaluate("() => SH.poster")
+        self.assertIsNotNone(picked)
+        page.click("#sharebox [data-pad='0']")                                                # the one that is lit
+        self.assertEqual(page.evaluate(state), ["0:03.5", "0:14.0", picked, [picked]])
+        page.fill("#shFrom", "3.5")                                                           # typing lets go of the image, as it did
+        page.press("#shFrom", "Tab")
+        self.assertIsNone(page.evaluate("() => SH.poster"))
+        page.click("#shThumbs img >> nth=1")
+        page.click("#sharebox [data-pad='0']")                                                # lit, by the time: the text is put right, the image stays
+        self.assertEqual(page.evaluate(state), ["0:03.5", "0:14.0", picked, [picked]])
+        page.click("#sharebox [data-pad='2']")                                                # another window: its frames are others
+        self.assertEqual(page.evaluate(state), ["0:01.5", "0:16.0", None, []])
+
     def test_share_window_rule_is_the_servers(self):
         """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
         from acroscope import share
