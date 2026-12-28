@@ -103,7 +103,7 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
     {length, repair}: what it is, and for one that is kept (ingest.SHORT_CLIP) its encode in `work` and what
     ingest._encoded says of it, with its size and the OSD layouts its clock was read with. The rebuild of a recording that never
     finished is not kept: its encode is, and a short one's is a second's work for ingest."""
-    rebuilt = work / f"rebuilt{own.suffix}"
+    rebuilt = work / "repaired" / name                                  # as ingest names it: a note of it reads the same
     try:
         seen = ingest._look(own, name, rebuilt)
         if "error" in seen:
@@ -120,7 +120,7 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
         made = ingest._encoded(rebuilt if seen["repair"] else own, clip, said, clocking=clocking)
         return seen | {"clip": clip.name, "size": clip.stat().st_size, "osd": read_with[0]} | made   # its size: what `take` knows a whole encode by
     finally:
-        rebuilt.unlink(missing_ok=True)
+        shutil.rmtree(rebuilt.parent, ignore_errors=True)
 
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:

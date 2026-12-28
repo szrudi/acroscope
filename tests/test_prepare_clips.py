@@ -102,7 +102,7 @@ class _Clips(_Prep):
             length, fast, digest = Path(path).read_bytes().split(b":")[1:]
             if fast != b"FAST":
                 return 1.0
-            log(f"{Path(path).name}: the OSD clock runs 2.2x the clip's")
+            log(clock.retimed(Path(path).name, 2.2, float(length)))
             Path(path).write_bytes(b"h264:%.1f:%s:%s" % (float(length) * 2.2, fast, digest))        # re-timed: another file
             return 2.2
         for p in (mock.patch.object(video, "probe", probe), mock.patch.object(video, "cache", cache),
@@ -124,6 +124,12 @@ class _Clips(_Prep):
 
     def ingest(self, batch: str = B) -> dict:
         return ingest.process_batch(batch, log=self.said.append)
+
+    def words(self, batch: str = B) -> list[str]:
+        """What a batch's log says, without what differs from one run to the next: the batch's id, the day, the
+        ids its clips and its session were given."""
+        said = [line[len(batch) + 2:] for line in self.said if line.startswith(f"{batch}: ")]
+        return [re.sub(r"\bc[0-9a-f]{10}\b", "<clip>", re.sub(r"2026-10-1\d(-s[0-9a-f]+)?", "<day>", line)) for line in said]
 
     def aside(self) -> list[str]:
         """The lines ingest said of what was prepared going wrong: `ahead` takes every exception there for one, so
@@ -299,8 +305,8 @@ class PrepareClipTest(_Clips):
         self.put("VID0001.mov", clip("UNFN"))
         rec = prepare.prepare(DEV, B, "VID0001.mov")
         self.assertEqual((rec["length"], rec["repair"], rec["duration"]), (20.0, SAID, 15.0))
-        self.assertTrue(self.compressed[0].read_bytes().startswith(b"REBUILT") if self.compressed[0].exists() else True)
-        self.assertEqual(sorted(p.name for p in self.clip_prep().iterdir()), sorted(["prep.json", rec["clip"]]))   # the rebuild itself is not kept
+        self.assertEqual(self.compressed[0].parts[-2:], ("repaired", "VID0001.mov"))                # the rebuild, named as ingest names it
+        self.assertEqual(sorted(p.name for p in self.clip_prep().iterdir()), sorted(["prep.json", rec["clip"]]))   # and not kept, nor its folder
 
     def test_a_clock_that_runs_off_is_set_right_ahead(self):
         self.put("VID0001.mov", clip("FAST"))
@@ -357,6 +363,14 @@ class PrepareClipTest(_Clips):
             self.assertEqual((self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], 1))
             self.assertEqual([x["name"] for x in prepare.waiting()], ["VID0001.mov"])
             self.assertIn("No space left", prepare.prepare(DEV, B, "VID0001.mov")["error"])   # with room, ffmpeg's failure is the clip's
+
+    def test_what_the_clock_found_is_said_to_whoever_listens(self):
+        """Ahead there is no batch's log yet: what the clock step says of a clip goes to what hears the work (a
+        terminal, when the command is run by hand), and ingest says it again from the record."""
+        self.put("VID0001.mov", clip("FAST"))
+        heard = []
+        rec = prepare.prepare(DEV, B, "VID0001.mov", progress=heard.append)
+        self.assertEqual(heard, [f"{rec['clip']}: the OSD clock runs 2.2x the clip's (a mis-stamped frame rate): re-timed to 33.0 s"])
 
     def test_the_record_names_the_layouts_the_clock_was_read_with(self):
         """A reading takes the profiles as they are stored when it starts, after the minutes of the encode, and is
@@ -461,6 +475,28 @@ class TakeTest(_Clips):
                 self.at_ingest = (list(self.compressed), list(self.probed), list(self.clocked), list(self.rebuilt))
         self.assertEqual(self.aside(), [])                                  # nothing went wrong with what was prepared, or with none
         return self.outcome(B), self.outcome(LATER)
+
+    def test_the_batchs_log_says_the_same_of_clips_that_were_prepared(self):
+        """What the clock found of a clip is in its batch's log either way, by the clip's own file, and so is how
+        a recording was rebuilt and what went into the trash. A clip prepared ahead adds its one line and takes
+        none away."""
+        self.both(clip("FAST"), clip("UNFN"), clip("GOOD"), clip("SHRT"), clip("BRKN"))
+        ahead, plain = self.words(B), self.words(LATER)
+        self.assertEqual([line for line in ahead if not line.endswith(": prepared ahead")], plain)
+        self.assertEqual(len(ahead) - len(plain), 3)
+        self.assertEqual([line for line in plain if "re-timed" in line],
+                         ["<clip>.mp4: the OSD clock runs 2.2x the clip's (a mis-stamped frame rate): re-timed to 33.0 s"])
+
+    def test_what_a_rebuild_says_of_its_file_reads_the_same_ahead(self):
+        """A rebuild ffmpeg refuses to write says so by the file it was writing. That is the clip's own name ahead
+        as at ingest, so the note in the trash reads the same."""
+        def refused(src, dst):
+            raise repair.NotRepairable(f"ffmpeg could not write its frames: {Path(dst).name}: Invalid argument")
+        with mock.patch.object(repair, "rebuild", refused):
+            ahead, plain = self.both(clip("UNFN"))
+        self.assertEqual(ahead, plain)
+        self.assertIn("(ffmpeg could not write its frames: VID0001.mov: Invalid argument)", plain["notes"]["VID0001.mov"]["error"])
+        self.assertEqual(self.words(B), self.words(LATER))
 
     def test_ingest_takes_what_was_prepared(self):
         f = self.put("VID0001.mov", clip("GOOD"))

@@ -232,6 +232,8 @@ device's word for when the batch began, not when it arrived.
   encode and the clock, the same OSD layouts, the same `prepare.VERSION`.
 - A clip that is taken is not probed, rebuilt, compressed or read again. The batch's log line says
   `prepared ahead`, and its progress shows `prepared` for that clip.
+- What the clock step found of such a clip (re-timed, and by how much) is said in the batch's log too, from the
+  record.
 - Whether a clip is too short is ingest's to say when it runs. A short clip that was rebuilt is rebuilt again by
   ingest (a second's work): no rebuild is kept ahead.
 - That a clip cannot be read is never taken from what was prepared. ffprobe says so too when the server is short
@@ -257,6 +259,7 @@ What was prepared is a cache and nothing more:
   what was prepared is a line in the batch's log, and the batch goes on as without it.
 - A batch comes out the same with or without it: its clips' rows, cuts, clocks and numbers, what went to the trash
   and why, its record, its logs' index and arms.
+- Its log says the same too, with the one line more for each clip that was prepared.
 - There are two differences, both in the cache's own folder and neither in a record.
 - Arms that are taken replace what an earlier decode that was cut short left in the slot. A decode writes over it
   and leaves the rest.

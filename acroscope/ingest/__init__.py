@@ -396,6 +396,8 @@ def process_batch(batch: str, log=print) -> dict:
                     os.rename(ready["clip"], part)
                     made = ready
                     log(f"{batch}: {name}: prepared ahead")
+                    if made["timescale"]:       # what the clock step said when it was prepared, said here: this is the batch's log
+                        log(f"{batch}: {clock.retimed(part.name, made['timescale'], made['encoded'])}")
                 else:
                     made = _encoded(use, part, lambda m: log(f"{batch}: {m}"), pct, clocking)
                 k = made["timescale"]
