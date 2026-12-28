@@ -7,9 +7,11 @@ prepared ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_
 handler's module, beside the request checks it shares with it.)
 """
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -58,21 +60,27 @@ def _cli(*args: str, said: bool = False, timeout: float | None = None) -> int:
 
 def _run(cmd: list[str], said: bool = False, timeout: float | None = None) -> int:
     """_cli's child. One with a `timeout` runs in a session of its own, so that past its time it is stopped with
-    everything it started: ffmpeg is the child's child, and would go on compressing for nobody."""
+    everything it started: ffmpeg is the child's child, and would go on compressing for nobody. It has a temp folder
+    of its own too, gone when it has: one that is stopped removes nothing it left there (the no-signal analysis
+    keeps its numbers in one). The folder's name is the server's: such paths go into a filter graph."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
     out = dict(stdout=subprocess.DEVNULL, stderr=None if said else subprocess.DEVNULL, env=env)
     if timeout is None:
         return subprocess.run(cmd, check=False, **out).returncode
-    p = subprocess.Popen(cmd, start_new_session=True, **out)
+    tmp = tempfile.mkdtemp(prefix="acroscope-child-")
     try:
-        return p.wait(timeout)
-    except BaseException:
+        p = subprocess.Popen(cmd, start_new_session=True, **dict(out, env=dict(env, TMPDIR=tmp)))
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        p.wait()
-        raise
+            return p.wait(timeout)
+        except BaseException:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+            raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -246,7 +254,9 @@ PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the l
 PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a much longer one would not be done in that
                                  # time (a flash dump is 16 MB and takes half a minute), and the decoder holds a log
                                  # in memory
-PREPARE_CLIP_TIMEOUT = 1800      # and a staged clip's preparation, which takes about as long as the clip plays
+PREPARE_CLIP_TIMEOUT = 2100      # and a staged clip's preparation, which takes about as long as the clip plays: past
+                                 # the no-signal analysis' own two tries (encode.ANALYSIS_TIMEOUT), which then end by
+                                 # themselves and say why
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn
 _SHORT = {True: "the cache's disk is short of room, no staged log is decoded ahead",

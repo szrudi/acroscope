@@ -270,9 +270,12 @@ What was prepared is a cache and nothing more:
 
 What bounds it:
 
-- **Time.** A log's decode may take 5 minutes, a clip's preparation 30 (`server.jobs.PREPARE_TIMEOUT`,
+- **Time.** A log's decode may take 5 minutes, a clip's preparation 35 (`server.jobs.PREPARE_TIMEOUT`,
   `PREPARE_CLIP_TIMEOUT`). The turn waits for it, and so does every batch, so a child still running then is
   stopped, with the ffmpeg it started.
+- The child has a temp folder of its own, which goes when the child has: one that is stopped tidies nothing up.
+- A clip's limit is past the two tries of 15 minutes the no-signal analysis gives itself, so an analysis that
+  hangs ends by itself and says why.
 - **One try.** A preparation that failed, was stopped or ended badly is noted in the file's `prep.json`, and that
   file is not tried again, also not by a server started later. A child that left nothing at all is not started
   again by the same server. Ingest does the work in every one of these cases. The server's log says why a

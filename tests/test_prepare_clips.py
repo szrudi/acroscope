@@ -980,6 +980,30 @@ class BackgroundClipsTest(_Clips):
         self.assertEqual(self.jobs._run([sys.executable, "-c", "raise SystemExit(3)"], timeout=30), 3)   # one that ends in time says how
         self.assertEqual(self.jobs._run([sys.executable, "-c", "raise SystemExit(4)"]), 4)
 
+    def test_a_timed_child_has_a_temp_folder_of_its_own_that_goes_with_it(self):
+        """The no-signal analysis keeps its numbers in a temp folder and removes it as it ends; a child stopped at
+        its limit removes nothing. So such a child gets a temp folder of its own, which goes when the child has,
+        however it ended."""
+        seen = Path(self.tmp.name) / "seen"
+        code = ("import sys, tempfile, time; d = tempfile.mkdtemp(); open(d + '/stats', 'w').write('x' * 1000); "
+                f"open({str(seen)!r}, 'w').write(tempfile.gettempdir() + '|' + d); time.sleep(float(sys.argv[1]))")
+        self.assertEqual(self.jobs._run([sys.executable, "-c", code, "0"], timeout=30), 0)
+        own, left = map(Path, seen.read_text().split("|"))
+        self.assertEqual((left.parent, own.exists()), (own, False))        # what it left was in its own, and went with it
+        self.assertNotEqual(own, Path(tempfile.gettempdir()))
+        self.assertRegex(own.name, r"^[A-Za-z0-9_-]+$")                     # a name of the server's: such paths go into a filter graph
+        seen.unlink()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.jobs._run([sys.executable, "-c", code, "20"], timeout=5)
+        own, left = map(Path, seen.read_text().split("|"))
+        self.assertEqual((left.parent, own.exists()), (own, False))        # the one that was stopped, too
+
+    def test_the_clips_limit_is_past_the_analysis_own_two_tries(self):
+        """The no-signal analysis stops an ffmpeg that hangs and tries once more (encode.signal_stats). A limit
+        on the whole child at just the two of them ended every such clip by the kill, a breath before the analysis
+        would have said what happened and tidied up."""
+        self.assertGreater(self.jobs.PREPARE_CLIP_TIMEOUT, 2 * encode.ANALYSIS_TIMEOUT)
+
 
 class CommandClipTest(_Clips):
     def test_it_says_what_became_of_a_clip(self):

@@ -16,6 +16,7 @@ CHANGE = 8.0               # and frame-to-frame change (mean |difference|, 64x48
                            # live picture 0.3-3: dusk, a grey sky with the OSD on, 2026-10-14 schammer 018 and 022)
 MIN_GAP = 5.0              # only cut no-signal runs at least this long (brief breakups mid-flight are kept)
 PAD = 1.0                  # seconds of context kept around each cut
+ANALYSIS_TIMEOUT = 900     # seconds one try of the no-signal analysis may take: an ffmpeg that hangs is stopped and tried once more
 
 
 # ---- the compressor (cobra-compress.py as functions) ---------------------------------------------------------------
@@ -32,9 +33,9 @@ def signal_stats(path: Path) -> tuple[list[float], list[float]]:
                f"[y]scale=64:48:flags=area,tblend=all_mode=difference,signalstats,metadata=print:file={b}[rb]",
                "-map", "[ra]", "-f", "null", "-", "-map", "[rb]", "-f", "null", "-"]
         try:
-            video.run(cmd, timeout=900)
+            video.run(cmd, timeout=ANALYSIS_TIMEOUT)
         except subprocess.TimeoutExpired:   # ffmpeg hung here once (2026-10-09, main thread spinning); a rerun passed
-            video.run(cmd, timeout=900)
+            video.run(cmd, timeout=ANALYSIS_TIMEOUT)
         ra, rb = a.read_text(), b.read_text()
     lo = [float(x) for x in re.findall(r"YLOW=([\d.]+)", ra)]
     hi = [float(x) for x in re.findall(r"YHIGH=([\d.]+)", ra)]

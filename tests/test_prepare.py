@@ -1242,8 +1242,8 @@ class BackgroundTest(_Prep):
     def test_the_bounds_are_the_ones_the_docs_give(self):
         page = (Path(__file__).resolve().parent.parent / "docs" / "ingest.md").read_text()
         self.assertEqual(self.jobs.PREPARE_TIMEOUT, 300)
-        self.assertEqual(self.jobs.PREPARE_CLIP_TIMEOUT, 1800)
-        self.assertIn("A log's decode may take 5 minutes, a clip's preparation 30 (`server.jobs.PREPARE_TIMEOUT`,\n  `PREPARE_CLIP_TIMEOUT`)", page)
+        self.assertEqual(self.jobs.PREPARE_CLIP_TIMEOUT, 2100)
+        self.assertIn("A log's decode may take 5 minutes, a clip's preparation 35 (`server.jobs.PREPARE_TIMEOUT`,\n  `PREPARE_CLIP_TIMEOUT`)", page)
         from acroscope import config
         if not os.environ.get("ACROSCOPE_PREP_MIN_FREE"):                    # the default, where nothing sets another
             self.assertEqual(config.PREP_MIN_FREE, 1 << 30)
