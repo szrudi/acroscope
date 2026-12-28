@@ -262,7 +262,10 @@ def _short(it: dict, to: str | None, log) -> dict:
             undo.append(lambda: os.rename(orig, src))
             shutil.move(part, dst)
             undo.append(dst.unlink)
+            # a session this clip makes says what its batch said of it; one that is there keeps what it has
+            says = None if db.exists(session) else db.batch_says(note["batch"])
             db.record_ingested(note["batch"], note["source"], session, dst.name, name, duration, res["codec"], repair=note.get("repair"),
+                               said={"batch": note["batch"], **says} if says else None,
                                cuts=res["kept"], timescale=k, original=str(orig.relative_to(DATA_DIR)),
                                original_until=(ingest.now() + timedelta(days=ingest.ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
         except BaseException:

@@ -233,6 +233,27 @@ class BatchRunTest(unittest.TestCase):
             self.assertEqual(db.file_batch("b", "2026-10-11-wrong"), "2026-10-12-right")
             self.assertEqual((db.batch("b")["session"], db.batch("b")["date"]), ("2026-10-12-right", "2026-10-12"))
 
+    def test_a_batch_keeps_what_its_sidecar_said(self):
+        """What a batch says of its session is kept with it when it is filed, with or without a place: its sidecar is
+        gone once it is consumed. A later run files it again and changes none of it; a batch from before says nothing,
+        and neither does one that was never filed. A list of batches does not carry it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Db(Path(tmp) / "t.db")
+            self.addCleanup(db.c.close)
+            words = {"place": None, "tags": ["windy"], "note": "the gate fell over", "made": "2026-10-11", "day": {"tags": ["windy"], "note": ""}}
+            for b in ("named", "placed", "before", "quiet"):
+                db.run_batch(b, "T1")
+            db.file_batch("named", "2026-10-11-ground", None, words)
+            db.file_batch("placed", "2026-10-11-s0123456789", "park", {**words, "place": "park"})
+            db.file_batch("before", "2026-10-11-s0123456789", "park")
+            db.file_batch("quiet", "2026-10-11-unsorted")
+            self.assertEqual([db.batch_says(b) for b in ("named", "placed", "before", "quiet", "nowhere")],
+                             [words, {**words, "place": "park"}, None, None, None])
+            db.file_batch("named", "2026-10-11-ground", "hall", {**words, "note": "another"})      # a retry: said once
+            self.assertEqual(db.batch_says("named"), words)
+            self.assertEqual({b["id"]: b.get("place") for b in db.batches()}, {"named": None, "placed": "park", "before": "park", "quiet": None})
+            self.assertFalse(any("said" in b for b in db.batches()))
+
 
 class BatchRecordTest(unittest.TestCase):
     """What a batch brought, read as it stands now (`Db._records`), on the shapes the ingest tests do not make."""
