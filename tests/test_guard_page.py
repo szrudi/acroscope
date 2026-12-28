@@ -174,6 +174,8 @@ class TokenPageTest(unittest.TestCase):
         self.assertRegex(other.text_content("#build"), r"^acroscope \d")
 
     def test_a_link_to_a_tab_comes_out_at_that_tab(self):
+        """The # of a link (/config#shares) is the browser's to keep: the form goes to the address the page has, and
+        the answer's way back takes the # along. The page needs no script for it."""
         page = self.page(self.context())
         page.goto(self.s.url + "/config#shares")
         self.give(page)
@@ -191,6 +193,7 @@ class TokenPageTest(unittest.TestCase):
         self.assertLessEqual(box[2], box[3])                                  # nothing spills out of the form
         self.assertEqual(box[4], "token")                                     # the field is where the typing goes
         self.assertEqual(page.get_attribute("#token", "type"), "password")
+        self.assertEqual(page.locator("script").count(), 0)                   # and it runs nothing
         requests = []
         page.on("request", lambda r: requests.append(r.url))
         page.reload()
