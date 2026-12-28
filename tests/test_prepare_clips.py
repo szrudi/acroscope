@@ -358,6 +358,15 @@ class PrepareClipTest(_Clips):
             self.assertEqual([x["name"] for x in prepare.waiting()], ["VID0001.mov"])
             self.assertIn("No space left", prepare.prepare(DEV, B, "VID0001.mov")["error"])   # with room, ffmpeg's failure is the clip's
 
+    def test_a_reading_that_cannot_be_carried_over_costs_only_the_reading(self):
+        """The reading is filed under where the encode was made and carried over to where it is kept. That saves
+        automatch a reading; whatever goes wrong with it, the record and the encode are in place and stand."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        with mock.patch.object(osd, "carry_reading", side_effect=PermissionError(13, "Permission denied")):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((rec["name"], "error" in rec, prepare.waiting()), ("VID0001.mov", False, []))
+        self.assertEqual(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out")["clip"], self.data / "out" / rec["clip"])
+
     def test_a_preparation_cut_short_leaves_no_record(self):
         f = self.put("VID0001.mov", clip("GOOD"))
 
@@ -740,6 +749,29 @@ class LeftoverTest(_Clips):
         self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", "VID0001.mov/prep.json"])
         self.assertEqual(prepare.waiting(), [])
         self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+
+
+    def test_a_preparation_that_was_done_when_the_server_gave_up_on_it_stands(self):
+        """The child's last step comes after the record and the encode are in place (the reading is carried over
+        to where they are). Stopped at its limit there, or ended badly after it, the work is done all the same:
+        it stays, where it was thrown away and noted as failed for good. What was left beside it goes."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        left = self.clip_prep().parent / ".VID0001.mov.abcdefgh"
+        left.mkdir()
+        os.link(f, left / "source.mov")
+        prepare.failed(DEV, B, "VID0001.mov", self.stamp_of(f), "it took over 1800 s")
+        self.assertEqual((os.lstat(f).st_nlink, left.exists()), (1, False))
+        self.assertEqual(json.loads((self.clip_prep() / "prep.json").read_text()), rec)
+        self.assertEqual(prepare.waiting(), [])
+        self.assertEqual(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out")["clip"], self.data / "out" / rec["clip"])
+        g = self.put("VID0002.mov", clip("GOOD", 2))                        # not so a record of another file, or one that says it failed
+        prepare.prepare(DEV, B, "VID0002.mov")
+        prepare.failed(DEV, B, "VID0002.mov", [1, 2, 3], "it took over 1800 s")
+        self.assertFalse(self.clip_prep("VID0002.mov").exists())            # the file is not that one any more: nothing noted, nothing kept
+        prepare.failed(DEV, B, "VID0002.mov", self.stamp_of(g), "it ended with 1")
+        prepare.failed(DEV, B, "VID0002.mov", self.stamp_of(g), "it took over 1800 s")
+        self.assertEqual(json.loads((self.clip_prep("VID0002.mov") / "prep.json").read_text())["error"], "it took over 1800 s")
 
 
 class CleanupClipsTest(_Clips):

@@ -277,6 +277,8 @@ What bounds it:
   file is not tried again, also not by a server started later. A child that left nothing at all is not started
   again by the same server. Ingest does the work in every one of these cases. The server's log says why a
   preparation failed.
+- A preparation that was done when its child was stopped or ended badly stands: the record and what was made
+  were in place by then.
 - **Room for a log.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's
   quota does not see. No log is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB).
 - **Room for a clip.** A clip's encode and its rebuild are on the data's disk, each smaller than the clip. No clip

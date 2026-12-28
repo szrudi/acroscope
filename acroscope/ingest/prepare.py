@@ -182,7 +182,10 @@ def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
         shutil.rmtree(folder, ignore_errors=True)
         os.rename(work, folder)
         if rec.get("clip") and not rec.get("timescale"):
-            osd.carry_reading(work / rec["clip"], folder / rec["clip"])  # read where it was made, filed where it is now
+            try:
+                osd.carry_reading(work / rec["clip"], folder / rec["clip"])  # read where it was made, filed where it is now
+            except Exception:  # noqa: BLE001  (it saves automatch a reading: the preparation is done and stands without it)
+                pass
         return rec
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -206,8 +209,15 @@ def failed(device: str, batch: str, name: str, stamp: list, error: str) -> None:
     """The server's own note that preparing a staged file did not end (its child took too long, or was killed):
     the record a failed preparation leaves, so that the file is not tried again, by this server or the next. What
     the child left of its work goes, and with it its link to the file. Nothing is noted of a file that is not
-    that one any more."""
-    drop.unprepare(device, batch, name)
+    that one any more.
+
+    A preparation that was done by then stands: the child's last step comes after the record and what was made are
+    in place, and one stopped or gone wrong there has done the work."""
+    rec = _record(drop.prep(device, batch, name)) or {}
+    done = "error" not in rec and all(rec.get(k) == v for k, v in _made(stamp, name).items())
+    drop.unprepare(device, batch, name, made=not done)
+    if done:
+        return
     try:
         if drop.file_stamp(drop.staged_file(device, batch, name)[0]) != stamp:
             return

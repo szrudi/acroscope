@@ -219,17 +219,18 @@ def _preps(device: str, batch: str) -> list[Path]:
     return [root / device_ok(device) / batch_ok(batch) for root in _roots()]
 
 
-def unprepare(device: str, batch: str, name: str | None = None) -> None:
+def unprepare(device: str, batch: str, name: str | None = None, made: bool = True) -> None:
     """What was prepared for a batch, or for one file of it, gone; the folders above it with their last. With the
     file's goes what a preparation of it that was cut short left beside it (prepare's work folders, named after
-    the file)."""
+    the file); without `made`, only that goes and what was made stays."""
     if name is None:
         for d in _preps(device, batch):
             shutil.rmtree(d, ignore_errors=True)
             _prune(d.parent)
         return
     d = prep(device, batch, name)
-    shutil.rmtree(d, ignore_errors=True)
+    if made:
+        shutil.rmtree(d, ignore_errors=True)
     work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")           # tempfile's own eight after the name
     for left in _listed(d.parent):
         if work.fullmatch(left.name):
