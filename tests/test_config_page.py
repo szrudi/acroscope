@@ -191,6 +191,66 @@ class ConfigPageTest(unittest.TestCase):
         self.assertIsNone(player.query_selector("#tagbar a"))
         self.assertIsNone(player.query_selector("#tagmgr"))                 # the manager left the player
 
+    def test_the_build_the_server_is(self):
+        """Under whatever tab is open, quietly: the version the server says (GET /api/version) and, when its build
+        knew it, the start of the commit, the whole of it on hover. A server that does not say (an older one, a
+        proxy's error page) leaves the line empty and the page as it was."""
+        said = json.loads(urllib.request.urlopen(self.url + "/api/version").read())
+        page = self.open()
+        page.wait_for_function("() => document.querySelector('#build').textContent")
+        self.assertEqual(page.text_content("#build"), f"acroscope {said['version']}" + (f" · {said['commit'][:7]}" if said["commit"] else ""))
+        for t in ("bin", "detection"):
+            page.click(f"#tabs [data-tab={t}]")
+            self.assertTrue(page.is_visible("#build"), t)
+
+        def told(body: str, says: str, status=200, size=DESKTOP):
+            """The page on a server that answers /api/version with `body`, once its line says `says`."""
+            ctx = self.browser.new_context(**size)
+            self.addCleanup(ctx.close)
+            p = ctx.new_page()
+            errors = []
+            p.on("pageerror", lambda e: errors.append(str(e)))
+            self.addCleanup(lambda: self.assertEqual(errors, [], "script errors on the page"))
+            p.route("**/api/version", lambda route: route.fulfill(status=status, content_type="application/json", body=body))
+            with p.expect_response("**/api/version"):
+                p.goto(self.url + "/config#detection")
+            p.wait_for_function("() => typeof D !== 'undefined' && D !== null && document.querySelector('section.on')")
+            if says:
+                p.wait_for_function("says => document.querySelector('#build').textContent === says", arg=says)
+            else:
+                p.wait_for_timeout(100)                                  # the answer, there since the page came, has been taken
+            return p
+
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        p = told(json.dumps({"version": "1.2.3", "commit": sha}), "acroscope 1.2.3 · 0123456")
+        self.assertEqual(p.get_attribute("#build", "title"), sha)
+        # it ends what the open tab shows, in line with it
+        self.assertEqual(p.eval_on_selector("#build", "e => e.getBoundingClientRect().left"), p.eval_on_selector("section.on", "e => e.getBoundingClientRect().left"))
+        p = told(json.dumps({"version": "1.2.3", "commit": None}), "acroscope 1.2.3")
+        self.assertIsNone(p.get_attribute("#build", "title"))
+        # what the server says is text, whatever it says
+        p = told(json.dumps({"version": "<b>1</b><img src=x onerror=alert(1)>", "commit": "<i>abcdefg</i>"}), "acroscope <b>1</b><img src=x onerror=alert(1)> · <i>abcd")
+        self.assertEqual(p.eval_on_selector("#build", "e => e.children.length"), 0)
+        for body, status in ((json.dumps({"error": "not found"}), 404), ("<html>bad gateway</html>", 502), (json.dumps({"commit": sha}), 200), ("[]", 200), ("null", 200)):
+            p = told(body, "", status)
+            self.assertEqual((p.text_content("#build"), p.get_attribute("#build", "title")), ("", None), body)
+            self.assertEqual(p.eval_on_selector("#build", "e => getComputedStyle(e).display"), "none", body)     # no room taken, by its margin neither
+            self.assertIn("tricks on", p.text_content("#status"))               # and the page is there
+        # on the phone: one line that fits, and scrolled to the end it is above the tab bar
+        p = told(json.dumps({"version": "12.34.56.dev789", "commit": sha}), "acroscope 12.34.56.dev789 · 0123456", size=PHONE)
+        self.assertTrue(p.eval_on_selector("#build", "e => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().height < 30"))
+        # it is the end of the tab's content, come to by scrolling: no line kept on the screen
+        self.assertGreater(p.eval_on_selector("#build", "e => e.getBoundingClientRect().top"), PHONE["viewport"]["height"])
+        p.evaluate("() => { const m = document.querySelector('main'); m.scrollTop = m.scrollHeight; scrollTo(0, document.documentElement.scrollHeight); }")
+        r = p.evaluate("() => ({build: document.getElementById('build').getBoundingClientRect().bottom, tabs: document.getElementById('tabs').getBoundingClientRect().top})")
+        self.assertLessEqual(r["build"], r["tabs"], r)
+        self.assertFalse(p.evaluate("() => document.documentElement.scrollWidth > innerWidth"))
+        # a version too long for the phone is cut at the screen's edge: still one line
+        long = "12.34.56.dev789+" + "a-build-of-ones-own." * 4
+        p = told(json.dumps({"version": long, "commit": sha}), f"acroscope {long} · 0123456", size=PHONE)
+        r = p.eval_on_selector("#build", "e => ({cut: e.scrollWidth > e.clientWidth, height: e.getBoundingClientRect().height, right: e.getBoundingClientRect().right})")
+        self.assertTrue(r["cut"] and r["height"] < 30 and r["right"] <= PHONE["viewport"]["width"], r)
+
     def test_phone_layout(self):
         page = self.open("/config#detection", size=PHONE)
         self.assertTrue(page.evaluate("() => document.body.classList.contains('phone')"))
