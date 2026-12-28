@@ -111,6 +111,9 @@ A device is trusted like the push user, no further:
   and against the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB). The quota is on what is staged: a committed
   batch leaves it, and one device can hold all of it. What a device can put on the disk in all is bounded by the
   room kept free.
+- **Clips prepared ahead give way to an upload.** When the disk is short of the room for a declared file, clips
+  that were [prepared before their commit](ingest.md#before-the-commit) are removed first, and the file is
+  refused only if that does not make the room.
 - **The counts**: a file is at most 4 GiB (the largest a FAT32 card holds), a batch at most 500 files, and a device
   has at most 20 batches staged at a time.
 - **A log that is here whole is decoded before any commit**, onto the cache's disk, which the quota does not

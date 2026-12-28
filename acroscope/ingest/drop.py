@@ -246,9 +246,7 @@ def settle(device: str | None = None, batch: str | None = None) -> None:
 
     As the daily sweep: only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders
     are gone into. A link is never followed."""
-    def own(d: Path, names: re.Pattern) -> list[Path]:
-        return [p for p in _listed(d) if names.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
-    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in own(root, DEVICE_RE) for b in own(dev, BATCH_RE)]
+    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in _named(root, DEVICE_RE) for b in _named(dev, BATCH_RE)]
     for b in batches:
         if b.is_symlink() or b.parent.is_symlink():
             continue
@@ -256,6 +254,41 @@ def settle(device: str | None = None, batch: str | None = None) -> None:
             if left.name.startswith(".") and not left.is_symlink():
                 shutil.rmtree(left, ignore_errors=True)
         _prune(b)
+
+
+def _named(d: Path, names: re.Pattern) -> list[Path]:
+    """The real folders in `d` by such a name: never a link, never one named otherwise."""
+    return [p for p in _listed(d) if names.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
+
+
+def _give_back(short: int) -> int:
+    """Prepared clips given back for `short` bytes of room on the data's disk: the room that made, by their files'
+    sizes (a disk may take its time to say it is free again). As many as it takes and no more, the last batch's
+    first and in a batch its last clip's: the ones ingest would reach last. None when all of them together would
+    not make the room.
+
+    Only a finished preparation, a real folder under prep/<device>/<batch>/ named as a file is: a work folder may
+    have a child writing in it, and a link is never followed. Ingest compresses a clip whose preparation went."""
+    def size(d: Path) -> int:
+        n = 0
+        for f in _listed(d):
+            try:
+                n += f.lstat().st_size if not f.is_symlink() and f.is_file() else 0
+            except OSError:
+                pass
+        return n
+    held = [(b.name, d.name, d, size(d)) for dev in _named(_roots()[1], DEVICE_RE) for b in _named(dev, BATCH_RE)
+            for d in _listed(b) if not d.name.startswith(".") and not d.is_symlink() and d.is_dir()]
+    if sum(h[3] for h in held) < short:
+        return 0
+    made = 0
+    for _, _, d, n in sorted(held, key=lambda h: h[:2], reverse=True):
+        if made >= short:
+            break
+        shutil.rmtree(d, ignore_errors=True)
+        _prune(d.parent)
+        made += n
+    return made
 
 
 def _listed(d: Path) -> list[Path]:
@@ -381,7 +414,10 @@ def _taken(batch: str, device: str) -> bool:
 
 def create(device: str, batch: str, name: str, length: int) -> int:
     """Declare a file of `length` bytes in a device's batch; its bytes follow through append(). Returns how many are
-    here already: declaring the same file again is the same upload, picked up where it stopped."""
+    here already: declaring the same file again is the same upload, picked up where it stopped.
+
+    When the disk is short of the room for it, clips that were prepared ahead are given back first (_give_back):
+    they are a head start, and the file is the day's flying."""
     d, name = _stage(device, batch), name_ok(name)
     if not _whole(length):
         raise ValueError("a file's length is a whole number of bytes")
@@ -407,7 +443,8 @@ def create(device: str, batch: str, name: str, length: int) -> int:
             raise Full(f"the drop is full: {declared} of {DROP_QUOTA} bytes are staged, {name} has {length}")
         DROP_DIR.mkdir(parents=True, exist_ok=True)
         to_come = declared - sum(_arrived(x, n) for x, v in staged.items() for n in v)
-        if _free() - to_come - length < DROP_MIN_FREE:
+        short = DROP_MIN_FREE - (_free() - to_come - length)
+        if short > 0 and _give_back(short) < short:
             raise Full(f"no room on the server's disk for {name} ({length} bytes)")
         (d / "files").mkdir(parents=True, exist_ok=True)
         os.close(os.open(d / "files" / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))

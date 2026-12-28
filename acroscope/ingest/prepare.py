@@ -60,7 +60,9 @@ class NoRoom(Exception):
 
 def room(name: str, size: int) -> bool:
     """Whether there is room to prepare a staged file of `size` bytes: on the cache's disk what is kept free of
-    what is prepared, for a log; on the data's the clip's own size to spare (drop.spare), for a clip."""
+    what is prepared, for a log; on the data's the clip's own size to spare (drop.spare), for a clip. A clip's
+    encode is no larger than the clip, and neither is the rebuild of a recording that never finished, which is on
+    the disk beside its encode: for that one the preparation asks again once it is rebuilt."""
     if not drop.is_log(name):
         return drop.spare() >= size
     d = drop.CACHE_DIR
@@ -110,6 +112,8 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
             return {"broken": seen["error"]}
         if seen["length"] < ingest.SHORT_CLIP:
             return seen
+        if seen["repair"] and not room(name, own.stat().st_size):       # the rebuild is on the disk now, and its encode
+            raise NoRoom(name)                                          # comes beside it: twice the clip in all
         clip = work / f"{secrets.token_hex(4)}.mp4"                     # a name of its own: its reading is filed under it
         read_with = []
 
@@ -171,8 +175,8 @@ def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
                     return None
                 rec |= _clip(own, name, work, progress or (lambda m: None))
         except Exception as e:  # noqa: BLE001  (not a file this can prepare, or not now: ingest will say what it finds)
-            if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-                raise                       # the disk filled under it: nothing of the file's, and nothing is noted
+            if isinstance(e, NoRoom) or (isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)):
+                raise                       # the disk is short, or filled under it: nothing of the file's, nothing noted
             if not log and not room(name, stamp[1]):
                 raise NoRoom(name) from e   # ffmpeg says a full disk by its exit: a failure met while the disk is
                                             # short of the clip's room is taken for the disk's

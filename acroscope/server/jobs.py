@@ -259,6 +259,7 @@ PREPARE_CLIP_TIMEOUT = 2100      # and a staged clip's preparation, which takes 
                                  # themselves and say why
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn
+_twice: set[tuple] = set()       # the staged files a child held back though the turn saw room for them: asked twice their size
 _SHORT = {True: "the cache's disk is short of room, no staged log is decoded ahead",
           False: "the data's disk is short of room, no staged clip is prepared ahead"}
 
@@ -287,7 +288,7 @@ def prepare_staged() -> bool:
             _prepared.add(key)
             print(f"prepare {f['batch']}/{f['name']}: {f['stamp'][1]} bytes, over the {PREPARE_MAX} a log is decoded ahead up to: left to ingest", flush=True)
             continue
-        if not prepare.room(f["name"], f["stamp"][1]):
+        if not prepare.room(f["name"], f["stamp"][1] * (2 if key in _twice else 1)):
             if log not in _no_room:
                 print(f"prepare: {_SHORT[log]}", flush=True)
             _no_room.add(log)
@@ -307,7 +308,9 @@ def prepare_staged() -> bool:
             prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
         elif code == prepare.HELD_BACK or not prepare.room(f["name"], f["stamp"][1]):
             _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
-            return False                            # work): held back, not tried, and the loop rests before it looks again
+            _twice.add(key)                         # work): held back, not tried, and the loop rests before it looks
+            return False                            # again. A recording is rebuilt before it is compressed, twice the
+                                                    # clip in all, which only the child finds out: asked that from now on
         return True
     _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
     return False

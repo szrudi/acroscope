@@ -290,6 +290,16 @@ What bounds it:
 - **Room for a clip.** A clip's encode and its rebuild are on the data's disk, each smaller than the clip. No clip
   is prepared unless its own size is spare there, beyond what the drop keeps free (`ACROSCOPE_DROP_MIN_FREE`) and
   what the declared files still to come will take.
+- A recording that never finished has its rebuild on the disk while that is compressed: twice the clip in all. The
+  child asks for the clip's size again once it is rebuilt, and holds the clip back when that is not there.
+- The turn cannot know a clip will be rebuilt. For a clip its child held back it asks twice the clip's size from
+  then on, so the rebuild is not made again turn after turn for nothing.
+- **Prepared clips are given back for an upload.** When the drop has no room for a file a device declares, it
+  removes clips that were prepared, as many as that file needs, before it says it is full: the last batch's first,
+  and in a batch its last clip's. Ingest compresses those at the commit, and this server does not prepare them
+  again.
+- Nothing is given back for a file that would not fit even then.
+- A preparation that is still running is not given back: only what is finished.
 - The server's log says so, once, when it holds a file back for room. The file is prepared when there is room
   again. A log held back holds no clip back, nor a clip a log.
 - A clip held back holds back the clips after it, a smaller one too: what is prepared takes room the upload may
