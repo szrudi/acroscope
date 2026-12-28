@@ -164,15 +164,16 @@ def file_stamp(f: Path) -> list[int] | None:
     file.
 
     It rests on the file system: a file sent again is told apart when its inode is another one or its time of
-    writing differs. One that hands a freed inode straight back and keeps its times to the second could give two
-    files of one length the same three."""
+    writing differs. A freed inode is handed straight back as a rule (ext4 does), so there the time of writing
+    tells; a file system that keeps its times to the second as well could give two files of one length the same
+    three."""
     st = os.lstat(f)
     return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
 
 
 def whole_files() -> list[dict]:
     """The staged logs that are here whole, with no piece arriving on them: what can be prepared before the commit.
-    [{device, batch, name, stamp}], the oldest batch first."""
+    [{device, batch, name, stamp}], the lowest batch id first (its device's word for when the batch began)."""
     out = []
     with _meta:
         for d, lengths in _all_staged().items():

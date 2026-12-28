@@ -64,7 +64,7 @@ def _record(folder: Path) -> dict | None:
 
 
 def waiting() -> list[dict]:
-    """The whole staged logs nothing is prepared for, the oldest batch first (drop.whole_files). One whose
+    """The whole staged logs nothing is prepared for, the lowest batch id first (drop.whole_files). One whose
     preparation failed is not among them: its record says so, of that very file. A record made under another
     version is none."""
     def done(f: dict) -> bool:

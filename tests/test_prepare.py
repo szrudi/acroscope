@@ -163,7 +163,7 @@ class WholeTest(_Prep):
             with self.subTest(staged=(device, batch, name)), self.assertRaises(ValueError):
                 drop.staged_file(device, batch, name or "..")
 
-    def test_the_oldest_batch_first_whoever_sent_it(self):
+    def test_the_lowest_batch_id_first_whoever_sent_it(self):
         self.put(NAME, LOG, LATER, DEV)
         self.put("b.bbl", LOG, B, OTHER)
         self.put("a.bbl", LOG, B, OTHER)

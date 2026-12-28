@@ -192,10 +192,11 @@ that needs neither the session, a number nor the rest of the batch can be done w
 So far that is one thing:
 
 - **A log is decoded as soon as it is here whole.** The server's turn (every 20 s, after the batches that are
-  complete) takes the oldest whole staged log nothing was prepared for and decodes its arms in a child, one log a
-  turn.
+  complete) takes one whole staged log nothing was prepared for and decodes its arms in a child, one log a turn.
+- The turn takes the log of the lowest batch id first. An id begins with the time its device gave it: that is the
+  device's word for when the batch began, not when it arrived.
 - The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
-  are of: its stamp, which is the file itself (its inode), its length and when it was last written.
+  are of: the file's stamp, which is the file itself (its inode), its length and when it was last written.
 - At the commit nothing changes for them. When ingest has given the log its name in `blackbox/` and recorded it
   ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the stamp is
   the same: a rename keeps all three, and so does a link) and the log kept its name. The batch's log line says
@@ -218,8 +219,12 @@ What was prepared is a cache and nothing more:
 - The log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
   them is a line in the batch's log, and the batch goes on as without them.
 - A batch's record, its index and its arms come out the same with or without it.
-- One difference is in the cache's own folder: arms that are taken replace what an earlier decode that was cut
-  short left there, where a decode writes over it and leaves the rest.
+- There are two differences, both in the cache's own folder and neither in a record.
+- Arms that are taken replace what an earlier decode that was cut short left in the slot. A decode writes over it
+  and leaves the rest.
+- Two logs of one batch whose names differ only in their ending's case (`X.BBL`, `X.bbl`) share a slot of the arms
+  cache. Without preparing it holds the arms of the one ingest decodes first; with only the other prepared, that
+  one's.
 - It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
   at ingest once the batch's logs are filed. The daily housekeeping removes what is left for a batch that is neither
   staged nor in the inbox.
@@ -242,8 +247,9 @@ What bounds it:
 What it rests on:
 
 - The stamp tells two files apart by the file system's own word: another inode, or another time of writing.
-  A file system that hands a freed inode straight back and keeps its times to the second could give two files of
-  one length the same stamp.
+- A freed inode is handed straight back as a rule (ext4 does), so for a file taken back and sent again it is the
+  time of writing that tells.
+- A file system that keeps its times to the second as well could give two files of one length the same stamp.
 - The cache is readable through `GET /api/file` by exact path, like the rest of it. So are a staged log's arms once
   they are prepared, before its commit.
 

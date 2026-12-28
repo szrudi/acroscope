@@ -68,7 +68,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the background turn (`server.jobs.prepare_staged`), only reads the staged file, lives in the cache's
   `prep/<device>/<batch>/<name>/` and is a cache: ingest decides what it decided before and takes the arms only for
   the file with the same `drop.file_stamp` (inode, size, mtime) under the same name, into a slot of the arms cache
-  that has no index; it goes with its file, batch or device (`terminate`, `expire`, `forget`, and ingest after the
+  that has no current index; it goes with its file, batch or device (`terminate`, `expire`, `forget`, and ingest after the
   logs); `tests/test_prepare.py` pins it, the with-and-without sameness first. Ingest records a log before it looks
   for its prepared arms, and nothing about them may fail a batch (`process_batch`'s `ahead`); the child has
   `jobs.PREPARE_TIMEOUT`, a decode that failed or was stopped is noted with the file and not tried again
