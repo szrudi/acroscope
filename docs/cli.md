@@ -23,7 +23,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `refresh <session>` | Brings a session in line with its folder: the clips in (durations, codecs), gone clips marked missing, the logs of its date attached when the session has none. |
 | `purge <session> [clip] [--days N --yes]` | Removes clips marked missing, with their matches and moments. |
 | `note <session> "<text>" [--clip NNN]` | The note of a session, or of one clip. |
-| `session rename <session> <new>` | Renames a session (the date is its first ten characters). The date must be a real day, here and for `move` and `merge`. |
+| `session rename <session> <new>` | Renames a session (the date is its first ten characters). The date must be a real day, here and for `move` and `merge`. The same name in another case is another name. |
 | `session date <session> <YYYY-MM-DD>` | Changes its date. |
 | `session move <session> <clip> <to-session>` | Moves a clip to another session. |
 | `session merge <session> <into-session>` | Merges one session into another. |
