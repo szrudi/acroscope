@@ -205,13 +205,28 @@ class WholeTest(_Prep):
 
     def test_a_look_at_what_is_whole_waits_for_a_change_to_the_staging(self):
         self.put(NAME, LOG)
-        out = []
+        lock, staged, asked, looked, out = drop._meta, drop._all_staged, threading.Event(), threading.Event(), []
+
+        class Meta:
+            """The drop's lock, which says when it is asked for."""
+            def __enter__(self):
+                asked.set()
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        def all_staged():
+            looked.set()
+            return staged()
         t = threading.Thread(target=lambda: out.append(drop.whole_files()), daemon=True)
-        with drop._meta:
-            t.start()
-            t.join(0.3)
-            self.assertTrue(t.is_alive(), "the look did not wait for the lock")
-        t.join(5)
+        with mock.patch.object(drop, "_meta", Meta()), mock.patch.object(drop, "_all_staged", all_staged):
+            with lock:
+                t.start()
+                self.assertTrue(asked.wait(5), "the look did not ask for the lock")   # it is at the lock now, however busy the machine
+                self.assertFalse(looked.is_set(), "the staging was read without the lock")
+            t.join(5)
+        self.assertTrue(looked.is_set())
         self.assertEqual([f["name"] for f in out[0]], [NAME])
 
 
@@ -255,13 +270,15 @@ class PrepareTest(_Prep):
         self.assertEqual(self.tree(self.cache), [])
 
     def test_a_log_taken_back_and_sent_again_while_it_was_decoded_leaves_nothing(self):
-        self.put(NAME, LOG)
+        first = self.stamp_of(self.put(NAME, LOG))
         real = blackbox.decode_into
 
         def decode(path, folder, progress=None):
             idx = real(path, folder, progress)
             drop.terminate(DEV, B, NAME)                                     # the device changed its mind meanwhile
-            self.put(NAME, OTHER_LOG)
+            again = self.put(NAME, OTHER_LOG)
+            os.utime(again, ns=(first[2], first[2] + 2_000_000_000))         # two seconds on: no clock is too coarse for that,
+            self.assertNotEqual(self.stamp_of(again), first)                 # and a freed inode may well be handed straight back
             return idx
         with mock.patch.object(blackbox, "decode_into", decode):
             self.assertIsNone(prepare.prepare(DEV, B, NAME))
@@ -326,14 +343,23 @@ class PrepareTest(_Prep):
             n.append(path)
             if len(n) == 2:
                 raise KeyboardInterrupt                                      # the child killed with its second arm written
-        with mock.patch.object(blackbox, "_save", save), self.assertRaises(KeyboardInterrupt):
-            prepare.prepare(DEV, B, NAME)
-        self.assertFalse((self.prep() / "prep.json").exists())
+        with mock.patch.object(blackbox, "_save", save), mock.patch.object(prepare.shutil, "rmtree"), self.assertRaises(KeyboardInterrupt):
+            prepare.prepare(DEV, B, NAME)                                    # (a kill runs no cleanup: none runs here)
+        left = [p.name for p in (self.cache / "prep" / DEV / B).iterdir()]
+        self.assertEqual(len(left), 1)
+        self.assertRegex(left[0], r"^\." + re.escape(NAME) + r"\.[a-z0-9_]{8}$")                  # its work folder, two arms in it
+        self.assertEqual(self.files(self.cache / "prep" / DEV / B / left[0]), ["arms/arm-01.bin", "arms/arm-02.bin"])
         self.assertFalse(self.prep().exists())                               # what it left is not under the file's name
         self.assertEqual([x["name"] for x in prepare.waiting()], [NAME])
         self.commit(NAME)
         self.assertFalse(prepare.adopt(DEV, B, NAME, self.inbox / B / NAME))
         self.assertEqual(self.files(self.cache / "arms"), [])
+        said = []
+        ingest.process_batch(B, log=said.append)                             # and ingest decodes the log, as ever
+        self.assertEqual(self.children, [("arms", NAME)])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])
+        self.assertEqual(self.first_values(), [2.0, 3.0, 4.0])
+        self.assertEqual(self.tree(self.cache / "prep"), [])                 # what the kill left went with the batch
 
     def test_an_empty_log_is_prepared_as_empty(self):
         drop.create(DEV, B, NAME, 0)
@@ -451,7 +477,7 @@ class PrepareTest(_Prep):
         self.assertEqual(self.tree(self.prep()), ["prep.json"])
         self.assertEqual(prepare.waiting(), [])
 
-    def test_what_was_prepared_under_another_version_is_prepared_again(self):
+    def test_what_was_prepared_under_another_version_waits_again(self):
         self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
         rec = json.loads((self.prep() / "prep.json").read_text())
@@ -550,11 +576,12 @@ class AdoptTest(_Prep):
         """The three things a stamp is: each alone tells the file ingest took from the one that was prepared."""
         def another_file(f):
             st = os.lstat(f)
-            f.unlink()
-            f.with_name("in-its-way").write_bytes(b"")                       # so the next file is not given the inode back
+            held = f.with_name("held.bbl")
+            os.link(f, held)                                                 # the old file lives on under another name while the
+            f.unlink()                                                       # new one is made: its inode cannot be handed back
             f.write_bytes(OTHER_LOG)
             os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-            f.with_name("in-its-way").unlink()
+            held.unlink()
 
         def written_again(f):
             st = os.lstat(f)
@@ -566,19 +593,21 @@ class AdoptTest(_Prep):
             with open(f, "ab") as more:
                 more.write(b"\x09")
             os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-        for i, change in enumerate((another_file, written_again, longer)):
+        for i, change in enumerate((another_file, longer, written_again)):          # as a stamp lists them: which file, how long, when written
             with self.subTest(change=change.__name__):
                 batch, name = f"20261011-10000{i}-ab12", f"log{i}.bbl"
                 f = self.put(name, LOG, batch)
                 rec = prepare.prepare(DEV, batch, name)
                 change(f)
-                self.assertNotEqual(self.stamp_of(f), rec["stamp"])
+                self.assertEqual([a != b for a, b in zip(self.stamp_of(f), rec["stamp"])], [j == i for j in range(3)])   # that part, and no other
                 lengths = self.staging / DEV / batch / "lengths.json"
                 lengths.write_text(json.dumps({name: f.stat().st_size}))
                 self.commit(name, batch=batch)
                 del self.children[:]
-                ingest.process_batch(batch, log=lambda m: None)
+                said = []
+                ingest.process_batch(batch, log=said.append)
                 self.assertEqual(self.children, [("arms", name)])            # decoded as ever, from the file that came
+                self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])   # a plain "not that file": nothing to say
                 self.assertEqual(self.first_values(name)[0], float((self.blackbox / name).read_bytes()[len(HEAD)] + 1))
                 self.assertEqual(self.tree(self.cache / "prep"), [])         # and what was prepared is gone all the same
 
@@ -616,6 +645,69 @@ class AdoptTest(_Prep):
         self.assertEqual(self.first_values(), [2.0, 3.0, 4.0])
         self.assertEqual(self.tree(self.cache / "prep"), [])
 
+    def test_every_prepared_log_of_a_batch_is_taken(self):
+        """Two logs in one batch, both decoded ahead: both are taken, and what was prepared goes after the last."""
+        self.put("a.bbl", LOG)
+        self.put("b.bbl", OTHER_LOG)
+        prepare.prepare(DEV, B, "a.bbl")
+        prepare.prepare(DEV, B, "b.bbl")
+        self.commit("a.bbl", "b.bbl")
+        said = []
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], ["a.bbl", "b.bbl"])
+        self.assertEqual(self.children, [])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [f"{B}: a.bbl: decoded ahead", f"{B}: b.bbl: decoded ahead"])
+        self.assertEqual((self.first_values("a.bbl"), self.first_values("b.bbl")), ([2.0, 3.0, 4.0], [102.0, 103.0, 104.0]))
+        self.assertEqual(self.tree(self.cache / "prep"), [])
+
+    def test_one_of_two_logs_sent_again_is_decoded_and_the_other_taken(self):
+        self.put("b.bbl", OTHER_LOG)
+        f = self.put("a.bbl", LOG)
+        prepare.prepare(DEV, B, "a.bbl")
+        prepare.prepare(DEV, B, "b.bbl")
+        st = os.lstat(f)
+        f.write_bytes(OTHER_LOG)                                             # the first of the two, as one sent again is
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+        self.commit("a.bbl", "b.bbl")
+        said = []
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], ["a.bbl", "b.bbl"])
+        self.assertEqual(self.children, [("arms", "a.bbl")])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [f"{B}: b.bbl: decoded ahead"])   # the one after it all the same
+        self.assertEqual((self.first_values("a.bbl"), self.first_values("b.bbl")), ([102.0, 103.0, 104.0], [102.0, 103.0, 104.0]))
+        self.assertEqual(self.tree(self.cache / "prep"), [])
+
+    def test_a_log_a_run_stopped_on_and_one_it_never_reached_are_both_taken(self):
+        """The retry meets the log the run before stopped on first, on root's side, and then the one still in the
+        inbox: what was prepared is there for both."""
+        self.put("a.bbl", LOG)
+        self.put("b.bbl", OTHER_LOG)
+        prepare.prepare(DEV, B, "a.bbl")
+        prepare.prepare(DEV, B, "b.bbl")
+        self.commit("a.bbl", "b.bbl")
+        with mock.patch.object(ingest, "_to_blackbox", side_effect=OSError(errno.EIO, "no")), self.assertRaises(OSError):
+            ingest.process_batch(B, log=lambda m: None)
+        self.assertEqual(self.files(self.data / "originals"), [f".ingest/{B}/logs/a.bbl"])
+        self.assertTrue((self.inbox / B / "b.bbl").is_file())
+        said = []
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], ["a.bbl", "b.bbl"])
+        self.assertEqual(self.children, [])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [f"{B}: a.bbl: decoded ahead", f"{B}: b.bbl: decoded ahead"])
+        self.assertEqual(self.tree(self.cache / "prep"), [])
+
+    def test_the_same_dump_again_with_no_arms_in_the_cache_is_decoded_by_ingest(self):
+        """blackbox/ holds the dump already, byte for byte, and the cache nothing of it. The log that is kept is the
+        one that was there: another file than the one prepared, which only the stamp can tell here."""
+        self.blackbox.mkdir(parents=True)
+        (self.blackbox / NAME).write_bytes(LOG)
+        self.put(NAME, LOG)
+        prepare.prepare(DEV, B, NAME)
+        self.commit(NAME)
+        said = []
+        self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], [NAME])
+        self.assertEqual(self.children, [("arms", NAME)])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])
+        self.assertEqual(sorted(p.name for p in self.blackbox.iterdir()), [NAME])
+        self.assertEqual(self.tree(self.cache / "prep"), [])
+
     def test_the_same_dump_again_keeps_the_arms_it_has(self):
         """The log that is there already, byte for byte, is the one kept: another file than the one prepared, and
         its arms are the cache's."""
@@ -630,7 +722,7 @@ class AdoptTest(_Prep):
         self.commit(NAME)
         self.assertEqual(ingest.process_batch(B, log=said.append)["logs"], [NAME])
         self.assertEqual(self.children, [])
-        self.assertEqual(arms(), theirs)                                     # the files that were there, not the same arms made again
+        self.assertEqual(arms(), theirs)                                     # the files that were there (and no child made them again)
         self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])
         self.assertEqual(sorted(p.name for p in self.blackbox.iterdir()), [NAME])
         self.assertEqual(self.tree(self.cache / "prep"), [])
@@ -714,7 +806,7 @@ class AdoptTest(_Prep):
     def test_a_record_that_cannot_be_read_is_none(self):
         f = self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
-        for text in ("{", "[1, 2]", '{"v": 1, "name": "x", "stamp": "abc"}', "\xff\xfe"):
+        for text in ("{", "[1, 2]", json.dumps({"v": prepare.VERSION, "name": NAME, "stamp": "abc"}), json.dumps({"v": prepare.VERSION, "name": NAME}), "\xff\xfe"):
             with self.subTest(text=text):
                 (self.prep() / "prep.json").write_bytes(text.encode("latin-1"))
                 self.assertFalse(prepare.adopt(DEV, B, NAME, f))
@@ -728,7 +820,12 @@ class AdoptTest(_Prep):
         (d / NAME).write_bytes(LOG)
         (d / "import.json").write_bytes(SIDECAR)
         (d / ".done").write_text(json.dumps({"files": {NAME: len(LOG), "import.json": len(SIDECAR)}}))
-        ingest.process_batch(d.name, log=lambda m: None)
+        said = []
+        with mock.patch.object(prepare, "adopt", wraps=prepare.adopt) as adopt, mock.patch.object(prepare, "clear", wraps=prepare.clear) as clear:
+            ingest.process_batch(d.name, log=said.append)
+        adopt.assert_not_called()                                            # nothing is asked of what is prepared: a batch
+        clear.assert_not_called()                                            # without a device has no folder there to name
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [])
         self.assertEqual(self.children, [("arms", NAME)])
         self.assertEqual(self.first_values(), [2.0, 3.0, 4.0])
 
@@ -1093,6 +1190,30 @@ class BackgroundTest(_Prep):
             self.assertFalse(self.jobs.prepare_staged())
             self.assertEqual(said.call_count, 2)                             # another log held back is said for itself
         self.assertEqual(len(self.ran), 1)
+
+    def test_short_of_room_is_said_again_once_a_log_got_room_between(self):
+        """Held back, room for one of two logs, short again: the second time is its own, and said."""
+        self.put("a.bbl", LOG)
+        self.put("b.bbl", OTHER_LOG)
+        self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
+        with mock.patch("builtins.print") as said:
+            with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62):
+                self.assertFalse(self.jobs.prepare_staged())
+            self.assertTrue(self.jobs.prepare_staged())                      # a.bbl
+            with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62):
+                self.assertFalse(self.jobs.prepare_staged())                 # b.bbl held back
+                self.assertFalse(self.jobs.prepare_staged())
+        short = mock.call("prepare: the cache's disk is short of room, no staged log is decoded ahead", flush=True)
+        self.assertEqual(said.call_args_list, [short, mock.call(f"prepare {B}/a.bbl", flush=True), short])
+
+    def test_the_bounds_are_the_ones_the_docs_give(self):
+        page = (Path(__file__).resolve().parent.parent / "docs" / "ingest.md").read_text()
+        self.assertEqual(self.jobs.PREPARE_TIMEOUT, 300)
+        self.assertIn("A decode may take 5 minutes (`server.jobs.PREPARE_TIMEOUT`)", page)
+        from acroscope import config
+        if not os.environ.get("ACROSCOPE_PREP_MIN_FREE"):                    # the default, where nothing sets another
+            self.assertEqual(config.PREP_MIN_FREE, 1 << 30)
+        self.assertIn("less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB)", page)
 
     def test_a_child_that_found_no_room_itself_is_tried_when_there_is_room(self):
         """The server asks for room and so does the child: the disk can fill between the two. The child then leaves
