@@ -214,6 +214,81 @@
   body.phone .readout:has(.msg) { display:block; white-space:normal }   /* a message (cannot play, file missing) still wraps: it is read, not glanced at */
   body.phone .snote { display:none } body.phone #editor, body.phone #sharebox { position:fixed; left:0; right:0; bottom:46px; max-height:70vh; overflow:auto; z-index:4; border-radius:8px 8px 0 0 }
   body.phone #shOut iframe { height:62vh }
+  /* a phone on its side (#134): the picture as tall as the screen lets it, the strip and the readout under it at its
+     width; the session's button, the tabs and the open tab's list in a column at one edge, the buttons in a rail at
+     the other, a thumb each. The same page laid out anew, so turning the phone keeps the clip's place and what is
+     open. Short and wide as well as the phone's kind: a taller screen has room for the upright layout */
+  @media (orientation: landscape) and (max-height: 520px) {
+    /* which edge holds what: the column at the left, the rail at the right. The mirror is this rule alone: the tracks
+       and the areas' names the other way round (the picker's too), and the three values between them swapped left
+       for right. Nothing under this rule says left or right for a part's place */
+    body.phone { --col:300px; --rail:48px; --gap:6px;
+      --il:env(safe-area-inset-left, 0px); --ir:env(safe-area-inset-right, 0px); --ib:env(safe-area-inset-bottom, 0px);
+      --cols:var(--col) minmax(0, 1fr) var(--rail);
+      --areas:"head video rail" "tabs video rail" "chips video rail" "list video rail" "list strip rail" "list read rail";
+      --pad:0 calc(var(--gap) + var(--ir)) var(--ib) var(--il);          /* the rail keeps a gap to its edge, the column sits on its own */
+      --edge:0 1px 0 0;                                                   /* the column's line, towards the picture */
+      --status:calc(var(--rail) + 2 * var(--gap) + var(--ir) + 4px);      /* from the right edge to the readout's end */
+      --pk-cols:var(--col) minmax(0, 1fr); --pk-areas:"month yh" "month year" "month ym" "month list" }   /* the picker: the month where the column is */
+    body.phone { grid-template-columns:var(--cols); grid-template-rows:auto auto auto minmax(0, 1fr) auto auto; grid-template-areas:var(--areas); column-gap:var(--gap); padding:var(--pad) }
+    body.phone main, body.phone .center { display:contents }   /* the header, the picture, the lists and the tabs: all parts of the one grid */
+    body.phone::after { content:''; grid-area:1 / head / -1 / head; z-index:11; pointer-events:none; border:0 solid var(--line); border-width:var(--edge) }
+    /* the column: the session's button (the header never hides here: it costs the picture nothing), the tabs, the list */
+    body.phone header, body.phone.hide-head header { grid-area:head; display:flex; flex-wrap:nowrap; min-height:44px; padding:4px 8px; gap:6px; z-index:9 }
+    body.phone header h1 { display:none } body.phone header #session { flex:1 }
+    body.phone .mtabs { grid-area:tabs; margin:0; padding:0; border-top:0; border-bottom:1px solid var(--line) }
+    body.phone .mtabs span { flex:1 1 auto; padding:10px 2px; font-size:11px; letter-spacing:.3px }
+    body.phone #tagbar { grid-area:chips; flex-wrap:nowrap; overflow-x:auto; padding:6px 8px; background:var(--panel); border-bottom:1px solid var(--line) }   /* the tags that filter: one row that scrolls, over the lists they filter */
+    body.phone #tagbar > * { flex:none; white-space:nowrap }
+    body.phone:not([data-tab=moments]):not([data-tab=sugg]) #tagbar { display:none }
+    body.phone aside, body.phone .right { grid-area:list }
+    /* a moment's row in the column: the thumbnail and the words; its four buttons with the moment that is on only, a row across the card */
+    body.phone #moments .m img { grid-row:1/3; align-self:start } body.phone #moments .m .note { grid-column:1/3; grid-row:3 }
+    body.phone #moments .m .act { display:none; grid-column:1/3; grid-row:4 } body.phone #moments .m.on .act { display:grid; gap:6px; margin-top:4px }
+    body.phone #moments .m .act button { padding:8px 0 }
+    /* the picture, the strip, the readout; the status line at the readout's end, where it moves nothing as it comes and goes */
+    body.phone .vwrap { grid-area:video; min-height:0; margin-top:var(--gap) }
+    body.phone video { width:100%; height:100%; max-height:none }
+    body.phone .swipe-hint { width:var(--gap) }
+    body.phone #strip { grid-area:strip; height:44px; margin-top:var(--gap) }
+    body.phone .rorow, body.phone .rorow:has(.readout:empty) { grid-area:read; display:flex; min-height:21px; margin-top:4px }
+    body.phone header #status { position:fixed; z-index:3; right:var(--status); bottom:calc(4px + var(--ib)); width:auto; max-width:44%; padding-left:10px; background:var(--bg); font-size:11.5px; line-height:16px }
+    body.phone header #status:empty { display:none }
+    /* the rail: what is pressed most at the bottom, where the thumb rests */
+    body.phone .mctl { grid-area:rail; flex-direction:column; margin:var(--gap) 0 }
+    body.phone .mctl button { padding:0; min-height:0; font-size:13px }
+    body.phone .mctl [data-act=sticks] { order:1 } body.phone .mctl [data-act=loop] { order:2 } body.phone .mctl [data-act=in] { order:3 } body.phone .mctl [data-act=out] { order:4 }
+    body.phone .mctl [data-act=tag] { order:5 } body.phone .mctl [data-act=prev] { order:6 } body.phone .mctl [data-act=next] { order:7 }
+    /* a moment's form and the share panel take the column's place: the picture and the strip stay in sight for in, out and now;
+       what saves or publishes stays at the bottom of the column however long the form is */
+    body.phone #editor, body.phone #sharebox { position:relative; inset:auto; grid-area:1 / head / -1 / head; max-height:none; z-index:10; border:0; border-radius:0; padding:10px 10px 0 }
+    body.phone #editor > .row:last-child, body.phone #sharebox > .row:has(#shPublish) { position:sticky; bottom:0; margin-top:auto; padding:8px 0 10px; background:var(--panel) }
+    body.phone #sharebox > :last-child { padding-bottom:10px }
+    body.phone #edId { display:none } body.phone #editor .row:first-child { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto minmax(0, 1fr) auto; gap:6px }   /* in, out and their two `now` on one line, the title under them */
+    body.phone #editor input.t { width:auto; min-width:0; padding:5px 6px } body.phone #editor .row:first-child button { padding:6px 7px } body.phone #editor input.title { grid-column:1/-1; min-width:0 }
+    /* the session picker has the whole screen: the month under the session's button (which stays where it is, over it, and
+       closes it), the year across the top beside the month, that month's sessions under the year. The script puts the
+       picker under the header, which is beside it here: hence the !important */
+    body.phone #picker { top:0 !important; padding:0 var(--ir) var(--ib) var(--il) }
+    body.phone #picker:not([hidden]) { display:grid; grid-template-columns:var(--pk-cols); grid-template-rows:auto auto auto minmax(0, 1fr); grid-template-areas:var(--pk-areas) }
+    body.phone .pk-cal { display:contents }   /* its parts are the picker's own: the year's three beside the column, the month's four in it */
+    body.phone .pk-yh { grid-area:yh; margin:8px 12px 0 } body.phone .pk-year { grid-area:year; margin:6px 12px 0 } body.phone .pk-ym { grid-area:ym; margin:2px 12px 0 }
+    body.phone .pk-list { grid-area:list; padding:0 8px 8px }
+    body.phone :is(.pk-nav, .pk-dow, #pkGrid, #pkChips) { position:absolute; grid-area:month; left:10px; right:10px }   /* placed in the month's area, each at its own height */
+    body.phone .pk-nav { top:48px; height:36px } body.phone .pk-nav button { width:36px; height:36px } body.phone #pkMonth { font-size:15px; line-height:18px }
+    body.phone .pk-dow { top:90px } body.phone #pkGrid { top:108px; bottom:52px; grid-auto-rows:minmax(0, 1fr); gap:2px }   /* the weeks share the height there is, on a short screen too */
+    body.phone .pk-day { height:auto; gap:2px } body.phone #pkChips { bottom:6px; height:40px }
+    body.phone:has(#picker:not([hidden])) header #status { display:none }   /* the readout it is written beside is under the picker */
+    /* a session's form, alone beside the column: the date beside its heading and the note beside the place and the tags,
+       which leaves it the upper half of the screen, over the keyboard */
+    body.phone .pk-ed { grid-template-columns:auto minmax(0, 1fr) auto minmax(0, 1fr); margin-top:8px }
+    body.phone .pk-ed .hd { grid-column:1/3; grid-row:1 } body.phone .pk-ed label[for=pkDate] { grid-column:3; grid-row:1 } body.phone .pk-ed #pkDate { grid-column:4; grid-row:1 }
+    body.phone .pk-ed label[for=pkPlace], body.phone .pk-ed #pkPlace { grid-row:2 } body.phone .pk-ed label[for=pkTags], body.phone .pk-ed #pkTags { grid-row:3 }
+    body.phone .pk-ed label[for=pkNote] { grid-column:3; grid-row:2 } body.phone .pk-ed #pkNote { grid-column:4; grid-row:2/4; height:100% }
+    body.phone .pk-ed .known { grid-column:1/5; grid-row:4 } body.phone .pk-ed .row { grid-column:1/5; grid-row:5 } body.phone .pk-ed .err { grid-column:1/5; grid-row:6 }
+    /* a question: over the top of the picture, where the keyboard it calls up leaves it in sight */
+    body.phone #askbox { position:relative; inset:auto; grid-area:1 / video / -1 / video; align-self:start; border-top:0; border-bottom:1px solid var(--line) }
+  }
   @media (pointer: coarse) {
     .clip { padding:12px 14px } .m { padding:10px 12px } .arm { padding:7px 12px 7px 18px; font-size:13px }
     button.small, a.btn { padding:6px 10px; font-size:13px } .chip { padding:6px 12px; font-size:13px } .tagbar { gap:6px 8px }
@@ -1041,7 +1116,7 @@ function readout() {
 }
 
 function drawStrip() {
-  const W = strip.width = strip.clientWidth * devicePixelRatio, H = strip.height = 54 * devicePixelRatio;
+  const W = strip.width = strip.clientWidth * devicePixelRatio, H = strip.height = strip.clientHeight * devicePixelRatio;   // its box: the stylesheet says how tall
   ctx.clearRect(0, 0, W, H);
   const D = v.duration || (S && clip && S.videos.find(x => x.file === clip)?.duration) || 0; if (!D) return;
   const X = t => Math.max(0, Math.min(W, t / D * W));
@@ -1144,7 +1219,8 @@ function openEditor(m) {
   const loose = [...tags].filter(t => !tagDef(t)); if (loose.length) h += `<span class="cat">other</span>` + loose.map(chip).join('');
   $('#edTags').innerHTML = h + ' <input id="edTagFree" placeholder="+tag" style="width:80px">';
   $('#edTags').querySelectorAll('.chip').forEach(c => c.onclick = () => c.classList.toggle('on'));
-  $('#edTitle').focus(); drawStrip();
+  if (!onSide()) $('#edTitle').focus();   // on its side the keyboard would cover the tags: the title is typed once it is tapped
+  drawStrip();
 }
 function closeEditor() { ed = null; $('#editor').classList.remove('open'); drawStrip(); }
 function setIn() { $('#edIn').value = fmt(v.currentTime); drawStrip(); }
@@ -1297,6 +1373,8 @@ document.querySelectorAll('.mctl button').forEach(b => b.onclick = () => {
 
 // ---- the phone layout: one pane at a time under the video, chosen from the tab bar at the bottom
 const phoneQuery = matchMedia('(max-width: 1000px)');
+const sideQuery = matchMedia('(orientation: landscape) and (max-height: 520px)');   // the phone on its side, in the stylesheet's own words
+const onSide = () => phoneQuery.matches && sideQuery.matches;
 function setPhone() {
   document.body.classList.toggle('phone', phoneQuery.matches);
   if (phoneQuery.matches && !document.body.dataset.tab) showMTab(localStorage.getItem('acro.mtab') || 'moments');
@@ -1313,13 +1391,14 @@ document.querySelectorAll('#mtabs span').forEach(x => x.onclick = () => showMTab
 phoneQuery.addEventListener('change', setPhone);
 setPhone();
 // the header on the phone: a drag on the area outside the tabs (video, strip, controls, readout, tag bar) hides it
-// on the way up and shows it on the way down; nothing inside a tab moves it
+// on the way up and shows it on the way down; nothing inside a tab moves it. Not on its side: the header is in the
+// column there, where hiding it would give the picture nothing
 {
   const hide = () => document.body.classList.add('hide-head'), show = () => document.body.classList.remove('hide-head');
   let y0 = null, x0 = 0, fired = false, onVideo = false;
   const center = document.querySelector('.center');
   const decide = (dx, dy) => {                          // mostly sideways is a swipe between clips, not this
-    if (Math.abs(dy) <= Math.abs(dx)) return;
+    if (onSide() || Math.abs(dy) <= Math.abs(dx)) return;
     if (dy < -30) { hide(); fired = true; } else if (dy > 30) { show(); fired = true; }
   };
   center.addEventListener('touchstart', e => {
@@ -1368,17 +1447,19 @@ function swipeHints() {
 }
 
 // pull to refresh on the phone: the page never scrolls (body.phone is fixed, only the panes do), so the browser's own
-// pull-down never fires, and the installed app has no reload button. A pull down of PTR_FRAC of the screen height that
-// starts on the header (while it shows) reloads; the address bar is a link to what is on screen (setUrl), so the
+// pull-down never fires, and the installed app has no reload button. A pull down of PTR_FRAC of the screen's longer
+// side (the same pull whichever way the phone is held) that starts on the header (while it shows) reloads; the
+// address bar is a link to what is on screen (setUrl), so the
 // reload comes back to the same clip and spot. Only the header: inside the panes and on the video a drag is theirs
 // (Rudi, 2026-10-16: pulling in the tabs did not work anyway, and the header is enough).
 {
-  const PTR_FRAC = 0.22, ptr = $('#ptr');   // of the screen height: 204 px on Rudi's Pixel (412 x 927); 90 and 150 fired by accident
+  const PTR_FRAC = 0.22, ptr = $('#ptr');   // of the longer side: 204 px on Rudi's Pixel (412 x 927); 90 and 150 fired by accident
+  const shown = () => onSide() || !document.body.classList.contains('hide-head');   // on its side the header shows whatever was hidden upright
   let y0 = null, x0 = 0, go = false;
   const reset = () => { y0 = null; go = false; ptr.classList.remove('on', 'go'); ptr.textContent = '↓ pull to refresh'; };
   document.addEventListener('touchstart', e => {
     reset();
-    if (!phoneQuery.matches || document.body.classList.contains('hide-head') || e.touches.length > 1) return;
+    if (!phoneQuery.matches || !shown() || e.touches.length > 1) return;
     if (!e.target.closest('header') || e.target.closest('input, select')) return;
     y0 = e.touches[0].clientY; x0 = e.touches[0].clientX;
   }, {passive: true});
@@ -1388,7 +1469,7 @@ function swipeHints() {
     if (dy < 0 || dx > Math.max(dy, 10)) return reset();   // up or sideways: not a pull
     if (dy < 10) return;
     ptr.classList.add('on');
-    go = dy >= PTR_FRAC * innerHeight;
+    go = dy >= PTR_FRAC * Math.max(innerHeight, innerWidth);
     ptr.classList.toggle('go', go);
     ptr.textContent = go ? '↻ release to refresh' : '↓ pull to refresh';
   }, {passive: true});
