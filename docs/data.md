@@ -123,7 +123,7 @@ All of them are environment variables.
 | `ACROSCOPE_FONTS` | a folder of `.mcm` fonts for the [OSD profiles](osd-profiles.md), for a machine without the internet | fetched once into `~/.cache/acroscope-fonts` |
 | `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
-| `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files | 5 GB |
+| `ACROSCOPE_DROP_MIN_FREE` | bytes the data dir keeps free of staged files, and of clips prepared [before a commit](ingest.md#before-the-commit) | 5 GB |
 | `ACROSCOPE_PREP_MIN_FREE` | bytes the cache's disk keeps free of what is decoded of a log [before a commit](ingest.md#before-the-commit) | 1 GB |
 | `ACROSCOPE_PREP_CLIPS` | `0`: no clip is prepared before its commit, and none prepared before is taken (logs still are). Any value but `1`, `true`, `on`, `yes` or none switches it off | clips are prepared |
 | `ACROSCOPE_SHARES` | the folder the share bundles are written to | `shares/` in the data dir |

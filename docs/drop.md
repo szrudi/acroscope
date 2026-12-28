@@ -97,9 +97,13 @@ The commit's time is kept on the batch as `committed_at`:
   writes its own.
 - A device is not told it.
 
-A staged log that is here whole is decoded before the commit, in the server's own turn and never in a request:
-see [Before the commit](ingest.md#before-the-commit). The staged file is only read, and what was decoded is kept in
-the cache, not in the staging.
+A staged file that is here whole is prepared before the commit, in the server's own turn and never in a request:
+see [Before the commit](ingest.md#before-the-commit).
+
+- A log is decoded. The staged file is only read, and what was decoded is kept in the cache, not in the staging.
+- A clip is compressed and its clock read. Its bytes are only read; while that runs it has a second name, a link
+  in the server's own `prep/` folder beside the staging.
+- A clip's encode is kept in the data dir's `prep/`, not in the staging and never in the inbox.
 
 ## What a device may do
 
@@ -119,6 +123,9 @@ A device is trusted like the push user, no further:
 - **A log that is here whole is decoded before any commit**, onto the cache's disk, which the quota does not
   count. That is bounded on its own: one log a turn, a time limit, a ceiling on the log's size, a floor of free
   room ([Before the commit](ingest.md#before-the-commit)).
+- **A clip that is here whole is prepared before any commit**, onto the data's disk, which the quota does not
+  count either. That is bounded too: one file a turn, a time limit, the clip's own size spare beyond the room the
+  drop keeps, and it gives way to an upload.
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
 

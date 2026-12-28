@@ -254,7 +254,8 @@ A commit that comes while a clip is being prepared costs nothing:
 
 What was prepared is a cache and nothing more:
 
-- No row is written, nothing in the library is touched, and the staged file is only read.
+- No row is written, nothing in the library is touched, and the staged file's bytes are only read.
+- A staged clip has a second name while it is prepared (the link above); a staged log has none.
 - A log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
   what was prepared is a line in the batch's log, and the batch goes on as without it.
 - A batch comes out the same with or without it: its clips' rows, cuts, clocks and numbers, what went to the trash
@@ -316,6 +317,11 @@ What bounds it:
 - **Memory.** The decoder holds a whole log in memory, so the ceiling on a log's size bounds that as well.
 - The command run by hand has no ceiling: the ceiling is there for the turn's time.
 - **No limit on a clip's size** beyond its time and its room: ingest has none on what it compresses either.
+- A clip that needs longer than its limit costs the turn that time and saves nothing: it is noted with the file,
+  and ingest compresses it at the commit.
+- **A preparation that is running is not stopped** when its file is taken back, its batch is dropped after its 7
+  days or its device is revoked. It ends by itself or at its limit, and what it made is kept for nobody.
+- The turn waits for it meanwhile: one file's limit at most, for work that is thrown away.
 - **A switch.** `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Logs are still decoded ahead.
 - With the switch off, a clip prepared before it was set is not taken either: ingest compresses it, and what was
   prepared goes with its batch.
