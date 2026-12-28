@@ -674,7 +674,8 @@ def _print(f: Path) -> str:
 def _staged_prints() -> set[str]:
     """The fingerprints of the clips staged whole, every device's. One short of its length has none yet (its last
     bytes are part of it), nor has one a piece is arriving on. Read under the lock every change to the staging
-    holds, and what is no longer staged is forgotten."""
+    holds, and what is no longer staged is forgotten: what was read of it here, and what a commit that never moved
+    its batch noted of it (_forget_unmoved)."""
     out, here = set(), set()
     with _meta:
         for d, lengths in _all_staged().items():
@@ -690,7 +691,20 @@ def _staged_prints() -> set[str]:
                     pass
         for f in set(_prints) - here:
             del _prints[f]
+        _forget_unmoved()
     return out
+
+
+def _forget_unmoved() -> None:
+    """What a commit noted of a batch it never moved (cut short between its note and the rename), forgotten. Such a
+    batch is pending and not in the inbox, and its clips are found in the staging for as long as they are staged.
+    Noted beside that, one taken back since, or gone with its batch or its device, would be arriving for good, and no
+    device would send it. Under the lock a commit holds from its note to its move. What is noted of a clip ingest
+    took in stays (a batch whose last write failed after its folder left the inbox reads the same)."""
+    db = sessions.store()
+    for batch in db.noted_ahead():
+        if not os.path.lexists(ingest.INBOX_DIR / batch):
+            db.forget_fingerprints(batch)
 
 
 def known(asked) -> dict:

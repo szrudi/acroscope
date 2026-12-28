@@ -150,6 +150,8 @@ What `arriving` means:
 - **Not before the upload.** A clip another device collected and has not sent yet is not known to the server.
 - **No longer, once it leaves the staging**: taken back, replaced by another file, dropped with a batch nobody
   finished, or gone with its device.
+- **A commit that was cut short** before its batch moved to the inbox leaves the clips staged. They are arriving as
+  staged clips are, and no longer: what that commit noted of them is forgotten at the next question.
 
 Where a fingerprint comes from:
 

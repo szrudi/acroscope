@@ -1445,6 +1445,41 @@ class KnownTest(_Drop):
         self.db.set_batch(B, status="done")                                  # ingest: nothing to take under a name it has noted
         self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [fp(CLIP)], "arriving": []})
 
+    def test_what_a_commit_cut_short_noted_goes_with_the_staging(self):
+        """A commit stopped between its note and the move leaves the batch noted, pending and still staged. Its
+        clips are arriving as staged clips are, and no longer: one taken back since, or dropped with a batch nobody
+        finished, is not arriving for good (no device would ever send it)."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        both = {"files": {"VID00001.mov": len(CLIP), "VID00002.mov": len(self.OTHER_CLIP)}}
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, both)
+        asked = [fp(CLIP), fp(self.OTHER_CLIP)]
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # both staged, whole
+        drop.terminate(DEV, B, "VID00002.mov")
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertEqual(drop.expire(now=time.time() + 30 * 86400, log=lambda m: None), [f"{DEV}/{B}"])
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": []})
+        self.assertEqual(self.noted(), {})
+        self.assertEqual(self.db.batch(B)["status"], "pending")              # the batch's row stays: its device may send it again
+
+    def test_only_what_a_commit_noted_and_never_moved_is_forgotten(self):
+        """Not what is noted of a batch waiting in the inbox, of one ingest has begun on (whatever became of its
+        folder there), or of one no device handed in: those clips left the staging for the inbox."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, pushed = [fp(CLIP)], "20261011-120000-push"
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # pending, in the inbox
+        shutil.rmtree(self.inbox / B)
+        for status in ("running", "failed"):
+            self.db.set_batch(B, status=status)
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked}, status)
+        self.db.set_batch(pushed, status="pending")                          # a pushed batch, tried again
+        self.db.note_fingerprint(pushed, "VID00009.mov", fp(self.OTHER_CLIP))
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+        self.assertEqual(len(self.noted()), 2)
+
     def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
         """The clips are read before the commit changes anything: what it would have left out is still staged, and
         nothing says the batch is complete."""

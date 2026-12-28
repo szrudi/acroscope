@@ -1247,6 +1247,14 @@ class Db:
         self.c.execute("DELETE FROM fingerprints WHERE batch = ? AND NOT EXISTS (SELECT 1 FROM batch_clips bc "
                        "WHERE bc.batch = fingerprints.batch AND bc.source = fingerprints.source)", (batch,))
 
+    def noted_ahead(self) -> list[str]:
+        """The pending batches from devices with something noted of a clip they have not taken in: the ones waiting
+        for ingest in the inbox, and the ones a commit noted and was cut short before it moved them there."""
+        return [r["batch"] for r in self.c.execute(
+            "SELECT DISTINCT f.batch FROM fingerprints f JOIN batches b ON b.id = f.batch "
+            "WHERE b.status = 'pending' AND b.device IS NOT NULL AND NOT EXISTS "
+            "(SELECT 1 FROM batch_clips bc WHERE bc.batch = f.batch AND bc.source = f.source) ORDER BY f.batch")]
+
     def fingerprints(self, asked) -> dict[str, str]:
         """Of the fingerprints `asked`, the ones noted: 'have' for a clip a batch that is done took in, and for one
         held from before that no batch noted; 'arriving' for one that only batches still on their way bring. A done
