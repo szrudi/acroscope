@@ -20,7 +20,7 @@ PARTS = {
 # a module, or a class in one: what may skip here, and nothing else may
 MAY_SKIP = {
     "tests.test_realdata": "the real-data pins need Rudi's clips, on his server",
-    "tests.test_sessions.RealFoldingTest": "a tmpfs that folds case in a user namespace: not every runner's kernel gives one",
+    "tests.test_sessions.RealFoldingTest": "a tmpfs that folds case in a user namespace: CI's container gives none",
 }
 
 

@@ -359,7 +359,7 @@ class SuiteInPartsTest(unittest.TestCase):
                 self.assertIn("skipped, as it may here (the real-data pins need Rudi's clips, on his server): ", out)
 
     def test_what_may_skip_is_named_whole(self):
-        """One class of test_sessions may (a kernel's doing), not its neighbours; a module is no other module that
+        """One class of test_sessions may (it wants a user namespace), not its neighbours; a module is no other module that
         starts like it; a subtest that only mentions a pin is no pin."""
         self.file("test_sessions", self.PASS + "\n\nclass RealFoldingTest(unittest.TestCase):\n" + self.SKIP)
         code, out = self.run_part("rest")

@@ -21,6 +21,9 @@ jobs:
   suite:
     name: suite (${{ matrix.part }})
     runs-on: ubuntu-latest
+    # In the image's own base (the Dockerfile's FROM) with what the Dockerfile installs: the suite runs on the Python
+    # and the ffmpeg a release ships. The runner's own ffmpeg is a newer one, and not the one to hold the code to.
+    container: python:3.13-slim
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -30,16 +33,16 @@ jobs:
         part: [ingest, pages, rest]
     env:
       ACROSCOPE_URL: ""               # a database of each test's own, never a server
+      PLAYWRIGHT_BROWSERS_PATH: /opt/ms-playwright      # where root puts the browser and the tests' user finds it
     steps:
+      # the Dockerfile's packages, and git: before the checkout, so that it is a clone (the tests ask git about it)
+      - name: what the image has, and git
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core sqlite3 git ca-certificates
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      # what the image has (the Dockerfile): ffmpeg, and the font a contact sheet's labels are drawn in
-      - name: ffmpeg
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core
       # orangebox's wheel exits 1 after installing (see the Dockerfile)
       - name: acroscope and what it needs
         run: |
@@ -51,16 +54,16 @@ jobs:
         run: |
           pip install playwright
           python -m playwright install --with-deps --only-shell chromium
-      # tests/test_sessions.py mounts a tmpfs in a user namespace of its own, which the runner refuses until told
-      - name: user namespaces for the tests
-        if: matrix.part == 'rest'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      # a skipped test fails the run here (the page tests skip where there is no browser); what may skip all the
-      # same is listed in the script, and said in the log when it does
+      # A skipped test fails the run here (the page tests skip where there is no browser); what may skip all the
+      # same is listed in the script, and said in the log when it does. As a user that is not root: some tests are
+      # about what a folder's mode refuses, and root is refused nothing.
       - name: the suite's part
         env:
           PART: ${{ matrix.part }}
-        run: python .github/scripts/suite.py "$PART"
+        run: |
+          useradd --create-home ci
+          chown -R ci: .
+          runuser -u ci -- env HOME=/home/ci python .github/scripts/suite.py "$PART"
 
   image:
     uses: ./.github/workflows/_image-smoke.yml

@@ -142,10 +142,12 @@ A release is made once. To take one back:
 | `release.yml` | After `tests.yml` passed on main. | What is under [Making a release](#making-a-release). |
 | `android.yml` | A change to the app or to the drop. | The companion app's tests and a debug build. |
 
+- **The suite runs in the image's base** (`python:3.13-slim` with the Dockerfile's packages): on the Python and
+  the ffmpeg a release ships, not on the runner's own.
 - **A skipped test fails the suite there.** On a dev machine the page tests skip until the browser is set up; on
   GitHub that would be a green run that tested no page.
 - **What may skip all the same** is listed in `.github/scripts/suite.py`, each with its reason: the real-data pins
-  (they need clips that are not in the repository), and one test that needs a kernel a runner may not have. The
-  log names each one that did.
+  (they need clips that are not in the repository), and one test that needs a user namespace, which the suite's
+  container does not give. The log names each one that did.
 - **The parts** are in `.github/scripts/suite.py`. A test file no part names runs in the part called `rest`.
 - **What decides a release** is `.github/scripts/release-version.sh`, tested in `tests/test_version.py`.
