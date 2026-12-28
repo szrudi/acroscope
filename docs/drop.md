@@ -114,8 +114,8 @@ A device is trusted like the push user, no further:
 - **The counts**: a file is at most 4 GiB (the largest a FAT32 card holds), a batch at most 500 files, and a device
   has at most 20 batches staged at a time.
 - **A log that is here whole is decoded before any commit**, onto the cache's disk, which the quota does not
-  count. That is bounded on its own: one log a turn, a time limit, a floor of free room
-  ([Before the commit](ingest.md#before-the-commit)).
+  count. That is bounded on its own: one log a turn, a time limit, a ceiling on the log's size, a floor of free
+  room ([Before the commit](ingest.md#before-the-commit)).
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
 

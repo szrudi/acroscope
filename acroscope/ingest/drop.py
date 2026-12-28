@@ -614,13 +614,13 @@ def _sweep() -> None:
     is never followed (a listing of one is its target's), and what is named otherwise is not known to be this
     one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
     for dev in _listed(CACHE_DIR / "prep"):
-        if not DEVICE_RE.fullmatch(dev.name) or not dev.is_dir(follow_symlinks=False):
+        if not DEVICE_RE.fullmatch(dev.name) or dev.is_symlink() or not dev.is_dir():
             continue
         for b in _listed(dev):
             # the staging first: a commit moves a batch into the inbox before its staging goes
             if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
                 continue
-            if b.is_dir(follow_symlinks=False):
+            if b.is_dir() and not b.is_symlink():
                 shutil.rmtree(b, ignore_errors=True)
             else:
                 try:
