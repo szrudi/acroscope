@@ -166,6 +166,9 @@ def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
         except Exception as e:  # noqa: BLE001  (not a file this can prepare, or not now: ingest will say what it finds)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise                       # the disk filled under it: nothing of the file's, and nothing is noted
+            if not log and not room(name, stamp[1]):
+                raise NoRoom(name) from e   # ffmpeg says a full disk by its exit: a failure met while the disk is
+                                            # short of the clip's room is taken for the disk's
             rec["error"] = f"{type(e).__name__}: {e}".replace(str(src), name).replace(str(own), name)[:200]
         finally:
             own.unlink(missing_ok=True)

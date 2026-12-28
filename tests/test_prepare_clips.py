@@ -2,6 +2,7 @@
 is still arriving, on a link of the preparation's own, and ingest taking that when the very same file reaches it.
 ffmpeg, ffprobe and the OSD reader are stood in for here (a clip's bytes say what it is); the last class runs the
 real ones through the CLI's children, the same batch with and without preparing."""
+import errno
 import hashlib
 import io
 import json
@@ -312,6 +313,27 @@ class PrepareClipTest(_Clips):
         self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
         self.assertEqual((prepare.waiting(), os.lstat(f).st_nlink), ([], 1))
         self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))   # and ingest does it itself
+
+    def test_a_disk_that_fills_under_a_clips_work_says_nothing_of_the_clip(self):
+        """A full disk is the disk's failure, however it is met: by the errno of a write of the server's own, or by
+        ffmpeg ending while the disk is short of the clip's room (it says a full disk by its exit and its words).
+        The clip is held back: nothing is left, no second name for it, nothing noted with it."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+
+        def full(src, dst, progress=None):
+            Path(dst).write_bytes(b"half an encode")
+            raise self.how
+        with mock.patch.object(encode, "compress", full):
+            for self.how in (OSError(errno.ENOSPC, "No space left on device"), OSError(errno.EDQUOT, "Disk quota exceeded")):
+                with self.subTest(how=self.how), self.assertRaises(prepare.NoRoom):
+                    prepare.prepare(DEV, B, "VID0001.mov")
+            self.how = video.Failed(1, "ffmpeg", stderr="No space left on device")
+            room = iter([True, False])                                      # room as it started, none as ffmpeg ended
+            with mock.patch.object(prepare, "room", lambda name, size: next(room)), self.assertRaises(prepare.NoRoom):
+                prepare.prepare(DEV, B, "VID0001.mov")
+            self.assertEqual((self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], 1))
+            self.assertEqual([x["name"] for x in prepare.waiting()], ["VID0001.mov"])
+            self.assertIn("No space left", prepare.prepare(DEV, B, "VID0001.mov")["error"])   # with room, ffmpeg's failure is the clip's
 
     def test_a_preparation_cut_short_leaves_no_record(self):
         f = self.put("VID0001.mov", clip("GOOD"))
@@ -760,6 +782,21 @@ class BackgroundClipsTest(_Clips):
             self.assertFalse(self.jobs.prepare_staged())
         self.assertEqual((asked, self.ran, len(said.call_args_list)), (["VID0001.mov"], [], 1))
 
+    def test_the_loop_rests_after_a_child_that_was_held_back(self):
+        """A child that ends held back for room made nothing, and the turn says so to the loop, which rests before
+        it looks again. A disk that stays short under a floor that lets the child start would otherwise have child
+        after child with no pause between them. The clip is started again then, and nothing was noted with it."""
+        self.put("VID0001.mov", clip("GOOD"))
+        self.child = lambda *a: prepare.HELD_BACK
+        with mock.patch("builtins.print") as said:
+            self.assertFalse(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
+            self.assertEqual([c.args[0] for c in said.call_args_list], [f"prepare {B}/VID0001.mov"] * 2)   # started again; no failure said
+            self.assertEqual(self.tree(self.data / "prep"), [])
+            self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
+            self.assertTrue(self.jobs.prepare_staged())
+        self.assertEqual((len(self.ran), prepare.waiting()), (3, []))
+
     def test_the_loop_does_not_rest_after_a_file_it_prepared(self):
         """One file a turn, the batches before and after each; the pause between two looks at the inbox is for when
         there was nothing to prepare."""
@@ -819,6 +856,18 @@ class CommandClipTest(_Clips):
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": True}, {"batch": B, "name": "VID0002.mov", "prepared": True},
                                {"batch": B, "name": "VID0003.mov", "prepared": False}])
 
+
+    def test_a_clip_held_back_for_room_is_its_own_exit(self):
+        from acroscope.cli import ingest as cli
+        self.put("VID0001.mov", clip("GOOD"))
+        out = []
+        with mock.patch.object(drop, "_free", lambda: 0), mock.patch.object(cli, "out", out.append), mock.patch.object(cli.sessions, "remote", lambda: False), \
+                mock.patch("builtins.print") as why, self.assertRaises(SystemExit) as e:
+            cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name="VID0001.mov"))
+        self.assertEqual(e.exception.code, prepare.HELD_BACK)
+        self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "held": "its disk is short of room"}])
+        why.assert_called_once_with(f"prepare {B}/VID0001.mov: held back, its disk is short of room", file=sys.stderr)
+        self.assertEqual(self.tree(self.data / "prep"), [])
 
     def test_a_preparation_that_failed_says_why_where_the_server_logs_it(self):
         from acroscope.cli import ingest as cli

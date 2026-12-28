@@ -1292,7 +1292,7 @@ class BackgroundTest(_Prep):
             return 0
         self.child = child
         with mock.patch("builtins.print"):
-            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
             self.assertFalse(self.jobs.prepare_staged())                     # short of room: held back
             short[0].stop()
             self.child = lambda *a: 0
@@ -1305,7 +1305,7 @@ class BackgroundTest(_Prep):
         self.put("a.bbl", LOG)
         self.child = lambda *a: prepare.HELD_BACK
         with mock.patch("builtins.print") as said:
-            self.assertTrue(self.jobs.prepare_staged())
+            self.assertFalse(self.jobs.prepare_staged())
             said.assert_called_once_with(f"prepare {B}/a.bbl", flush=True)   # no failure said
             self.assertEqual(self.tree(self.cache), [])                      # and none noted
             self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
@@ -1335,7 +1335,7 @@ class BackgroundTest(_Prep):
         with mock.patch.object(prepare, "PREP_MIN_FREE", 0), mock.patch("builtins.print"):
             with mock.patch.object(blackbox, "decode_into", full):
                 for _ in range(3):
-                    self.assertTrue(self.jobs.prepare_staged())
+                    self.assertFalse(self.jobs.prepare_staged())
                 self.assertEqual((len(self.ran), self.tree(self.cache)), (3, []))
             self.assertTrue(self.jobs.prepare_staged())
             self.assertFalse(self.jobs.prepare_staged())

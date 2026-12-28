@@ -257,7 +257,7 @@ def prepare_staged() -> bool:
     """One staged file that is here whole prepared in a child, before its batch is committed (ingest.prepare: a
     log decoded, a clip compressed and its clock read): one a turn, so a batch committed meanwhile waits for one
     file's work at most, and that no longer than PREPARE_TIMEOUT for a log, PREPARE_CLIP_TIMEOUT for a clip. True
-    when a child ran.
+    when a child ran and was not held back: the next file may be waiting, and the loop goes on without its pause.
 
     A log over PREPARE_MAX is not started on: said once, and ingest decodes it at the commit, as it decodes every
     log that was not prepared.
@@ -297,7 +297,7 @@ def prepare_staged() -> bool:
             prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
         elif code == prepare.HELD_BACK or not prepare.room(f["name"], f["stamp"][1]):
             _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
-                                                    # work and still is): held back, not tried
+            return False                            # work): held back, not tried, and the loop rests before it looks again
         return True
     _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
     return False

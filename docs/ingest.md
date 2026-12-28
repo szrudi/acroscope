@@ -287,6 +287,9 @@ What bounds it:
 - **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back.
   Nothing is noted with the file, and the turn starts it again.
 - A disk that fills under the work is held back the same way: what was written goes, and the exit is the same.
+- ffmpeg says a full disk by its own exit. A clip's failure met while the data's disk is short of the clip's room
+  is taken for the disk's, and the clip is held back.
+- After a child that was held back the turn rests its 20 s before it looks again.
 - **A log's size.** A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead. At the decoder's rate (a
   16 MB flash dump takes half a minute) a much longer one would not be done within the 5 minutes: it would hold the
   turn for them and be thrown away. The server's log says so once, and ingest decodes the log at the commit.
