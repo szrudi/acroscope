@@ -5,8 +5,8 @@ with nothing in it that names where the clip came from. **acroscope itself is ne
 
 ## What a share is
 
-- **The clip**: from two seconds before the moment to two seconds after, re-encoded with the sound and the metadata
-  stripped.
+- **The clip**: the moment, re-encoded with the sound and the metadata stripped. A moment shorter than 10 s gets two
+  seconds before and after it; one of 10 s or longer is shared exactly as it was marked.
 - **The viewer**: one file that loops the clip with the pilot's sticks drawn over the picture (the four stick
   channels of that window, every 20 ms, from the clip's blackbox match). It has slow motion at ¼× and ½×, a tap to
   hide the sticks, and a line of text under the clip.
@@ -19,7 +19,7 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 
 | Option | What it does | Without it |
 |---|---|---|
-| `--pad <s>` | the seconds kept before and after the moment, at most 10 | 2 |
+| `--pad <s>` | the seconds kept before and after the moment, at most 10 (0: exactly the moment) | 2, and 0 for a moment of 10 s or longer |
 | `--from <t>`, `--to <t>` | set the window themselves | the moment and its padding |
 | `--text "..."` | the line of text under the clip | the moment's title, never the session or the date |
 | `--no-sticks` | shares the clip alone, as for a clip without a blackbox match | the sticks are drawn; where no match covers the moment the share is refused, naming this option |
@@ -28,6 +28,17 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 | `--expires <when>` | `12h`, `2w`, `30d`, `never` | 30 days; with `--update`, the share's own |
 | `--update <token>` | edits the share with this token: the bundle made again, the link kept | a new share |
 
+`--update` makes the share from what the command says and nothing else: an option left out is its default again, not
+what the share had. Without `--pad` or `--from` and `--to` that is the moment's default window. Only the expiry stays.
+
+`--update` edits the moment the share was made of, and no other. The session and the moment it names must be the
+share's own, as they are now: a share follows its session through a rename and its clip into another session. Another
+moment under the token is refused before anything is cut, with both said; what else is to be shared gets a link of
+its own.
+
+A share whose moment was deleted since is a share of its clip alone. The command names a moment, so it cannot edit
+that share: `POST /api/share/<token>` with the clip can, and `unshare` takes it down.
+
 `acroscope unshare <token>` takes a share down at once. `acroscope shares` lists what is up (`--all` with the expired
 and revoked ones).
 
@@ -35,12 +46,16 @@ and revoked ones).
 
 ⤴ on a moment opens the share panel under the video. It sets:
 
-- **the window**: the moment plus 2 s each side, or what you type (`now` for the playhead);
+- **the window**: it opens on the default above. `as marked` sets it to exactly the moment, `±2 s` to the moment with
+  2 s each side, and a time can be typed (`now` for the playhead);
 - **the text**;
 - **the sticks**: off, and said why, when no match covers the moment;
 - **the sound**;
 - **when it expires**;
 - **the preview image**, picked from frames across the window, or `this frame` at the playhead.
+
+A change of the window lets go of the picked image: its frames are other ones. A tap on `as marked` or `±2 s` while it
+is lit changes nothing, and the image stays.
 
 Then:
 
@@ -48,6 +63,8 @@ Then:
 - `publish` takes that preview as it is (nothing is cut twice) and shows the link to open or copy, and `take down`.
 - With a share up, the panel opens on it, filled as it was made. `update` makes the bundle again under the same link
   (the expiry stays unless changed); `new link` publishes another.
+- Deleting the moment closes its panel: the next moment can get the same id, and the panel must not publish that
+  one under the old title.
 
 A shared moment carries 🔗 in the moments list. The configuration page's **shares** tab lists every share that is up
 (the moment, the clip, the window, until when), opens or copies the link, takes one down, and shows the expired and

@@ -41,7 +41,8 @@ A flying day comes in as a batch: from the phone through the drop, or from the l
    numbered and compressed with the no-signal stretches cut, an unfinished recording rebuilt, a mis-stamped clock
    re-timed, each clip matched to its arms.
 4. **[The Bin](docs/bin.md)** is every clip in `trash/`: deleted, too short to keep, or unreadable. A deleted or a
-   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90.
+   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90. A session deleted
+   whole waits there too, and comes back with its logs, matches and moments.
 
 ## Run it
 
@@ -80,7 +81,7 @@ Chrome.
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
 | [Data layout](docs/data.md) | The data dir, the database, the cache, a CLI on another machine, the settings. |
 | [The player and the configuration page](docs/player.md) | The screen, the keys, the tabs; the configuration page's six tabs. |
-| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand. |
+| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand, replaying a change on recorded clips. |
 | [OSD profiles](docs/osd-profiles.md) | A layout from a Betaflight dump, a font and a grid. |
 | [Tricks](docs/tricks.md) | The trick engine, the tricks file, your own layer over it, the commands to tune with. |
 | [Sharing a trick](docs/sharing.md) | A moment on a secret link: the bundle, the panel, where it is served, how private it is. |
@@ -103,7 +104,8 @@ acroscope/
   ingest/    1. a batch from inbox/ to numbered clips and attached logs: intake (the inbox's
              rules), encode (the static cut), clock (re-timing), recut; drop (a device's batch
              staged and handed to the inbox); trash (the Bin: what is in trash/, and bringing a
-             clip back)
+             clip back); repair (an unfinished recording rebuilt); prepare (a staged log decoded
+             before its batch's commit)
   match/     2. which arm is in which clip: pairing, planner (the session in one alignment),
              automatch, manual
   analyse/   3. what happened in an arm: metrics, lanes (the player's strip and sticks), events;

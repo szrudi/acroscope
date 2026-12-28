@@ -99,6 +99,14 @@ The commit's time is kept on the batch as `committed_at`:
   writes its own.
 - A device is not told it.
 
+A staged file that is here whole is prepared before the commit, in the server's own turn and never in a request:
+see [Before the commit](ingest.md#before-the-commit).
+
+- A log is decoded. The staged file is only read, and what was decoded is kept in the cache, not in the staging.
+- A clip is compressed and its clock read. Its bytes are only read; while that runs it has a second name, a link
+  in the server's own `prep/` folder beside the staging.
+- A clip's encode is kept in the data dir's `prep/`, not in the staging and never in the inbox.
+
 ## Which clips the server has
 
 Two devices may read the same card: the phone and a laptop. So that neither sends a clip the other sent, nor keeps
@@ -151,6 +159,11 @@ Where a fingerprint comes from:
 - A pushed batch's clip is known from when ingest takes it, not while the batch waits in the inbox.
 - A clip from before whose bytes are gone (its original past its days, its bin emptied) has no fingerprint: a card
   that still holds it sends it once more.
+- A clip [prepared before the commit](ingest.md#before-the-commit) is arriving like any staged clip, and its
+  fingerprint is the staged file's: never its encode's.
+- A [session deleted whole](bin.md#a-deleted-session), in the bin or brought back, changes nothing: its clips are still `have`.
+- The fingerprint is not the stamp a preparation knows a staged file by: see
+  [A clip's fingerprint](ingest.md#a-clips-fingerprint).
 
 The bounds:
 
@@ -167,8 +180,21 @@ A device is trusted like the push user, no further:
   and against the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB). The quota is on what is staged: a committed
   batch leaves it, and one device can hold all of it. What a device can put on the disk in all is bounded by the
   room kept free.
+- **Clips prepared ahead give way to an upload.** When the disk is short of the room for a declared file, the
+  encodes of clips that were [prepared before their commit](ingest.md#before-the-commit) are removed first, and
+  the file is refused only if that does not make the room.
+- They may be another device's. What that device loses is the head start: ingest compresses its clips at the
+  commit.
+- The declaration is enough for it: no byte of the file need have come, and taking the file back brings nothing
+  back.
 - **The counts**: a file is at most 4 GiB (the largest a FAT32 card holds), a batch at most 500 files, and a device
   has at most 20 batches staged at a time.
+- **A log that is here whole is decoded before any commit**, onto the cache's disk, which the quota does not
+  count. That is bounded on its own: one log a turn, a time limit, a ceiling on the log's size, a floor of free
+  room ([Before the commit](ingest.md#before-the-commit)).
+- **A clip that is here whole is prepared before any commit**, onto the data's disk, which the quota does not
+  count either. That is bounded too: one file a turn, a time limit, the clip's own size spare beyond the room the
+  drop keeps, and it gives way to an upload.
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
 - **It asks about any clip it holds**: a fingerprint is made from the clip's bytes, so a device cannot ask about a

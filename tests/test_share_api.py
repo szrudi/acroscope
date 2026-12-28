@@ -1,6 +1,7 @@
 """The share API (#57, the player's side): a preview rendered into the cache and served back to the player, a
 share published from it (or afresh), the list, the takedown; audio and a poster frame in the bundle; what is
 refused. Against a server child with the fixture of test_share (a real clip, a fake arm)."""
+import hashlib
 import json
 import os
 import subprocess
@@ -13,9 +14,9 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from tests.test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port
+    from tests.test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port, make_clip
 except ImportError:
-    from test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port
+    from test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port, make_clip
 
 PY = sys.executable
 
@@ -72,6 +73,22 @@ class ShareApiTest(unittest.TestCase):
                 return r.status, r.read(), dict(r.headers)
         except urllib.error.HTTPError as e:
             return e.code, e.read(), dict(e.headers)
+
+    def test_the_default_window(self):
+        """Without a window or a padding: a moment of 10 s as marked, a shorter one with 2 s each side. A padding of 0 is
+        one that was given."""
+        long = "2026-10-04-long"
+        (self.root / "data" / "videos" / long).mkdir()
+        make_clip(self.root / "data" / "videos" / long / CLIP, 16)
+        self.api.refresh(long)
+        ten, short = (self.api.tag(long, CLIP, 3.0, end, "laps", [])["id"] for end in (13.0, 12.5))
+        for body, want in (({"moment": ten}, (3.0, 13.0)), ({"moment": ten, "pad": 2}, (1.0, 15.0)), ({"moment": ten, "start": 4, "end": 6}, (4.0, 6.0)),
+                           ({"moment": short}, (1.0, 14.5)), ({"moment": short, "pad": 0}, (3.0, 12.5))):
+            with self.subTest(body=body):
+                st, p = self.call("POST", "/api/share/preview", {"session": long, "sticks": False, **body})
+                self.assertEqual(st, 200, p)
+                self.assertEqual((p["start"], p["end"]), want)
+                self.call("DELETE", f"/api/share/preview/{p['preview']}")
 
     def test_preview_then_publish(self):
         """The player's flow: a preview rendered into the cache and shown from /share-preview/, then published
@@ -191,6 +208,61 @@ class ShareApiTest(unittest.TestCase):
         st, r = self.call("POST", f"/api/share/{tok}", {"session": SESSION, "moment": "m01"})
         self.assertEqual(st, 400)
         self.assertIn("revoked", r["error"])
+
+    def test_an_update_stays_with_the_shares_own_moment(self):
+        """POST /api/share/<token> edits that share, and what it is of stays: the session, the clip and the moment
+        as its row has them. A body that names another moment, no moment, or the same id in another session is a
+        400 that says both, before a log is decoded for it and before anything is cut or written. A clip's own
+        window is edited under any of the clip's names; a moment is not its own."""
+        st, s = self.call("POST", "/api/share", {"session": SESSION, "moment": "m01", "text": "a"})
+        self.assertEqual(st, 200, s)
+        tok = s["token"]
+        self.addCleanup(self.call, "DELETE", f"/api/share/{tok}")
+        state = lambda t: ({x.name: (x.stat().st_mtime_ns, hashlib.sha256(x.read_bytes()).hexdigest()) for x in (self.root / "shares" / t).iterdir()},   # a digest: a diff of two clips takes minutes
+                           next(r for r in self.call("GET", "/api/shares")[1]["shares"] if r["token"] == t))
+        was = state(tok)
+        # another session: a clip under the same file name with its own m01, on a log nobody decoded, and a second clip
+        other, second = "2026-10-04-update-elsewhere", "2026-10-04_002.mp4"
+        (self.root / "data" / "videos" / other).mkdir()
+        for name in (CLIP, second):
+            make_clip(self.root / "data" / "videos" / other / name, 8)
+        (self.root / "data" / "blackbox" / "cold3.bbl").write_bytes(b"")
+        self.api.refresh(other)
+        self.assertEqual(self.api.tag(other, CLIP, 3.0, 4.0, "elsewhere", [])["id"], "m01")
+        self.api.set_match(other, CLIP, "cold3.bbl", 1, 0.0)
+        for body, said in (({"session": SESSION, "moment": "m02", "sticks": False}, f"m02 in {SESSION}"),
+                           ({"session": SESSION, "video": CLIP, "start": 2.5, "end": 4.5, "sticks": False}, f"the clip {CLIP} in {SESSION}"),
+                           ({"session": other, "moment": "m01"}, f"m01 in {other}")):
+            with self.subTest(body=body):
+                st, r = self.call("POST", f"/api/share/{tok}", {**body, "text": "not this one"})
+                self.assertEqual(st, 400, r)
+                self.assertIn(f"a share of m01 in {SESSION}", r["error"])
+                self.assertIn(said, r["error"])
+                self.assertEqual(state(tok), was)
+                self.assertEqual(list((self.root / "shares").glob(".staging/*")), [])
+        self.assertFalse((self.root / "cache" / "arms" / "cold3").exists())               # refused before its log was looked at
+        # a clip's own window: the same clip under each of its names; a moment is another thing
+        st, c = self.call("POST", "/api/share", {"session": SESSION, "video": CLIP, "start": 2.5, "end": 4.5, "sticks": False})
+        self.assertEqual((st, c.get("moment")), (200, None), c)
+        self.addCleanup(self.call, "DELETE", f"/api/share/{c['token']}")
+        for n, video in enumerate(("001", "2026-10-04_001", CLIP)):
+            st, u = self.call("POST", f"/api/share/{c['token']}", {"session": SESSION, "video": video, "start": 2.5, "end": 4.0 + n / 10, "sticks": False})
+            self.assertEqual((st, u.get("token"), u.get("end")), (200, c["token"], 4.0 + n / 10), (video, u))
+        was = state(c["token"])
+        for body, said in (({"session": SESSION, "moment": "m01"}, f"m01 in {SESSION}"),
+                           ({"session": other, "video": CLIP, "start": 2.5, "end": 4.5}, f"the clip {CLIP} in {other}")):
+            with self.subTest(body=body):
+                st, r = self.call("POST", f"/api/share/{c['token']}", {**body, "sticks": False})
+                self.assertEqual(st, 400, r)
+                self.assertIn(f"a share of the clip {CLIP} in {SESSION}", r["error"])
+                self.assertIn(said, r["error"])
+                self.assertEqual(state(c["token"]), was)
+        st, c2 = self.call("POST", "/api/share", {"session": other, "video": second, "start": 1.0, "end": 3.0, "sticks": False})
+        self.assertEqual(st, 200, c2)
+        self.addCleanup(self.call, "DELETE", f"/api/share/{c2['token']}")
+        st, r = self.call("POST", f"/api/share/{c2['token']}", {"session": other, "video": CLIP, "start": 1.0, "end": 3.0, "sticks": False})
+        self.assertEqual(st, 400, r)                                                       # another clip of the same session
+        self.assertIn(f"a share of the clip {second} in {other}", r["error"])
 
     def test_refusals(self):
         bad = [({"session": SESSION, "moment": "m09"}, 404, "m09"),

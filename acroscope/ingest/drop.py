@@ -16,6 +16,11 @@ database already has is refused.
 
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
+A staged file that is here whole can be prepared before its batch is committed (#112, `prepare`): `whole_files` says
+which, each with its stamp (`file_stamp`: which file on disk it is), and what is prepared sits under
+prep/<device>/<batch>/<name>/ (`prep`: a log's in the cache, a clip's on the data's disk beside the staging), where it
+goes when its file, its batch or its device goes here. A clip's is held against the room on that disk too (`spare`).
+
 What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
 staged batch is listed to a device: it hears of the batches it handed in, and of the staging only the total held
 against the quota (`usage`).
@@ -31,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -158,8 +164,183 @@ def _arrived(d: Path, name: str) -> int:
         return 0
 
 
+def file_stamp(f: Path) -> list[int] | None:
+    """What tells a file's bytes from any other's without reading them: which file it is, how long, when last
+    written. A staged file that is whole cannot change (a piece past its end is refused): it can only be taken back
+    and declared again, and that is another file. A rename keeps all three, and so does a link: the commit, ingest's
+    move to its own side and the name a log is given in blackbox/ leave a file what it was. None for what is no plain
+    file.
+
+    It rests on the file system: a file sent again is told apart when its inode is another one or its time of
+    writing differs. A freed inode is handed straight back as a rule (ext4 does), so there the time of writing
+    tells; a file system that keeps its times to the second as well could give two files of one length the same
+    three."""
+    st = os.lstat(f)
+    return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
+
+
+def is_log(name: str) -> bool:
+    return name.lower().endswith(".bbl")
+
+
+def whole_files() -> list[dict]:
+    """The staged logs and clips that are here whole, with no piece arriving on them: what can be prepared before the
+    commit. [{device, batch, name, stamp}], the lowest batch id first (its device's word for when the batch began),
+    and of a batch its logs first: they are seconds of work, and every clip's match waits for them."""
+    out = []
+    with _meta:
+        for d, lengths in _all_staged().items():
+            for name, n in lengths.items():
+                f = d / "files" / name
+                if not (is_log(name) or intake.CLIP_RE.match(name)) or f in _busy:
+                    continue
+                try:
+                    stamp = file_stamp(f)
+                except OSError:
+                    continue
+                if stamp and stamp[1] == n:
+                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "stamp": stamp})
+    return sorted(out, key=lambda f: (f["batch"], f["device"], not is_log(f["name"]), f["name"]))
+
+
+def staged_file(device: str, batch: str, name: str) -> tuple[Path, int | None]:
+    """Where a staged file is, and the length it was declared with (None: not declared)."""
+    d, name = _stage(device, batch), name_ok(name)
+    return d / "files" / name, _lengths(d).get(name)
+
+
+RECORD = "prep.json"        # what a preparation says of itself, in its folder (ingest.prepare writes and reads it)
+
+
+def _roots() -> tuple[Path, Path]:
+    """The two places what is prepared is kept in, each on the disk where it ends up, one rename away: the cache
+    for a log's arms, the data's disk (beside the staging) for a clip's encode."""
+    return CACHE_DIR / "prep", DROP_DIR.with_name("prep")
+
+
+def prep(device: str, batch: str, name: str) -> Path:
+    """Where what is prepared for one file of a staged batch is kept. By the device too: two devices may stage a
+    batch under one id."""
+    return _roots()[not is_log(name_ok(name))] / device_ok(device) / batch_ok(batch) / name
+
+
+def _preps(device: str, batch: str) -> list[Path]:
+    """A staged batch's folders of what is prepared, one in each place."""
+    return [root / device_ok(device) / batch_ok(batch) for root in _roots()]
+
+
+def unprepare(device: str, batch: str, name: str | None = None, made: bool = True) -> None:
+    """What was prepared for a batch, or for one file of it, gone; the folders above it with their last. With the
+    file's goes what a preparation of it that was cut short left beside it (prepare's work folders, named after
+    the file); without `made`, only that goes and what was made stays."""
+    if name is None:
+        for d in _preps(device, batch):
+            shutil.rmtree(d, ignore_errors=True)
+            _prune(d.parent)
+        return
+    d = prep(device, batch, name)
+    if made:
+        shutil.rmtree(d, ignore_errors=True)
+    work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")           # tempfile's own eight after the name
+    for left in _listed(d.parent):
+        if work.fullmatch(left.name):
+            shutil.rmtree(left, ignore_errors=True)
+    _prune(d.parent)
+
+
+def settle(device: str | None = None, batch: str | None = None) -> None:
+    """What preparations that were cut short left (their work folders: the names with a dot before them, which no
+    staged file has), gone: a batch's, or everyone's when none is named. For when no preparation is running: a
+    server that starts, ingest before it looks at a batch. A clip's work folder holds a second name for the staged
+    file, and the inbox takes no file that has two.
+
+    As the daily sweep: only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders
+    are gone into. A link is never followed."""
+    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in _named(root, DEVICE_RE) for b in _named(dev, BATCH_RE)]
+    for b in batches:
+        if b.is_symlink() or b.parent.is_symlink():
+            continue
+        for left in _listed(b):
+            if left.name.startswith(".") and not left.is_symlink():
+                shutil.rmtree(left, ignore_errors=True)
+        _prune(b)
+
+
+def _named(d: Path, names: re.Pattern) -> list[Path]:
+    """The real folders in `d` by such a name: never a link, never one named otherwise."""
+    return [p for p in _listed(d) if names.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
+
+
+def _give_back(short: int, wanted: str) -> int:
+    """Prepared clips' encodes given back for `short` bytes of room on the data's disk (for `wanted`, the file that
+    was declared): the room that made, by the sizes of the files as they went (a disk may take its time to say it
+    is free again, and one that could not be removed, or that ingest took meanwhile, made none). As many as it
+    takes and no more, the highest batch id first and in a batch the last name. None when all of them together
+    would not make the room.
+
+    Only out of a finished preparation, a real folder under prep/<device>/<batch>/ named as a file is: a work
+    folder may have a child writing in it, and a link is never followed. The record stays. It says the file was
+    prepared, so no server prepares it again only to give it back again; ingest finds no encode and compresses
+    the clip. A record alone (a clip that is short, a preparation that failed) gives no room and is left."""
+    def encodes(d: Path) -> list[Path]:
+        return [f for f in _listed(d) if f.name != RECORD and not f.is_symlink() and f.is_file()]
+
+    def size(f: Path) -> int:
+        try:
+            return f.lstat().st_size
+        except OSError:
+            return 0
+    held = [(b.name, d.name, d) for dev in _named(_roots()[1], DEVICE_RE) for b in _named(dev, BATCH_RE)
+            for d in _listed(b) if not d.name.startswith(".") and not d.is_symlink() and d.is_dir()]
+    if sum(size(f) for *_, d in held for f in encodes(d)) < short:
+        return 0
+    made = 0
+    for batch, name, d in sorted(held, key=lambda h: h[:2], reverse=True):
+        if made >= short:
+            break
+        went = 0
+        for f in encodes(d):
+            try:
+                n = f.lstat().st_size
+                f.unlink()
+            except OSError:
+                continue
+            went += n
+        if went:
+            made += went
+            print(f"prepare {batch}/{name}: its encode given back, the drop needed room for {wanted}", flush=True)
+    return made
+
+
+def _listed(d: Path) -> list[Path]:
+    """What a folder holds; nothing when it is no folder, or went while this looked."""
+    try:
+        return sorted(d.iterdir())
+    except OSError:
+        return []
+
+
+def _prune(d: Path) -> None:
+    """The prep folders from `d` up that hold nothing any more."""
+    while d not in (CACHE_DIR, DROP_DIR.parent):
+        try:
+            d.rmdir()
+        except OSError:
+            return
+        d = d.parent
+
+
 def _free() -> int:
     return shutil.disk_usage(DROP_DIR).free
+
+
+def spare() -> int:
+    """The room on the data's disk beyond what is kept free and what the declared files still to come will take:
+    what a clip's preparation may use."""
+    with _meta:
+        staged = _all_staged()
+        to_come = sum(sum(v.values()) for v in staged.values()) - sum(_arrived(d, n) for d, v in staged.items() for n in v)
+        return _free() - to_come - DROP_MIN_FREE
 
 
 def usage() -> dict:
@@ -254,7 +435,11 @@ def _taken(batch: str, device: str) -> bool:
 
 def create(device: str, batch: str, name: str, length: int) -> int:
     """Declare a file of `length` bytes in a device's batch; its bytes follow through append(). Returns how many are
-    here already: declaring the same file again is the same upload, picked up where it stopped."""
+    here already: declaring the same file again is the same upload, picked up where it stopped.
+
+    When the disk is short of the room for it, the encodes of clips that were prepared ahead are given back first
+    (_give_back): they are a head start, and the file is the day's flying. The declaration is enough for that, no
+    byte of the file need have come, and taking the file back brings nothing back."""
     d, name = _stage(device, batch), name_ok(name)
     if not _whole(length):
         raise ValueError("a file's length is a whole number of bytes")
@@ -280,7 +465,8 @@ def create(device: str, batch: str, name: str, length: int) -> int:
             raise Full(f"the drop is full: {declared} of {DROP_QUOTA} bytes are staged, {name} has {length}")
         DROP_DIR.mkdir(parents=True, exist_ok=True)
         to_come = declared - sum(_arrived(x, n) for x, v in staged.items() for n in v)
-        if _free() - to_come - length < DROP_MIN_FREE:
+        short = DROP_MIN_FREE - (_free() - to_come - length)
+        if short > 0 and _give_back(short, f"{batch}/{name}") < short:
             raise Full(f"no room on the server's disk for {name} ({length} bytes)")
         (d / "files").mkdir(parents=True, exist_ok=True)
         os.close(os.open(d / "files" / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))
@@ -370,8 +556,10 @@ def terminate(device: str, batch: str, name: str) -> None:
         del lengths[name]
         if lengths:
             _save_lengths(d, lengths)
+            unprepare(device, batch, name)
         else:
             _clear(d)
+            unprepare(device, batch)
 
 
 def _clear(d: Path) -> None:
@@ -578,7 +766,33 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
             _clear(d)
             gone.append(f"{d.parent.name}/{d.name}")
             log(f"staged batch dropped: {gone[-1]}")
+    _sweep()
     return gone
+
+
+def _sweep() -> None:
+    """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
+    whose ingest failed before it got to its logs and that was removed since, one a crash left.
+
+    Only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders are gone into: a link
+    is never followed (a listing of one is its target's), and what is named otherwise is not known to be this
+    one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
+    for root in _roots():
+        for dev in _listed(root):
+            if not DEVICE_RE.fullmatch(dev.name) or dev.is_symlink() or not dev.is_dir():
+                continue
+            for b in _listed(dev):
+                # the staging first: a commit moves a batch into the inbox before its staging goes
+                if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
+                    continue
+                if b.is_dir() and not b.is_symlink():
+                    shutil.rmtree(b, ignore_errors=True)
+                else:
+                    try:
+                        b.unlink()
+                    except OSError:
+                        pass
+            _prune(dev)
 
 
 def forget(device: str) -> None:
@@ -595,6 +809,9 @@ def forget(device: str) -> None:
             arriving = [stop for f, stop in _busy.items() if root in f.parents]
             if not arriving or time.monotonic() >= patience:
                 shutil.rmtree(root, ignore_errors=True)
+                for kept in _roots():
+                    shutil.rmtree(kept / device, ignore_errors=True)
+                    _prune(kept)
                 return
             for stop in arriving:
                 try:

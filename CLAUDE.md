@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, fingerprints: what tells a clip from every other), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged file's work done before its commit, fingerprints: what tells a clip from every other), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -63,7 +63,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   database, since a commit moves a clip from the first into the second); a clip's fingerprint is worked out by the
   server from bytes that are its own (a staged clip once it is whole, the commit, ingest's take, housekeeping's
   backfill; never one a device sent) by hashing two MiB of it, which reads the bytes and makes nothing of them, and
-  its row in the `fingerprints` table is never taken out, whatever becomes of the clip; `ingest/fingerprints.py` and
+  its row in the `fingerprints` table is never taken out, whatever becomes of the clip (a session deleted whole and
+  brought back among it); it is of the clip as it came, never of an encode (one prepared ahead neither) or of a rebuilt
+  recording, so a retry keeps what was noted of a clip an earlier run took (`note_fingerprint(over=False)`), and it is
+  not `drop.file_stamp`, which tells a preparation which file on disk it is of without reading it; `ingest/fingerprints.py` and
   the app's `Fingerprint.kt` are one function, changed together, and `tests/data/fingerprints.json` is the vectors
   both sides' tests read; a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
@@ -73,7 +76,30 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   never through `/drop/`: the drop's own lookups (`_status`, `batches_of`) ask for `list_inbox(staged=False)`, which
   is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
   that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
-  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
+  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. What is
+  prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms; a whole staged clip's look, encode
+  and clock) is made by a child from the background turn (`server.jobs.prepare_staged`), only reads the staged file,
+  lives under `prep/<device>/<batch>/<name>/` (`drop.prep`: a log's in the cache, a clip's in the data dir beside the
+  staging, each one rename from where it ends up) and is a cache: ingest decides what it decided before and takes
+  what was prepared only for the file with the same `drop.file_stamp` (inode, size, mtime) under the same name:
+  a log's arms into a slot of the arms cache that has no current index (`prepare.adopt`), a clip's look and encode when
+  they were made as they would be made now (`prepare.take`: the numbers in `prepare._made`, the OSD's
+  `osd.stamp`, `prepare.VERSION`, which goes up with any other change to what a clip comes out as). Ingest and the
+  preparation run the same two functions on a clip (`ingest._look`, `ingest._encoded`): a step added to a clip's
+  ingest goes into one of them, or the two paths part. What was prepared goes with its file, batch or device
+  (`terminate`, `expire`, `forget`, and ingest at the end of a batch that is done; one that failed keeps it for its
+  retry); `tests/test_prepare.py` and `tests/test_prepare_clips.py` pin it, the with-and-without sameness first (the
+  latter's last class with the real ffmpeg). Ingest records a log before it looks for its prepared arms, and nothing
+  about what was prepared may fail a batch (`process_batch`'s `ahead`); the child has `jobs.PREPARE_TIMEOUT`
+  (`PREPARE_CLIP_TIMEOUT` for a clip), is not started for a log over `jobs.PREPARE_MAX` and is stopped with the ffmpeg
+  it started (`jobs._run`), a preparation that
+  failed or was stopped is noted with the file and not tried again (`prepare.failed`), and nothing is prepared
+  without room (`prepare.room`: `ACROSCOPE_PREP_MIN_FREE` on the cache's disk for a log, the clip's own size spare on
+  the data's for a clip). A clip is prepared on a hard link of the preparation's own (the commit and ingest move
+  the other name), and the inbox's rules refuse a file with two links (`intake.batch_entries`, `_take`): so the work
+  folders a killed preparation left (the names with a dot before them) are cleared by a server that starts
+  (`jobs.first_start`) and by ingest before it looks at a batch's files (`prepare.settle`), and that order stays.
+  `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
   request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,
@@ -277,6 +303,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   without `--write` (arms 14/15/17 at about +4.75/+20.25/+64.25); `metrics 2026-10-07 007 1:20 1:25 --loop` (-385 deg
   pitch); `automatch 2026-10-10 001` (15 arms, arm 1 at 7.9, arm 9 at 150.3, boot fit a = 0.9965; 8.0 and 0.9971 with the hand
   layouts).
+- A change to matching (`match/`, `osd.video_arms`, `blackbox.boots`) is replayed on the recorded clips before its
+  PR: `.venv/bin/python tests/match_replay.py run --against origin/main` (`docs/matching.md` has the tool). It runs the
+  checkout's automatch on recorded input, so it needs no deploy. The tape is joan's `~/.cache/acroscope-replay`: it
+  names real sessions, so a PR gets the counts and neutral names, never its lines. `record` after new flying days
+  (it only reads: the sessions, `arms --json`, `osd --json`; a reading the server no longer has cached is made
+  again there, in about half the clip's length; `--since <day>` for the recent days alone). The tape starts after the pixel reader and the decoder: for a change to those it
+  is stale until the server runs the change (`record --fresh`).
 - `transcode --replace` rewrites clips in the data dir (a second lossy generation); Rudi's call, never run it unasked.
   Clips before 2026-10-09 are still HEVC; proxies in the cache are fine.
 - Pure-Python work that takes seconds (decoding, the OSD reader, detection over many arms) must run in a child
@@ -286,7 +319,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - Conventions the metrics ship (`metrics.CONVENTIONS`) are the single place for sign/scaling facts. Keep them true.
 - The player and the configuration page are tested in a headless Chromium (`tests/test_player.py`,
   `tests/test_config_page.py`, Playwright): a server child on a scratch
-  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px), the layout measured, the
+  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px, and on its side), the layout measured, the
   dialogs answered, touch gestures dispatched. One-time setup per machine, no root: `scripts/browser-setup.sh`
   (Playwright into `.venv` as the `e2e` extra, the browser into `~/.cache/ms-playwright`, the five libraries
   trixie lacks unpacked into `~/.cache/acroscope-browser`); without it the tests skip. A player change gets a test

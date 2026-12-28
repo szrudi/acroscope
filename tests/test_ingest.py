@@ -15,9 +15,14 @@ from pathlib import Path
 
 from acroscope import ingest
 from acroscope.ingest import clock, encode, fingerprints, intake, repair
-from acroscope.sources import blackbox, video
+from acroscope.sources import blackbox, osd, video
 from acroscope.store import upkeep
 from acroscope.store.db import Db
+
+try:
+    from tests import osd_synthetic as syn
+except ImportError:
+    import osd_synthetic as syn
 
 
 MIDDLE = {
@@ -27,10 +32,11 @@ MIDDLE = {
 
 
 def make_clip(path: Path, middle: str = "static") -> None:
-    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio."""
+    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio. 13 s to the
+    sample: the silence has its own end (ffmpeg's -shortest ends a sound with no end somewhere past the picture)."""
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     f"testsrc=d=3:s=160x120:r=30[a];{MIDDLE[middle]}[b];testsrc=d=3:s=160x120:r=30[c];[a][b][c]concat=n=3:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=13", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -71,14 +77,14 @@ def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), 
 
 def make_breakup_clip(path: Path) -> None:
     """A signal that breaks up all through a flight: 2 s of bars and 6 s of static, seven times, then 2 s of bars.
-    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original."""
+    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original. 58 s to the sample."""
     parts = []
     for i in range(7):
         parts += [f"testsrc=d=2:s=160x120:r=30[b{i}]", f"{MIDDLE['static'].replace('d=7', 'd=6')}[s{i}]"]
     labels = "".join(f"[b{i}][s{i}]" for i in range(7))
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     ";".join(parts) + f";testsrc=d=2:s=160x120:r=30[e];{labels}[e]concat=n=15:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=58", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -135,6 +141,9 @@ def _compress_or_fail(src, dst, *a, **k):
 encode.compress = _compress_or_fail"""
 
 
+FONT = syn.mcm_text(syn.font_chars())     # a made-up MAX7456 font, standing in for every font the shipped profiles name
+
+
 class _Scratch(unittest.TestCase):
     """A scratch data dir and database; the CLI runs in a child against them."""
     def setUp(self):
@@ -142,14 +151,42 @@ class _Scratch(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.data = self.root / "data"
         (self.data / "videos").mkdir(parents=True)
+        # a child's clock step reads the OSD with the shipped profiles, which derive from the fonts they name: those
+        # fonts here, made up, and a proxy nobody listens on, so nothing is fetched and the real fonts are not needed
+        # (a machine that never had them, offline, ran no reading at all: #68)
+        fonts = self.root / "fonts"
+        fonts.mkdir()
+        for name in {p["font"]["name"] for p in osd.shipped().values()}:
+            (fonts / f"{name}.mcm").write_text(FONT)
         self.env = dict(os.environ, ACROSCOPE_DATA=str(self.data), ACROSCOPE_DB=str(self.root / "t.db"),
-                        ACROSCOPE_CACHE=str(self.root / "cache"), ACROSCOPE_URL="")
+                        ACROSCOPE_CACHE=str(self.root / "cache"), ACROSCOPE_URL="", ACROSCOPE_FONTS=str(fonts),
+                        https_proxy="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def cli(self, *args):
         return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=self.env, capture_output=True, text=True)
+
+
+def clip_lengths(path: Path) -> dict:
+    """What ffprobe counts in a clip: its length in seconds, the picture's frames and the sound's samples (PCM)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,nb_frames", "-of", "json",
+                          str(path)], capture_output=True, text=True, check=True).stdout
+    j = json.loads(out)
+    return {"seconds": float(j["format"]["duration"]), **{x["codec_type"]: int(x["nb_frames"]) for x in j["streams"]}}
+
+
+class ClipMakersTest(unittest.TestCase):
+    """#66: the clips these tests cut and time are as long as they say, to the frame and to the sample, however busy
+    the machine is: the sound ends with the picture, and a test that measures a cut or a duration measures ingest."""
+    def test_a_made_clip_ends_with_its_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for make, seconds in ((make_clip, 13), (make_breakup_clip, 58)):
+                with self.subTest(make=make.__name__):
+                    clip = Path(tmp) / f"{make.__name__}.mov"
+                    make(clip)
+                    self.assertEqual(clip_lengths(clip), {"seconds": float(seconds), "video": seconds * 30, "audio": seconds * 48000})
 
 
 class InboxOrderTest(_Scratch):
@@ -182,6 +219,30 @@ class IngestTest(_Scratch):
         gone = upkeep.cleanup_trash(root=t, today="2026-10-11", days=7, log=lambda m: None)
         self.assertEqual(gone, ["2026-10-01"])
         self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-05", "2026-10-11", "not-a-date"])
+
+    def test_a_trash_day_goes_the_day_after_its_last(self):
+        """A deleted clip waits TRASH_DAYS: seven days on, its day's folder is still there, and the day after it goes."""
+        t = self.data / "trash"
+        for day in ("2026-10-03", "2026-10-04"):
+            (t / day / "2026-10-01-x").mkdir(parents=True)
+            (t / day / "2026-10-01-x" / "c1.mp4").write_bytes(b"x")
+        self.assertEqual(upkeep.TRASH_DAYS, 7)
+        gone = upkeep.cleanup_trash(root=t, today="2026-10-11", log=lambda m: None)
+        self.assertEqual(gone, ["2026-10-03"])
+        self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-04"])
+
+    def test_housekeeping_keeps_a_week_of_backups(self):
+        """The nightly copy of the database in state/: today's, and with it the seven newest are kept."""
+        state = self.data / "state"
+        state.mkdir()
+        old = [f"acroscope-2026-09-{d:02}.db" for d in range(1, 10)]                # nine nights before
+        for name in old:
+            (state / name).write_bytes(b"an older copy")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = f"acroscope-{datetime.now(timezone.utc):%Y-%m-%d}.db"
+        self.assertEqual(Path(json.loads(r.stdout)["backup"]).name, today)
+        self.assertEqual(sorted(p.name for p in state.iterdir()), [*old[3:], today])
 
     def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
         """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
@@ -323,7 +384,7 @@ class IngestTest(_Scratch):
             with self.subTest(k=k):
                 src = self.root / f"c{k}.mp4"
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=4:s=160x120:r=60", "-f", "lavfi",
-                                "-i", "anullsrc=r=32000:cl=mono", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+                                "-i", "anullsrc=r=32000:cl=mono:d=4", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
                 rt = {"layout": "x", "rows": [{"t": t / 2, "top": round(t / 2 * k + 1.3, 2), "bottom": int(t / 2 * k + 1.3)} for t in range(8)]}
                 with mock.patch.object(clock, "clock_fit", return_value=k), mock.patch.object(ingest.osd, "read_timers", return_value=rt):
                     got = clock.fix_clock(src, [[0.0, 4.0]], log=lambda m: None)
@@ -369,8 +430,8 @@ class IngestTest(_Scratch):
                 src, dst = self.root / f"{middle}.mov", self.root / f"{middle}.mp4"
                 make_clip(src, middle)
                 res = encode.compress(src, dst)
-                self.assertEqual([s for s, e in res["kept"]], [s for s, e in kept], res)
-                self.assertTrue(all(abs(e - k[1]) <= 0.5 for (s, e), k in zip(res["kept"], kept)), res)   # -shortest: ends a little past 13 s
+                self.assertEqual(res["kept"], kept, res)
+                self.assertEqual(res["source_duration"], 13.0, res)
 
     def test_a_batchs_name_is_the_place_of_the_session_it_makes(self):
         """#127: the place comes with the session, whichever file makes it: a batch of logs alone too. A batch that
@@ -435,11 +496,8 @@ class IngestTest(_Scratch):
         v = s["videos"][0]
         self.assertTrue(v["file"].startswith("c") and v["file"].endswith(".mp4"))
         self.assertEqual(v["codec"], "h264")
-        # the 7 s of grey cut, 1 s of padding kept; the clip's end lands a little past 13 s (ffmpeg's -shortest with audio)
-        self.assertEqual(v["cuts"][0], [0, 4.0])
-        self.assertEqual(v["cuts"][1][0], 9.0)
-        self.assertTrue(13.0 <= v["cuts"][1][1] <= 13.5, v["cuts"])
-        self.assertAlmostEqual(v["duration"], 8.0, delta=1.5)
+        self.assertEqual(v["cuts"], [[0, 4.0], [9.0, 13.0]])                       # the 7 s of grey cut, 1 s of padding kept
+        self.assertAlmostEqual(v["duration"], 8.0, delta=0.1)
         self.assertTrue(v["original"].startswith("originals/2026-10-11-Test-Flight/") and v["original_until"])
         self.assertTrue((self.data / v["original"]).exists())
         self.assertTrue((self.data / "videos" / "2026-10-11-Test-Flight" / v["file"]).exists())
@@ -601,10 +659,9 @@ class IngestTest(_Scratch):
         r = self.cli("recut", S, "001")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
-        self.assertEqual(res["cuts"][0][0], 0.0)
-        self.assertEqual(len(res["cuts"]), 1)                                 # nothing cut now
+        self.assertEqual(res["cuts"], [[0.0, 13.0]])                          # nothing cut now
         s = db.load(S)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual(json.loads(json.dumps(s["videos"][0]["cuts"])), res["cuts"])
         ms = {m["title"]: (m["start"], m["end"]) for m in s["moments"]}
         self.assertEqual(ms, {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
@@ -660,7 +717,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (4.4, 6.6), "after the cut": (22.0, 24.2)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -671,7 +728,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 1.0)
         s = db.load(S)
         self.assertIsNone(s["videos"][0].get("timescale"))
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -696,7 +753,7 @@ class IngestTest(_Scratch):
         rows = osd_rows(v["cuts"], 2.2)
         self.assertGreater(clock.clock_fit(rows), 4.0)                   # what a fit without the stretches would re-time by
         self.assertEqual(v["timescale"], 2.2)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=0.5)
 
         # the recut reads the clock again, through the same kept stretches: the OSD at 2.0x this time, so a recut that
         # read it is told apart from one that could not and kept the stored 2.2 (the stand-in missed: #65's sweep)
@@ -704,7 +761,7 @@ class IngestTest(_Scratch):
         self.assertAlmostEqual(res["timescale"], 2.0, delta=0.05)
         v = db.load(S)["videos"][0]
         self.assertAlmostEqual(v["timescale"], 2.0, delta=0.05)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=0.5)
 
     def test_recut_keeps_the_clock_it_cannot_read(self):
         """Review on #30: a re-timed clip (timescale 2.2) recut where the OSD cannot be read keeps its clock: the new
@@ -727,7 +784,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual([(m["start"], m["end"]) for m in s["moments"]], [(11.0, 13.2)])
 
     def test_the_clock_reading_goes_with_the_clip(self):
@@ -1391,6 +1448,40 @@ encode.compress = compress"""
     def calls(self) -> list:
         p = Path(self.env["CALLS"])
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def test_a_decode_that_takes_too_long_is_stopped(self):
+        """A log of very many tiny segments is cheap to make and decodes for minutes, with more of them for days;
+        the batch waited for that child, and every batch behind it. Each log's decode has a limit
+        (ingest.DECODE_LIMIT): past it the child is stopped and the batch's log says so, the log is kept and
+        attached, with an index that has no arms and says `stopped`, automatch runs without starting that decode
+        again, and the batch ends done."""
+        LOG = f"BTFL_BLACKBOX_LOG_X_20261011_120000_{os.getpid()}.bbl"                    # this run's own: the process list is the machine's
+        b, S = self.log_batch("slowlog", "slow", 1)
+        (b / "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl").unlink()
+        (b / LOG).write_bytes(b"H\n\n" * 10000)                         # the first line 10,000 times: as many segments, half a minute of decoding
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        r = self.run_patched("slowlog", "ingest.DECODE_LIMIT = 2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        batch = {x["id"]: x for x in db.batches()}["slowlog"]
+        self.assertEqual((batch["status"], batch["result"]["logs"], db.load(S)["blackbox"]), ("done", [LOG], [LOG]))
+        self.assertEqual((self.data / "blackbox" / LOG).stat().st_size, 30000)
+        idx = json.loads((self.root / "cache" / "arms" / Path(LOG).stem / "arms.json").read_text())
+        self.assertEqual((idx["arms"], idx["stopped"]), ([], 2))
+        said = [x for x in r.stdout.splitlines() if x.startswith(f"slowlog: {LOG}: ")]
+        self.assertEqual(len(said), 1, r.stdout)
+        for words in ("longer than 2 s", "stopped", "kept", "no arms", f"acroscope arms {LOG} --force"):
+            self.assertIn(words, said[0])
+        self.assertIn("slowlog: automatch 2026-10-11_001: 0 of 1 matched", r.stdout)       # it ran, and to its end
+        self.assertNotIn("failed", r.stdout)
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        self.assertNotIn(f"arms {LOG}", ps)                                                # the child is gone, not left to run
+        from unittest import mock
+        lines = []                                                                         # the real limit is said in minutes
+        with mock.patch.object(ingest.blackbox, "stopped", lambda b: {"a (1).bbl": 900}.get(b)):
+            ingest._say_stopped("b1", ["a (1).bbl", "b.bbl"], lines.append)
+        self.assertEqual(lines, ["b1: a (1).bbl: its decode took longer than 15 min and was stopped. The log is kept, with no arms: "
+                                 "nothing is matched to it. `acroscope arms 'a (1).bbl' --force` decodes it by hand."])   # a command to paste, whatever the name
 
     def test_the_log_first_and_a_match_after_each_clip(self):
         """2026-11-23: seven clips and a log, and nothing of the log to see until the last clip was compressed. The
@@ -2336,6 +2427,36 @@ class HostileInboxTest(_Scratch):
         with self.assertRaises(ValueError):
             intake.plain_name("a/b")
 
+    def test_a_folders_own_names_are_no_file_names(self):
+        """`.` and `..` have no slash in them and are their own basename: named in a manifest they would be the batch
+        folder and the inbox. A name that only starts with a dot is a file's (.done is one)."""
+        for name in (".", ".."):
+            with self.assertRaisesRegex(ValueError, "not a plain file name", msg=name):
+                intake.plain_name(name)
+        self.assertEqual(intake.plain_name(".done"), ".done")
+
+    def test_a_file_swapped_after_the_look_is_not_taken(self):
+        """The push user owns the batch folder until the move: a file that was a plain one when the batch was looked
+        at can be a link, or have a second name, by the time it is taken. Neither is kept, and what a link points
+        at is left as it was."""
+        b = self.data / "inbox" / "swap"
+        b.mkdir(parents=True)
+        target = self.root / "roots-own"
+        target.write_text("not the push user's")
+        target.chmod(0o600)
+        swaps = {"a link": lambda clip: (clip.unlink(), clip.symlink_to(target)),
+                 "a second name": lambda clip: os.link(clip, b.parent / "kept-by-the-push-user")}
+        for what, swap in swaps.items():
+            with self.subTest(what):
+                clip, dst = b / "VID0001.mov", self.root / "taken" / what / "VID0001.mov"
+                clip.write_bytes(b"a clip")
+                self.assertEqual(intake.batch_entries(b), [clip])               # the look: one plain file
+                swap(clip)
+                with self.assertRaisesRegex(ValueError, "VID0001.mov: was swapped for a link or hard-linked"):
+                    intake._take(clip, dst)
+                self.assertFalse(os.path.lexists(dst))
+                self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("not the push user's", 0o600))
+
 
 class BinTest(_Scratch):
     """The Bin: what is in trash/, why, the days it has left, and bringing a clip back."""
@@ -2762,6 +2883,81 @@ class BinTest(_Scratch):
         self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["session"], "2026-10-11-bigger")
         self.assertFalse(Db(self.root / "t.db").exists("2026-10-11-big"))
         self.assertEqual(len(Db(self.root / "t.db").load("2026-10-11-bigger")["videos"]), 3)
+
+    def test_a_short_clip_brought_back_says_what_its_batch_said(self):
+        """A batch of only short clips makes no session, so what its sidecar said of it had nowhere to go (#18). The
+        first clip brought back makes the session, and says it: the place, the tags, the note. The next clip of the
+        batch says nothing more, so what the pilot changed since stays. A session that is there when a clip comes back
+        keeps what it has."""
+        from acroscope.store.db import session_key
+
+        def batch(name, clips, **said):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            for c in clips:
+                make_short_clip(b / c, 3)
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "imported_at": "2026-10-11T18:00:00+00:00", **said}))
+            (b / ".done").write_text("")
+            r = self.cli("ingest", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        batch("words", ("VID0001.mov", "VID0002.mov"), place="park", tags=["race-practice", "windy"], note="the gate fell over")
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        self.assertEqual(db.c.execute("SELECT name FROM sessions").fetchall(), [])
+        one, two = sorted(self.bin(), key=lambda it: it["name"])
+        S = session_key("2026-10-11", "park")
+        self.assertEqual(self.back(one["id"])["session"], S)
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("park", ["race-practice", "windy"], "the gate fell over"))
+        db.describe(S, tags=["windy"], note="")                              # the pilot's word since
+        self.back(two["id"])
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), ("park", ["windy"], "", 2))
+        batch("later", ("VID0003.mov", "VID0004.mov"), place="hall", tags=["indoor"], note="lights off")
+        H = session_key("2026-10-11", "hall")
+        (self.data / "videos" / H).mkdir()                                   # there before a clip of the batch is back
+        self.assertEqual(self.cli("refresh", H, "--no-probe").returncode, 0)
+        db.describe(H, tags=["mine"], note="my own")
+        it = next(it for it in self.bin() if it["name"] == "VID0003.mov")
+        self.assertEqual(self.back(it["id"])["session"], H)
+        s = db.load(H)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), (None, ["mine"], "my own", 1))
+        named = next(it for it in self.bin() if it["name"] == "VID0004.mov")   # into a session the pilot names: made, and said too
+        self.assertEqual(self.back(named["id"], "--to", "2026-10-11-elsewhere")["session"], "2026-10-11-elsewhere")
+        s = db.load("2026-10-11-elsewhere")
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("hall", ["indoor"], "lights off"))
+
+    def test_a_short_clip_brought_back_is_still_the_clip_that_came(self):
+        """A clip too short to keep has its fingerprint from when its batch took it (#135), and brought back from the
+        Bin it is that batch's clip: the same row, no second one, and housekeeping reads nothing again. A rebuilt one
+        too, whose original is the rebuild from then on: what is noted of it is the recording as it came."""
+        b = self.data / "inbox" / "blips"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        make_unfinished(b / "VID0002.mov", 1)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "blips"}))
+        (b / ".done").write_text("")
+        came = {("blips", n): fingerprints.of(b / n) for n in ("VID0001.mov", "VID0002.mov")}
+        r = self.cli("ingest", "blips")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        prints = lambda: {(r["batch"], r["source"]): r["fingerprint"] for r in db.c.execute("SELECT * FROM fingerprints")}
+        have = dict.fromkeys(came.values(), "have")
+        self.assertEqual((prints(), db.fingerprints(list(came.values()))), (came, have))
+        items = self.bin()
+        self.assertEqual(sorted(it["kind"] for it in items), ["short", "short"])
+        for it in items:
+            self.back(it["id"])
+        videos = db.load("2026-10-11-blips")["videos"]
+        self.assertEqual((len(videos), self.bin()), (2, []))
+        self.assertEqual((prints(), db.fingerprints(list(came.values()))), (came, have))
+        self.assertEqual(json.loads(self.cli("housekeeping").stdout)["fingerprints_noted"], 0)
+        self.assertEqual(prints(), came)
+        by_file = {file: source for source, file in db.batch_clips("blips").items()}
+        originals = {by_file[v["file"]]: fingerprints.of(self.data / v["original"]) for v in videos}
+        self.assertEqual(originals["VID0001.mov"], came[("blips", "VID0001.mov")])           # as it came
+        self.assertNotEqual(originals["VID0002.mov"], came[("blips", "VID0002.mov")])        # the rebuild: what came went with it
 
     def test_a_short_clip_that_fails_to_come_back_stays_in_the_bin(self):
         """The encode fails, the move of the encode into videos/, or the record once its files are in place: the clip

@@ -1,16 +1,25 @@
 """A clip's fingerprint (#135): the function against the vectors the companion app checks too, what the database
-keeps of the fingerprints and says of them, and the ones worked out for the clips held from before. The drop's
-question is in tests/test_drop.py and tests/test_drop_api.py, ingest's own noting in tests/test_ingest.py."""
+keeps of the fingerprints and says of them, and the ones worked out for the clips held from before. Then beside what
+else handles a clip's bytes: a clip prepared before its commit (#112: its encode and its rebuild are other bytes), and
+the Bin taking a session whole and giving it back (#23, #18). The drop's question is in tests/test_drop.py and
+tests/test_drop_api.py, ingest's own noting in tests/test_ingest.py."""
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from acroscope.ingest import fingerprints
+from acroscope import ingest
+from acroscope.ingest import drop, fingerprints, prepare
 from acroscope.store import sessions
 from acroscope.store.db import Db
+
+from tests.test_prepare import B, DEV
+from tests.test_prepare_clips import _Clips, clip
 
 
 VECTORS = json.loads((Path(__file__).parent / "data" / "fingerprints.json").read_text())
@@ -145,6 +154,14 @@ class NotedTest(_Store):
         self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.B})
         self.assertEqual(db.fingerprints([self.A, self.B]), {self.B: "arriving"})
 
+    def test_one_noted_stays_unless_it_is_noted_over(self):
+        """For a clip a run before this one took: what was noted of it as it came is not written over, and one
+        with nothing noted is noted."""
+        self.db.note_fingerprint("b1", "VID0001.mov", "a" * 64)
+        self.db.note_fingerprint("b1", "VID0001.mov", "b" * 64, over=False)
+        self.db.note_fingerprint("b1", "VID0002.mov", "c" * 64, over=False)
+        self.assertEqual(self.rows(), {("b1", "VID0001.mov"): "a" * 64, ("b1", "VID0002.mov"): "c" * 64})
+
     def test_a_commit_sets_what_its_batch_brings(self):
         db = self.db
         db.note_fingerprint("b2", "VID0001.mov", self.C)
@@ -239,6 +256,261 @@ class BackfillTest(_Store):
         self.db.note_fingerprint("b1", "VID0001.mov", "a" * 64)
         self.assertEqual(fingerprints.backfill(), 0)
         self.assertEqual(self.rows(), {("b1", "VID0001.mov"): "a" * 64})
+
+    def test_a_rebuild_in_the_trash_is_not_the_clip_as_it_came(self):
+        """A recording that never finished and was too short to keep lies in the trash rebuilt (it plays there and can
+        come back): the bytes as they came are gone, and what lies there would give a fingerprint no card has."""
+        self.db.set_batch("b1", status="done")
+        self.put(f"trash/2026-10-12/{S}/short/VID0002.mov", b"rebuilt from its frames")
+        self.db.add_batch_clip("b1", "VID0002.mov", "", S, trash=f"trash/2026-10-12/{S}/short/VID0002.mov", length=3.0,
+                               repair="not finalised: rebuilt from 90 frames at 30 fps")
+        self.assertEqual((fingerprints.backfill(), self.rows()), (0, {}))
+
+
+class AheadTest(_Clips):
+    """A clip prepared before its batch's commit (#112) is told by the bytes as they came, like any other: its
+    fingerprint is never made from its encode, nor from a recording as it was rebuilt, and what a preparation does
+    with the staged file (a second name while it works, an encode kept beside the staging, given back for room)
+    changes nothing of it. ffmpeg, ffprobe and the OSD reader are stood in for, as in tests/test_prepare_clips.py."""
+    KINDS = {"VID0001.mov": "GOOD", "VID0002.mov": "UNFN", "VID0003.mov": "UNSH", "VID0004.mov": "SHRT", "VID0005.mov": "BRKN"}
+
+    def rows(self, batch: str = B) -> dict:
+        return {r["source"]: r["fingerprint"] for r in self.db.c.execute("SELECT source, fingerprint FROM fingerprints WHERE batch = ?", (batch,))}
+
+    def stage(self, kinds: dict) -> dict:
+        """Clips staged whole: {name: its fingerprint as it came}."""
+        return {name: fingerprints.of(self.put(name, clip(kind, i))) for i, (name, kind) in enumerate(kinds.items())}
+
+    def test_a_clip_prepared_ahead_is_told_by_the_bytes_as_they_came(self):
+        """One of each: kept, a recording that never finished (rebuilt and kept; rebuilt and too short to keep), too
+        short to keep, unreadable. Each prepared, then handed in and ingested."""
+        came = self.stage(self.KINDS)
+        asked = list(came.values())
+        self.assertEqual(len(set(asked)), 5)
+        for name in came:
+            prepare.prepare(DEV, B, name)
+        self.assertEqual(len(list((self.data / "prep").rglob("*.mp4"))), 2)                 # the two that are kept have their encodes
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})                # prepared is not handed in
+        self.hand_in(*came)
+        self.assertEqual((self.rows(), drop.known(asked)), (came, {"have": [], "arriving": asked}))     # noted at the commit
+        self.ingest()
+        self.assertEqual((self.db.batch(B)["status"], self.aside()), ("done", []))
+        self.assertEqual(sum(line.endswith(": prepared ahead") for line in self.words()), 2)            # ingest took both encodes
+        self.assertEqual((self.rows(), drop.known(asked)), (came, {"have": asked, "arriving": []}))
+        session = self.db.batch(B)["session"]
+        by_file = {file: source for source, file in self.db.batch_clips(B).items() if file}
+        kept = {by_file[v["file"]]: v for v in self.db.load(session)["videos"]}
+        self.assertEqual(sorted(kept), ["VID0001.mov", "VID0002.mov"])
+        for source, v in kept.items():                                      # the original is the clip as it came, a rebuilt one's too
+            self.assertEqual(fingerprints.of(self.data / v["original"]), came[source], source)
+        trash = {p.name: p for p in (self.data / "trash").rglob("VID*.mov")}
+        self.assertEqual(sorted(trash), ["VID0003.mov", "VID0004.mov", "VID0005.mov"])
+        self.assertTrue(trash["VID0003.mov"].read_bytes().startswith(b"REBUILT"))           # the rebuild lies there, not what came
+        made = [*(self.data / "videos").rglob("*.mp4"), trash["VID0003.mov"]]
+        self.assertEqual(len(made), 3)
+        self.assertFalse({fingerprints.of(f) for f in made} & set(asked))                  # an encode, a rebuild: other bytes, never noted
+        self.assertEqual({r["fingerprint"] for r in self.db.c.execute("SELECT fingerprint FROM fingerprints")}, set(asked))
+
+    def test_a_question_and_a_commit_that_meet_a_preparation(self):
+        """While a clip is compressed ahead it has a second name, the preparation's own link, and its bytes stay where
+        they are read. A question reads the staged file as ever; so does the commit, which moves it from under the
+        preparation; and ingest notes the file the commit moved."""
+        came = self.stage({"VID0001.mov": "GOOD"})
+        [mine] = came.values()
+        seen = []
+
+        def during(src):
+            seen.append((os.lstat(self.staged("VID0001.mov")).st_nlink, drop.known([mine])))
+            self.hand_in("VID0001.mov")
+            seen.append((self.rows(), self.staged("VID0001.mov").exists(), drop.known([mine])))
+        self.during = during
+        prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(seen, [(2, {"have": [], "arriving": [mine]}), (came, False, {"have": [], "arriving": [mine]})])
+        self.ingest()
+        self.assertEqual(sum(line.endswith(": prepared ahead") for line in self.words()), 1)            # of the very file that was moved
+        self.assertEqual((self.rows(), drop.known([mine])), (came, {"have": [mine], "arriving": []}))
+
+    def test_a_clip_whose_encode_was_given_back_for_room(self):
+        """The drop gives a prepared clip's encode back when an upload needs the room: the staged clip is not
+        touched, and ingest, which then compresses it itself, notes it as it came."""
+        came = self.stage({"VID0001.mov": "GOOD"})
+        prepare.prepare(DEV, B, "VID0001.mov")
+        with mock.patch("builtins.print"):
+            self.assertGreater(drop._give_back(1, f"{B}/VID0009.mov"), 0)
+        self.assertEqual(drop.known(list(came.values())), {"have": [], "arriving": list(came.values())})
+        self.hand_in("VID0001.mov")
+        self.ingest()
+        self.assertEqual([p.name for p in self.compressed], ["source.mov", "VID0001.mov"])   # ahead, on its link; then by ingest
+        self.assertEqual(self.rows(), came)
+        [v] = self.db.load(self.db.batch(B)["session"])["videos"]
+        self.assertEqual(fingerprints.of(self.data / v["original"]), came["VID0001.mov"])
+
+    def test_a_retry_keeps_what_was_noted_of_the_clip_as_it_came(self):
+        """A recording that never finished, rebuilt and too short to keep: on its way to the trash the rebuild takes
+        the clip's place. A run that stops right there leaves the rebuild under the clip's name, and that is what the
+        retry finds: it is not the clip as it came, and what was noted of that stays. A batch from the drop (noted at
+        its commit) and one the laptop pushed (noted as ingest took the clip)."""
+        for pushed in (False, True):
+            with self.subTest(pushed=pushed):
+                batch = "pushed" if pushed else B
+                if pushed:
+                    d = self.inbox / batch
+                    d.mkdir(parents=True)
+                    (d / "VID0001.mov").write_bytes(clip("UNSH", 7))
+                    (d / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "park"}))
+                    (d / ".done").write_text("")
+                    came = fingerprints.of(d / "VID0001.mov")
+                else:
+                    came = fingerprints.of(self.put("VID0001.mov", clip("UNSH")))
+                    self.hand_in("VID0001.mov")
+                with mock.patch.object(ingest, "_bin", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+                    self.ingest(batch)
+                left = self.data / "originals" / ".ingest" / batch / "taken" / "VID0001.mov"
+                self.assertTrue(left.read_bytes().startswith(b"REBUILT"))                   # the rebuild, where the clip was
+                self.assertNotEqual(fingerprints.of(left), came)
+                self.assertEqual((self.db.batch(batch)["status"], self.rows(batch)), ("failed", {"VID0001.mov": came}))
+                self.db.retry_batch(batch)
+                self.ingest(batch)
+                self.assertEqual((self.db.batch(batch)["status"], self.rows(batch)), ("done", {"VID0001.mov": came}))
+                self.assertEqual(self.db.fingerprints([came]), {came: "have"})
+
+    def test_a_copy_pushed_over_a_clip_a_run_left_is_the_one_noted(self):
+        """The same stop, and then the laptop pushes the clip again under its name: the retry takes that copy in
+        place of what the run before left, and it is the one noted."""
+        d = self.inbox / "pushed"
+        d.mkdir(parents=True)
+        (d / "VID0001.mov").write_bytes(clip("UNSH"))
+        (d / ".done").write_text("")
+        first = fingerprints.of(d / "VID0001.mov")
+        with mock.patch.object(ingest, "_bin", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+            self.ingest("pushed")
+        self.assertEqual((self.files(self.data / "originals" / ".ingest" / "pushed" / "taken"), self.rows("pushed")), (["VID0001.mov"], {"VID0001.mov": first}))
+        (d / "VID0001.mov").write_bytes(clip("GOOD", 3))
+        second = fingerprints.of(d / "VID0001.mov")
+        self.db.retry_batch("pushed")
+        self.ingest("pushed")
+        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": second}))
+        self.assertEqual(self.db.fingerprints([first, second]), {second: "have"})
+
+    def test_a_clip_a_run_took_and_did_not_note_is_noted_by_the_retry(self):
+        """A run that stops between taking a clip out of the inbox and noting it leaves the clip as it came on the
+        server's side: the retry notes it then."""
+        d = self.inbox / "pushed"
+        d.mkdir(parents=True)
+        (d / "VID0001.mov").write_bytes(clip("GOOD"))
+        (d / ".done").write_text("")
+        came = fingerprints.of(d / "VID0001.mov")
+        with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+            self.ingest("pushed")
+        self.assertEqual((self.files(self.data / "originals" / ".ingest" / "pushed" / "taken"), self.rows("pushed")), (["VID0001.mov"], {}))
+        self.db.retry_batch("pushed")
+        self.ingest("pushed")
+        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": came}))
+
+
+class BinnedTest(unittest.TestCase):
+    """What the Bin takes and gives back leaves the fingerprints alone: a session deleted whole (#23) and brought back
+    (#18) has every clip it had, no row lost and none twice, and the clips held from before are read where the Bin
+    keeps their bytes as they came. The CLI in a child against a scratch data dir and database, as the Bin's own
+    tests run (tests/test_session_delete.py); a clip ingest put in the trash and brought back is in tests/test_ingest.py."""
+    S = "2026-10-12-junk"
+    CLIPS = ("c0000000001.mp4", "c0000000002.mp4", "c0000000003.mp4")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "data"
+        (self.data / "videos").mkdir(parents=True)
+        self.env = dict(os.environ, ACROSCOPE_DATA=str(self.data), ACROSCOPE_DB=str(self.root / "t.db"),
+                        ACROSCOPE_CACHE=str(self.root / "cache"), ACROSCOPE_URL="")
+        self.today = datetime.now(timezone.utc).date().isoformat()
+
+    def ok(self, *args):
+        r = subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def rows(self, db: Db) -> dict:
+        return {(r["batch"], r["source"]): r["fingerprint"] for r in db.c.execute("SELECT * FROM fingerprints")}
+
+    def session(self) -> tuple[Db, dict]:
+        """A session of three clips, each with its original kept: two a done batch brought, one from before any batch
+        noted its clips, its encode gone from the disk since. {the fingerprints' rows as ingest and housekeeping
+        would have them: each clip's as it came}."""
+        S, (C1, C2, C3) = self.S, self.CLIPS
+        (self.data / "videos" / S).mkdir(parents=True)
+        (self.data / "originals" / S).mkdir(parents=True)
+        for c in self.CLIPS:
+            (self.data / "videos" / S / c).write_bytes(b"h264: the encode of " + c.encode())
+            (self.data / "originals" / S / c).with_suffix(".mov").write_bytes(b"as it came: " + c.encode())
+        self.ok("refresh", S, "--no-probe")
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        for c in self.CLIPS:
+            db.set_video_fields(S, c, original=f"originals/{S}/{Path(c).stem}.mov", original_until="2027-01-10T00:00:00+00:00")
+        db.set_batch("b1", status="done", session=S)
+        db.add_batch_clip("b1", "VID0001.mov", C1, S)
+        db.add_batch_clip("b1", "VID0002.mov", C2, S)
+        (self.data / "videos" / S / C3).unlink()
+        db.upsert_video(S, C3, missing_since="2026-10-13T08:00:00+00:00")
+        came = {key: fingerprints.of(self.data / "originals" / S / f"{Path(c).stem}.mov")
+                for key, c in ((("b1", "VID0001.mov"), C1), (("b1", "VID0002.mov"), C2), (("", C3), C3))}
+        self.assertEqual(len(set(came.values())), 3)
+        return db, came
+
+    def test_a_session_deleted_whole_and_brought_back_has_what_it_had(self):
+        db, came = self.session()
+        for key, fingerprint in came.items():
+            db.note_fingerprint(*key, fingerprint)
+        asked = list(came.values())
+        have = dict.fromkeys(asked, "have")
+        self.ok("session", "delete-session", self.S)
+        self.assertFalse(db.exists(self.S))
+        self.assertEqual((self.rows(db), db.fingerprints(asked)), (came, have))      # in the bin: it still went up
+        self.assertEqual(self.ok("housekeeping")["fingerprints_noted"], 0)           # and none is read a second time there
+        [it] = [i for i in self.ok("bin", "--json") if i["kind"] == "session"]
+        self.ok("bin", "restore", it["id"], "--now")
+        self.assertEqual(sorted(v["file"] for v in db.load(self.S)["videos"]), sorted(self.CLIPS))
+        self.assertEqual((self.rows(db), db.fingerprints(asked)), (came, have))      # back: no row lost, none twice
+        self.assertEqual(self.ok("housekeeping")["fingerprints_noted"], 0)
+        self.assertEqual(self.rows(db), came)
+
+    def test_a_deleted_session_emptied_with_its_days_is_still_had(self):
+        db, came = self.session()
+        for key, fingerprint in came.items():
+            db.note_fingerprint(*key, fingerprint)
+        self.ok("session", "delete-session", self.S)
+        old = self.data / "trash" / "2026-10-01"
+        (self.data / "trash" / self.today).rename(old)                              # its days are over
+        db.c.execute("UPDATE bin SET path = replace(path, ?, 'trash/2026-10-01/')", (f"trash/{self.today}/",))
+        out = self.ok("housekeeping")
+        self.assertFalse(old.exists())
+        self.assertEqual((out["fingerprints_noted"], db.c.execute("SELECT COUNT(*) FROM bin").fetchone()[0]), (0, 0))
+        self.assertEqual((self.rows(db), db.fingerprints(list(came.values()))), (came, dict.fromkeys(came.values(), "have")))
+
+    def test_the_clips_held_from_before_are_read_where_a_deleted_session_took_them(self):
+        """A database from before, a session deleted whole: each clip's fingerprint is made from its original in the
+        Bin, the one whose encode was gone when the session went too (the Bin keeps that clip on the session's own
+        row). Nothing else is read: no encode in the trash, nothing of what was prepared for a staged batch."""
+        db, came = self.session()
+        prepared = self.data / "prep" / DEV / B / "VID0001.mov"
+        prepared.mkdir(parents=True)
+        (prepared / "0a1b2c3d.mp4").write_bytes(b"h264: an encode made ahead")
+        (prepared / "prep.json").write_text("{}")
+        self.ok("session", "delete-session", self.S)
+        self.assertEqual(self.rows(db), {})
+        code = ("import json\nfrom acroscope.ingest import fingerprints\nreal, read = fingerprints.of, []\n"
+                "fingerprints.of = lambda f: read.append(str(f)) or real(f)\n"
+                "print(json.dumps({'noted': fingerprints.backfill(), 'read': read}))")
+        r = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        there = self.data / "trash" / self.today / self.S
+        self.assertEqual(sorted(out["read"]), sorted(str(there / "originals" / f"{Path(c).stem}.mov") for c in self.CLIPS))
+        self.assertEqual((out["noted"], self.rows(db)), (3, came))
+        self.assertEqual(db.fingerprints(list(came.values())), dict.fromkeys(came.values(), "have"))
+        self.assertEqual(sorted(p.name for p in there.glob("*.mp4")), sorted(self.CLIPS[:2]))     # the encodes lay beside them
 
 
 if __name__ == "__main__":

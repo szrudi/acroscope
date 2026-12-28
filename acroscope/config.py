@@ -51,6 +51,10 @@ DROP_DIR = DATA_DIR / "drop"
 DROP_URL = os.environ.get("ACROSCOPE_DROP_URL", "").strip().rstrip("/")
 DROP_QUOTA = int(os.environ.get("ACROSCOPE_DROP_QUOTA") or 50 << 30)
 DROP_MIN_FREE = int(os.environ.get("ACROSCOPE_DROP_MIN_FREE") or 5 << 30)
+PREP_MIN_FREE = int(os.environ.get("ACROSCOPE_PREP_MIN_FREE") or 1 << 30)
+# a staged clip prepared before its commit: on unless switched off. Off is what the switch is for, so every value
+# that is not plainly "on" is off: one nobody thought of (`false`, `00`) does not leave the clips on without a word
+PREP_CLIPS = os.environ.get("ACROSCOPE_PREP_CLIPS", "").strip().lower() in ("", "1", "true", "on", "yes")
 
 # Encoding the player relies on (Chrome on Linux has no HEVC): H.264, keyframe every 0.5 s at 60 fps.
 H264_ARGS = ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",

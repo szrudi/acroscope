@@ -2,6 +2,7 @@
 osd-profile (the OSD in the picture, and the profiles it is read with).
 """
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -21,6 +22,8 @@ def cmd_arms(a):
         return out(idx | {"arms": [r | ({"size": nbytes[r["index"]]} if r["index"] in nbytes else {}) for r in idx["arms"]]})
     size = {i: _bytes(n) for i, n in nbytes.items()}
     print(f"{idx['file']}  ({_segment_count(idx['arms'])})")
+    if idx.get("stopped"):           # what ingest left when it gave the decode up: a note, not a decode
+        print(f"  not decoded: its decode was stopped after {idx['stopped']} s; `acroscope arms {shlex.quote(idx['file'])} --force` decodes it whole")
     for r in idx["arms"]:
         if not r.get("frames"):      # a segment without frames is no arm: say why, so missing and unreadable differ (#21)
             print(f"  segment {r['index']:2}  no frames: {r.get('error') or 'empty'}  {size.get(r['index'], '')}".rstrip())

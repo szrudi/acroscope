@@ -10,6 +10,10 @@ The server works a fingerprint out from bytes that are its own: at a drop's comm
 the inbox, and for the clips it held before it kept fingerprints (`backfill`). They are in the database by the batch
 that brought the clip (the `fingerprints` table) and stay there whatever becomes of the clip: one deleted since, its
 bin emptied, still went up.
+
+Always from the clip as it came: never from its encode (one made ahead of the commit neither, `prepare`), nor from
+the rebuild of a recording that never finished. It is not `drop.file_stamp` either, which tells a preparation which
+file on the server's disk it is of without reading it: a fingerprint is of the bytes, the same on the card.
 """
 import hashlib
 import os
@@ -57,9 +61,10 @@ def of(path) -> str:
 
 def backfill() -> int:
     """The fingerprints of the clips held from before the server kept them, from the bytes as each came, wherever
-    those still are: a clip's original, the trash's copy of one too short to keep or unreadable, the original a
-    deleted clip took into the Bin. Housekeeping runs it before it lets anything go. How many were noted: a clip
-    whose bytes are gone stays without, and is looked for again the next time."""
+    those still are: a clip's original, the trash's copy of one too short to keep or unreadable (not of one that
+    was rebuilt: the rebuild lies there), the original a deleted clip took into the Bin, by itself or with its
+    session deleted whole. Housekeeping runs it before it lets anything go. How many were noted: a clip whose bytes
+    are gone stays without, and is looked for again the next time."""
     db = sessions.store()
     noted = 0
     for batch, source, place in db.unprinted():

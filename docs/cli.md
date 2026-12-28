@@ -23,11 +23,12 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `refresh <session>` | Brings a session in line with its folder: the clips in (durations, codecs), gone clips marked missing, the logs of its date attached when the session has none. |
 | `purge <session> [clip] [--days N --yes]` | Removes clips marked missing, with their matches and moments. |
 | `note <session> "<text>" [--clip NNN]` | The note of a session, or of one clip. |
-| `session rename <session> <new>` | Renames a session (the date is its first ten characters). The date must be a real day, here and for `move` and `merge`. |
+| `session rename <session> <new>` | Renames a session (the date is its first ten characters). The date must be a real day, here and for `move` and `merge`. The same name in another case is another name. |
 | `session date <session> <YYYY-MM-DD>` | Changes its date. |
 | `session move <session> <clip> <to-session>` | Moves a clip to another session. |
 | `session merge <session> <into-session>` | Merges one session into another. |
 | `session delete <session> <clip>` | Deletes a clip: the file into `trash/<date>/` for 7 days, its rows kept by [the bin](bin.md). |
+| `session delete-session <session> [--yes]` | Deletes a session whole: its clips, its own logs and its rows into [the bin](bin.md#a-deleted-session) for 7 days. `--yes` when moments or matches go with it. |
 | `transcode <session> [clips...] [--replace]` | H.264 proxies in the cache, or with `--replace` the clips replaced in place. |
 | `import-json [session]` | One-off: the pre-database `session.json` files. |
 
@@ -37,9 +38,11 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 |---|---|
 | `inbox` | The batches in `inbox/` and their status, and what became of them since. A batch a device is still uploading is listed as `uploading`, with what has arrived of it. |
 | `ingest [batch...]` | Consumes batches now (the server does it on its own). See [Ingest](ingest.md). |
+| `prepare <device> <batch> <name>` | Prepares a file a device has staged, ahead of its batch's commit: a log decoded, a clip compressed and its clock read (the server does it on its own, and only there). See [Before the commit](ingest.md#before-the-commit). |
 | `recut <session> <clip>` | Compresses a clip again from its kept original (a cut that took real footage, or a mis-stamped frame rate). Moments and matches move with it; a match across an old cut or on a changed clock is listed under `check`. |
-| `bin` | The clips in `trash/` (deleted, too short, unreadable): their size, why, where they go back and the days left. |
+| `bin` | The clips in `trash/` (deleted, too short, unreadable): their size, why, where they go back and the days left. A session deleted whole is one line, its clips indented under it. |
 | `bin restore <id> [--to <session>]` | Asks one back, and the server brings it in on its next turn. `--now`: here and now, what that turn runs. See [The Bin](bin.md). |
+| `bin restore <session's id> [--to <session>]` | Asks a deleted session back whole. `--to`: under another name, or into a session there is. |
 | `devices` | The devices that may upload through [the drop](drop.md). |
 | `devices add <name>` | Pairs one, and prints its token, once. |
 | `devices revoke <id>` | Stops a device's token; what it had staged goes. |
@@ -49,7 +52,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 
 | Command | What it does |
 |---|---|
-| `arms <bbl>` | Lists the arms (decodes the whole file into the cache once, ~30 s). |
+| `arms <bbl>` | Lists the arms (decodes the whole file into the cache once, ~30 s). `--force` decodes it again: also a log whose decode [ingest stopped](ingest.md#a-log-that-takes-too-long-to-decode). |
 | `fetch-log <bbl> [--to DIR]` | The .bbl as it is, onto this machine (the player's ⤓; for blackbox_decode or Blackbox Explorer). By file name, or a fragment unique among the sessions' logs. |
 | `decode <bbl> <arm> [--csv]` | Caches one arm. `--csv` dumps it like blackbox_decode, for the old scripts. |
 | `attach <session> <bbl>`, `detach <session> <bbl>` | A blackbox file dated another day, added to a session or taken out (detach drops its matches there). |
@@ -107,7 +110,7 @@ More in [Sharing a trick](sharing.md).
 
 | Command | What it does |
 |---|---|
-| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad 2` or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. |
+| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad S` (default 2, and 0 for a moment of 10 s or longer) or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. An update names the share's own moment: another one is refused. |
 | `unshare <token>` | Takes a share down. |
 | `shares [--all]` | The shares that are up; `--all` with the expired and revoked ones. |
 

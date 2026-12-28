@@ -188,6 +188,14 @@ def _templates_stamp() -> str:
     return hashlib.sha1(f"{_derived['names']}|{_derived['fp']}".encode()).hexdigest()[:12]
 
 
+def stamp(fresh: bool = False) -> str:
+    """What a reading is filed under besides its clip: the reader's version and the layouts it read with. `fresh`:
+    of the profiles as they are stored now, as a reading that starts takes them."""
+    if fresh:
+        layouts(fresh=True)
+    return f"v{OSD_VERSION}-{_templates_stamp()}"
+
+
 def _load_templates(layout: str) -> dict[str, list[float]]:
     """A layout's digit templates, rendered from its font when it was derived."""
     return _layout(layout)["tpl"]
@@ -273,7 +281,7 @@ def read_stats(path: Path, runs: list[dict], layout: str) -> list[dict]:
     if not L.get("stats_scan"):
         return [{} for _ in runs]
     st = path.stat()
-    cp = video.cache("osd", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.stats.v{OSD_VERSION}-{_templates_stamp()}.json")
+    cp = video.cache("osd", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.stats.{stamp()}.json")
     cache = json.loads(cp.read_text()) if cp.exists() else {}
     tpl = _load_templates(layout)
     out = []
@@ -390,7 +398,7 @@ def detect_layout(path: Path, fps: float = 0.5, progress=None) -> str:
 
 def _timers_cache(path: Path, fps: float, st=None) -> Path:
     st = st or path.stat()
-    return video.cache("osd", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.{fps:g}.v{OSD_VERSION}-{_templates_stamp()}.json")
+    return video.cache("osd", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.{fps:g}.{stamp()}.json")
 
 
 def carry_reading(was: Path, now: Path, fps: float = 2.0) -> None:

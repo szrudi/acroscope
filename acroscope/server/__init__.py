@@ -549,6 +549,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(b.get("session"), str):
                     return self._json({"error": "session: text expected"}, 400)
                 what["session"] = b["session"]
+                token = parts[2] if len(parts) == 3 and parts[2] != "preview" else None
+                if token is not None:
+                    share.editing(token, **what)                          # an edit of another moment's: refused before a log is decoded for it
                 if what.get("sticks", True):                              # the log decoding: not in this request (30 s with the GIL held)
                     s = sessions.load(what["session"])
                     vid = next((m["video"] for m in s["moments"] if m["id"] == what.get("moment")), what.get("video"))
@@ -559,7 +562,6 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[-1] == "preview":
                     what.pop("expires", None); what.pop("preview", None)
                     return self._json(share.preview(**what))
-                token = parts[2] if len(parts) == 3 else None
                 return self._json(share.publish(expires=what.pop("expires", None) or None, preview_id=what.pop("preview", None), token=token, **what))
             if parts[:2] != ["api", "session"] or len(parts) != 4:
                 return self._json({"error": "not found"}, 404)
@@ -621,6 +623,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts[:2] == ["api", "session"] and len(parts) == 4 and parts[3] == "clip":
                 with _lock:
                     return self._json(edits.delete_clip(parts[2], q["video"]))
+            if parts[:2] == ["api", "session"] and len(parts) == 3:    # the session whole, into the bin
+                with _lock:
+                    return self._json(edits.delete_session(parts[2]))
             if parts[:2] == ["api", "session"] and len(parts) == 4 and parts[3] == "match":
                 with _lock:
                     n = manual.unmatch(parts[2], q["video"], int(q["arm"]) if q.get("arm") else None)

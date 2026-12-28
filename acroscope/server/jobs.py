@@ -2,18 +2,22 @@
 client names sessions, clips and logs, never a path here) runs in a child process, at once or as a job the client
 polls. Decoding and the OSD reader are pure Python for seconds, so they run in a child too, never in a thread that
 would hold the GIL against every request; ffprobe is a subprocess, so a thread is fine. And the background: the data
-dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s, housekeeping once a day. (The OSD
-tab's look, osd_probe, runs its child from the handler's module, beside the request checks it shares with it.)
+dir walked every SCAN_EVERY s, complete inbox batches ingested every INBOX_EVERY s and after them one staged file
+prepared ahead of its commit, housekeeping once a day. (The OSD tab's look, osd_probe, runs its child from the
+handler's module, beside the request checks it shares with it.)
 """
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 
 from .. import ingest
-from ..ingest import trash
+from ..ingest import drop, prepare, trash
 from ..sources import blackbox
 from ..store import sessions
 
@@ -46,13 +50,41 @@ def _background(key: str, fn):
     threading.Thread(target=run, name=key, daemon=True).start()
 
 
-def _cli(*args: str, said: bool = False) -> int:
+def _cli(*args: str, said: bool = False, timeout: float | None = None) -> int:
     """Run an acroscope CLI command in a child process. Decoding is pure Python and would hold the GIL for
     30 s per file inside this server; a child process keeps requests responsive and uses another core. With
-    `said`, what the child says on stderr goes into the server's log. Its exit code."""
+    `said`, what the child says on stderr goes into the server's log. Its exit code. With `timeout`, a child still
+    running after that many seconds is killed, and subprocess.TimeoutExpired raised."""
+    return _run([sys.executable, "-m", "acroscope.cli", *args], said, timeout)
+
+
+def _run(cmd: list[str], said: bool = False, timeout: float | None = None) -> int:
+    """_cli's child. One with a `timeout` runs in a session of its own, so that past its time it is stopped with
+    everything it started: ffmpeg is the child's child, and would go on compressing for nobody. It has a temp folder
+    of its own too, gone when it has: one that is stopped removes nothing it left there (the no-signal analysis
+    keeps its numbers in one). The folder's name is the server's: such paths go into a filter graph."""
     env = dict(os.environ, ACROSCOPE_URL="")      # the child writes the database directly, never through this server
-    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], check=False, stdout=subprocess.DEVNULL,
-                          stderr=None if said else subprocess.DEVNULL, env=env).returncode
+    out = dict(stdout=subprocess.DEVNULL, stderr=None if said else subprocess.DEVNULL, env=env)
+    if timeout is None:
+        return subprocess.run(cmd, check=False, **out).returncode
+    try:
+        tmp = tempfile.mkdtemp(prefix="acroscope-child-")
+    except OSError:                               # no room for it: the child runs with the system's, and says what it finds
+        tmp = None
+    try:
+        p = subprocess.Popen(cmd, start_new_session=True, **dict(out, env=dict(env, TMPDIR=tmp) if tmp else env))
+        try:
+            return p.wait(timeout)
+        except BaseException:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+            raise
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -190,6 +222,7 @@ def first_start() -> None:
         return
     for b in sessions.store().fail_interrupted(INTERRUPTED):
         print(f"ingest {b}: {INTERRUPTED}", flush=True)
+    drop.settle()                                   # what a preparation left that stopped with the server before this one
     if not sessions.store().sessions():
         done = sessions.import_json()
         if done:
@@ -221,9 +254,93 @@ def ingest_pending() -> None:
         _cli("ingest", b, said=True)                # each clip as it goes, and a failure whole: the batch keeps only its last
 
 
+PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
+PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a much longer one would not be done in that
+                                 # time (a flash dump is 16 MB and takes half a minute), and the decoder holds a log
+                                 # in memory
+PREPARE_CLIP_TIMEOUT = 2100      # and a staged clip's preparation, which takes about as long as the clip plays: past
+                                 # the no-signal analysis' own two tries (encode.ANALYSIS_TIMEOUT), which then end by
+                                 # themselves and say why
+_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
+_no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn
+_twice: set[tuple] = set()       # the staged files a child held back though the turn saw room for them: asked twice their size
+_SHORT = {True: "the cache's disk is short of room, no staged log is decoded ahead",
+          False: "the data's disk is short of room, no staged clip is prepared ahead"}
+
+
+def prepare_staged() -> bool:
+    """One staged file that is here whole prepared in a child, before its batch is committed (ingest.prepare: a
+    log decoded, a clip compressed and its clock read): one a turn, so a batch committed meanwhile waits for one
+    file's work at most, and that no longer than PREPARE_TIMEOUT for a log, PREPARE_CLIP_TIMEOUT for a clip. True
+    when a child ran and was not held back: the next file may be waiting, and the loop goes on without its pause.
+
+    A log over PREPARE_MAX is not started on: said once, and ingest decodes it at the commit, as it decodes every
+    log that was not prepared.
+
+    A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
+    a server started later does not try it either; one that left nothing at all is not started again by this
+    server. Ingest does the work anyway. A file is held back while its disk is short of room (the child asks too,
+    and says so by its exit: the disk can fill between the two), and tried when there is room again; a log held
+    back holds no clip back, nor a clip a log: they are on two disks. Whether a file was held back is the child's
+    exit alone: after one that ended well the disk may be short for its own work's sake."""
+    held = set()
+    for f in prepare.waiting():
+        key = (f["device"], f["batch"], f["name"], *f["stamp"])
+        log = drop.is_log(f["name"])
+        if key in _prepared or log in held:
+            continue
+        if log and f["stamp"][1] > PREPARE_MAX:
+            _prepared.add(key)
+            print(f"prepare {f['batch']}/{f['name']}: {f['stamp'][1]} bytes, over the {PREPARE_MAX} a log is decoded ahead up to: left to ingest", flush=True)
+            continue
+        if not prepare.room(f["name"], f["stamp"][1] * (2 if key in _twice else 1)):
+            if log not in _no_room:
+                print(f"prepare: {_SHORT[log]}", flush=True)
+            _no_room.add(log)
+            held.add(log)
+            continue
+        _no_room.discard(log)
+        _prepared.add(key)
+        print(f"prepare {f['batch']}/{f['name']}", flush=True)
+        what, limit = ("the decode", PREPARE_TIMEOUT) if log else ("it", PREPARE_CLIP_TIMEOUT)
+        try:
+            code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=limit)
+            why = f"{what} ended with {code}" if code not in (0, prepare.HELD_BACK, prepare.HELD_BACK_TWICE) else None
+        except subprocess.TimeoutExpired:
+            why = f"{what} took over {limit} s"
+        if why:
+            print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
+            prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
+        elif code:
+            _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
+            if code == prepare.HELD_BACK_TWICE:     # work): held back, not tried, and the loop rests before it looks
+                _twice.add(key)                     # again. A recording is rebuilt before it is compressed, twice the
+            return False                            # clip in all, which only the child finds out: asked that from now on
+        return True                                 # it ended well: tried, whatever room there is after its own work
+    _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
+    return False
+
+
+def inbox_turn() -> bool:
+    """One look at what came in: the complete batches first, then what can be prepared of the ones still arriving,
+    and after a file was prepared the complete batches again: one committed meanwhile does not wait a turn more.
+    Neither's failure stops the other, or the loop. True when a file was prepared: the next may be waiting."""
+    def step(what: str, do):
+        try:
+            return do()
+        except Exception as e:  # noqa: BLE001
+            print(f"{what}: {type(e).__name__}: {e}", flush=True)
+    step("ingest", ingest_pending)
+    if step("prepare", prepare_staged):
+        step("ingest", ingest_pending)
+        return True
+    return False
+
+
 def background_scans():
-    """Every INBOX_EVERY s: ingest complete batches. Every SCAN_EVERY s: walk the data dir. Once a day: originals
-    past retention go, the database is backed up into the data dir."""
+    """Every INBOX_EVERY s: ingest complete batches, prepare one staged file, and the next without that pause for as
+    long as one was prepared. Every SCAN_EVERY s: walk the data dir. Once a day: originals past retention go, the
+    database is backed up into the data dir."""
     def run():
         first_start()
         last_scan, last_day = 0.0, None
@@ -233,13 +350,11 @@ def background_scans():
                 scan_all()
                 print(f"scan done in {time.time() - t:.0f} s", flush=True)
                 last_scan = time.time()
-            try:
-                ingest_pending()
-            except Exception as e:  # noqa: BLE001
-                print(f"ingest: {type(e).__name__}: {e}", flush=True)
+            busy = inbox_turn()
             day = time.strftime("%Y-%m-%d")
             if day != last_day:
                 _cli("housekeeping")
                 last_day = day
-            time.sleep(INBOX_EVERY)
+            if not busy:
+                time.sleep(INBOX_EVERY)
     threading.Thread(target=run, name="scan", daemon=True).start()

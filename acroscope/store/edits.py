@@ -1,11 +1,13 @@
-"""Editing sessions: rename one, change its date, move a clip to another, merge two, delete a clip, purge the clips
-marked missing. The folders under videos/ and the database rows move together.
+"""Editing sessions: rename one, change its date, move a clip to another, merge two, delete a clip or a whole session,
+purge the clips marked missing. The folders under videos/ and the database rows move together.
 """
+import os
 import re
+import secrets
 from pathlib import Path
 
 from . import sessions
-from ..config import CACHE_DIR, DATA_DIR, VIDEOS_DIR
+from ..config import BLACKBOX_DIR, CACHE_DIR, DATA_DIR, VIDEOS_DIR
 from .db import KEEP, now, renote
 
 
@@ -30,8 +32,32 @@ def _mounted() -> None:
         raise ValueError("data dir not mounted (no session folders): nothing is moved")
 
 
+def _itself(old: Path, new: Path) -> bool:
+    """`new` is the folder `old` under another spelling. Where the file system does not tell upper case from lower a
+    folder answers for its name in any case and is listed by the one it was given: no entry is spelled `new`, and
+    what answers for it is `old`."""
+    try:
+        return new.name not in os.listdir(new.parent) and old.samefile(new)
+    except OSError:
+        return False
+
+
+def _respell(old: Path, new: Path) -> None:
+    """The folder `old` gets the spelling `new`, by a name of its own in between: asked for in one step, the system
+    says it is done and leaves the name as it was (the two are one file to it)."""
+    via = old.with_name(f".{new.name}.{secrets.token_hex(4)}")
+    old.rename(via)
+    try:
+        via.rename(new)
+    except BaseException:
+        via.rename(old)
+        raise
+
+
 def _move_dir(old: Path, new: Path) -> None:
     if old.is_dir():
+        if _itself(old, new):
+            return _respell(old, new)
         if new.exists():
             raise ValueError(f"{new} exists")
         new.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +77,9 @@ def _carry_cache(session: str, to: str, file: str | None = None) -> None:
         old, new = CACHE_DIR / kind / session, CACHE_DIR / kind / to
         try:
             if not old.is_dir():
+                continue
+            if file is None and _itself(old, new):
+                _respell(old, new)
                 continue
             if file is None and not new.exists():
                 old.rename(new)
@@ -76,11 +105,12 @@ def rename_session(session: str, new: str, **what) -> dict:
     sessions._check_name(session)
     _mounted()
     check_session(new)
-    if (VIDEOS_DIR / new).exists() or (VIDEOS_DIR.parent / "originals" / new).exists() or sessions.store().exists(new):
+    roots = (VIDEOS_DIR, VIDEOS_DIR.parent / "originals")
+    if any((r / new).exists() and not _itself(r / session, r / new) for r in roots) or sessions.store().exists(new):
         raise ValueError(f"{new} exists")
     moved = []
     try:
-        for root in (VIDEOS_DIR, VIDEOS_DIR.parent / "originals"):
+        for root in roots:
             if (root / session).is_dir():
                 _move_dir(root / session, root / new)
                 moved.append(root)
@@ -200,6 +230,72 @@ def delete_clip(session: str, vid: str) -> dict:
             t.rename(src)
         raise
     return {**out, "trash": went.get("clip") or went.get("original")}
+
+
+def delete_session(session: str) -> dict:
+    """A session goes whole (a test batch, an import under the wrong name, a day of no signal). Into
+    trash/<today>/<session>/: every clip and its original, as a clip deleted by itself goes; under blackbox/ there its
+    logs (one another session has too stays where it is); under rest/ whatever else its folders held. The folders go,
+    since the scan makes a session of one, and its rows leave the database, kept by the Bin while its files are there
+    (`acroscope bin restore` brings it back whole). Every move is checked before one is made, and all are undone when
+    the database refuses. {session, trash, clips, logs, matches, moments}."""
+    if sessions.remote():
+        return sessions.store().delete_session(session)
+    sessions._check_name(session)
+    _mounted()
+    db = sessions.store()
+    if not db.exists(session):
+        raise FileNotFoundError(f"{session}: no such session")
+    if db.running_into(session):
+        raise ValueError(f"{session}: a batch is being brought into it: delete it once the batch is done")
+    s = db.load(session)
+    trash = DATA_DIR / "trash" / now()[:10] / session
+    rel = lambda p: str(p.relative_to(DATA_DIR))
+    folders = {"videos": VIDEOS_DIR / session, "originals": DATA_DIR / "originals" / session}
+    moves, clips, logs, rest = [], {}, {}, []
+    for v in s["videos"]:
+        went = clips.setdefault(v["file"], {})
+        for kind, src in (("clip", folders["videos"] / v["file"]), ("original", DATA_DIR / v["original"] if v.get("original") else None)):
+            if src and src.is_file():
+                moves.append((src, trash / ("originals" if kind == "original" else "") / src.name))
+                went[kind] = rel(moves[-1][1])
+    for b in s["blackbox"]:
+        if (BLACKBOX_DIR / b).is_file() and db.attached_to(b) == [session]:
+            moves.append((BLACKBOX_DIR / b, trash / "blackbox" / b))
+            logs[b] = rel(moves[-1][1])
+    planned = {src for src, _ in moves}
+    for sub, d in folders.items():
+        for p in sorted(d.iterdir()) if d.is_dir() else []:
+            if p in planned:
+                continue
+            if sub == "videos" and p.is_file() and p.suffix.lower() in sessions.VIDEO_EXT:   # a clip the scan has not seen yet
+                moves.append((p, trash / p.name))
+                clips[p.name] = {"clip": rel(moves[-1][1])}
+            else:
+                moves.append((p, trash / "rest" / sub / p.name))
+                rest.append(rel(moves[-1][1]))
+    to = set()
+    for _, t in moves:                                    # a rename onto a file replaces it without a word
+        if t in to or t.exists():
+            raise ValueError(f"{session}: the bin has a {t.name} from today already")
+        to.add(t)
+    moved = []
+    try:
+        for src, t in moves:
+            t.parent.mkdir(parents=True, exist_ok=True)
+            src.rename(t)
+            moved.append((t, src))
+        out = db.bin_session(session, rel(trash), clips, logs, rest)
+    except BaseException:
+        for t, src in reversed(moved):                    # all or nothing: the files back where they were, with their rows
+            t.rename(src)
+        raise
+    for d in folders.values():
+        try:
+            d.rmdir()
+        except OSError:                                   # not there, or a file landed in it meanwhile: that one stays
+            pass
+    return {**out, "trash": rel(trash)}
 
 
 def merge_sessions(session: str, into: str) -> dict:
