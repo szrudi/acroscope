@@ -190,7 +190,7 @@ class PrepareClipTest(_Clips):
                          {"name": "VID0001.mov", "stamp": self.stamp_of(f), "length": 30.0, "repair": None, "kept": [[0.0, 4.0], [9.0, 30.0]],
                           "codec": "h264", "verified": True, "encoded": 25.0, "duration": 25.0, "timescale": None, "osd": f"v{osd.OSD_VERSION}-one"})
         self.assertTrue((folder / rec["clip"]).read_bytes().startswith(b"h264:25.0:EVEN:"))
-        self.assertEqual(self.fresh[:1], [True])                            # the layouts as they are stored when the work starts
+        self.assertEqual(self.fresh[:1], [True])                            # the layouts as they are stored, not as this process last saw them
         self.assertEqual(self.tree(self.cache / "prep"), [])                # a clip's is on the data's disk
         self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", f"VID0001.mov/{rec['clip']}", "VID0001.mov/prep.json"])
         # the staged file is only read, and nothing of the library is touched
@@ -357,6 +357,25 @@ class PrepareClipTest(_Clips):
             self.assertEqual((self.tree(self.data / "prep"), os.lstat(f).st_nlink), ([], 1))
             self.assertEqual([x["name"] for x in prepare.waiting()], ["VID0001.mov"])
             self.assertIn("No space left", prepare.prepare(DEV, B, "VID0001.mov")["error"])   # with room, ffmpeg's failure is the clip's
+
+    def test_the_record_names_the_layouts_the_clock_was_read_with(self):
+        """A reading takes the profiles as they are stored when it starts, after the minutes of the encode, and is
+        filed under those. They are the record's: not the ones of when the work began, nor the ones stored by the
+        time it ended. Ingest takes the clip only while the layouts are still those."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        stood_in = clock.fix_clock
+
+        def reading(path, kept, log=print, progress=None):
+            k = stood_in(path, kept, log, progress)
+            self.stamp = "three"                                            # a profile saved while the OSD was being read
+            return k
+        self.during = lambda src: setattr(self, "stamp", "two")             # and one saved while the clip was compressed
+        with mock.patch.object(clock, "fix_clock", reading):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual(rec["osd"], f"v{osd.OSD_VERSION}-two")
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))   # stored now: "three"
+        self.stamp = "two"
+        self.assertEqual(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out")["clip"], self.data / "out" / rec["clip"])
 
     def test_a_reading_that_cannot_be_carried_over_costs_only_the_reading(self):
         """The reading is filed under where the encode was made and carried over to where it is kept. That saves

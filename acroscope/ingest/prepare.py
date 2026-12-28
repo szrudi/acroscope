@@ -101,7 +101,7 @@ def waiting() -> list[dict]:
 def _clip(own: Path, name: str, work: Path, said) -> dict:
     """A clip's part of its record: what ingest would find of it and make of it. {broken}: it cannot be read;
     {length, repair}: what it is, and for one that is kept (ingest.SHORT_CLIP) its encode in `work` and what
-    ingest._encoded says of it, with the OSD layouts its clock was read with. The rebuild of a recording that never
+    ingest._encoded says of it, with its size and the OSD layouts its clock was read with. The rebuild of a recording that never
     finished is not kept: its encode is, and a short one's is a second's work for ingest."""
     rebuilt = work / f"rebuilt{own.suffix}"
     try:
@@ -111,8 +111,14 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
         if seen["length"] < ingest.SHORT_CLIP:
             return seen
         clip = work / f"{secrets.token_hex(4)}.mp4"                     # a name of its own: its reading is filed under it
-        made = {"osd": osd.stamp(fresh=True)} | ingest._encoded(rebuilt if seen["repair"] else own, clip, said)
-        return seen | {"clip": clip.name, "size": clip.stat().st_size} | made     # its size: what `take` knows a whole encode by
+        read_with = []
+
+        def clocking() -> None:
+            """Asked as the clock's reading starts, minutes after the work began: the layouts as they are stored
+            then are the ones it is read with and filed under, and the record's."""
+            read_with.append(osd.stamp(fresh=True))
+        made = ingest._encoded(rebuilt if seen["repair"] else own, clip, said, clocking=clocking)
+        return seen | {"clip": clip.name, "size": clip.stat().st_size, "osd": read_with[0]} | made   # its size: what `take` knows a whole encode by
     finally:
         rebuilt.unlink(missing_ok=True)
 
