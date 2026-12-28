@@ -602,6 +602,15 @@ class Db:
                            [(session, f, i) for i, f in enumerate(files)])
         self._touch(session)
 
+    def set_blackbox_if_there(self, session: str, files: list[str]) -> bool:
+        """The session's logs, when the session is still there. A probe that outlived a rename or a merge has the
+        old name: it must not make a session of it again. The look and the write are one transaction."""
+        with self._whole():
+            if not self.exists(session):
+                return False
+            self.set_blackbox(session, files)
+            return True
+
     def attach(self, session: str, bbl: str) -> list[str]:
         self.c.execute("DELETE FROM detached WHERE session = ? AND file = ?", (session, bbl))
         files = self._blackbox(session)
