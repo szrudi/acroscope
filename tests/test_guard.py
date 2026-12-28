@@ -506,7 +506,15 @@ class TokenTest(unittest.TestCase):
         self.s.ask("GET", f"/api/sessions?token={TOKEN}x")
         self.s.ask("POST", "/login", {"Content-Type": "application/x-www-form-urlencoded"}, f"token={TOKEN}x".encode())
         self.s.ask("POST", "/api/session/nowhere/moment", bearer(), b"{}")
+        for pad in range(250, 300, 7):                                   # a long line is cut short in the log: not in the middle of the token
+            self.s.ask("GET", "/api/sessions?" + "x" * pad + TOKEN + "&" + "y" * pad + urllib.parse.quote(TOKEN[::-1] + "/" + TOKEN, safe=""))
+        spelled = "".join(f"%{ord(c):02X}" for c in TOKEN)                # nor spelled out in an address's own way
+        self.s.ask("GET", "/api/sessions?t=" + spelled)
         said = self.s.said()
+        self.assertIn("x" * 250, said)
+        self.assertIn("/api/sessions?t=", said)
+        for part in (TOKEN[:8], TOKEN[-8:], spelled[:12]):
+            self.assertNotIn(part, said)
         self.assertIn("404", said)                                      # it does log what it refuses
         self.assertIn(" 401 ", said)
         self.assertNotIn(TOKEN, said)

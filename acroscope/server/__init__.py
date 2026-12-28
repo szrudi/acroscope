@@ -170,13 +170,25 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
     def log_message(self, fmt, *args):
-        # by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged. Never the
-        # token: a client that put it into an address (where it does not count) would have it written down here
-        args = [a[:300] + "..." if isinstance(a, str) and len(a) > 300 else a for a in args]
+        # Never the token: a client that put it into an address (where it does not count) would have it written
+        # down here, as it is or spelled in %XX. Taken out before the line is cut, so that no part of it is left
+        # at the cut. And by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged
         if TOKEN:
-            for secret in (TOKEN, quote(TOKEN, safe=""), guard.cookie_for(TOKEN)):
-                args = [a.replace(secret, "[the token]") if isinstance(a, str) else a for a in args]
+            args = [self._without_the_token(a) if isinstance(a, str) else a for a in args]
+        args = [a[:300] + "..." if isinstance(a, str) and len(a) > 300 else a for a in args]
         super().log_message(fmt, *args)
+
+    @staticmethod
+    def _without_the_token(line: str) -> str:
+        held = (TOKEN, guard.cookie_for(TOKEN))
+        for secret in held:
+            line = line.replace(secret, "[the token]")
+        plain = unquote(line)
+        if any(secret in plain for secret in held):
+            line = plain
+            for secret in held:
+                line = line.replace(secret, "[the token]")
+        return line
 
     # ---- helpers
     def _json(self, obj, code=200, close=False, headers: dict | None = None):
