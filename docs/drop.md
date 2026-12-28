@@ -97,6 +97,10 @@ The commit's time is kept on the batch as `committed_at`:
   writes its own.
 - A device is not told it.
 
+A staged log that is here whole is decoded before the commit, in the server's own turn and never in a request:
+see [Before the commit](ingest.md#before-the-commit). The staged file is only read, and what was decoded is kept in
+the cache, not in the staging.
+
 ## What a device may do
 
 A device is trusted like the push user, no further:
@@ -109,6 +113,9 @@ A device is trusted like the push user, no further:
   room kept free.
 - **The counts**: a file is at most 4 GiB (the largest a FAT32 card holds), a batch at most 500 files, and a device
   has at most 20 batches staged at a time.
+- **A log that is here whole is decoded before any commit**, onto the cache's disk, which the quota does not
+  count. That is bounded on its own: one log a turn, a time limit, a ceiling on the log's size, a floor of free
+  room ([Before the commit](ingest.md#before-the-commit)).
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
 

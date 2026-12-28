@@ -16,6 +16,10 @@ database already has is refused.
 
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
+A staged file that is here whole can be prepared before its batch is committed (#112, `prepare`): `whole_files` says
+which, each with its stamp (`file_stamp`: which file on disk it is), and what is prepared sits in the
+cache under prep/<device>/<batch>/<name>/, where it goes when its file, its batch or its device goes here.
+
 What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
 staged batch is listed to a device: it hears of the batches it handed in, and of the staging only the total held
 against the quota (`usage`).
@@ -25,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -149,6 +154,85 @@ def _arrived(d: Path, name: str) -> int:
         return os.lstat(d / "files" / name).st_size
     except FileNotFoundError:
         return 0
+
+
+def file_stamp(f: Path) -> list[int] | None:
+    """What tells a file's bytes from any other's without reading them: which file it is, how long, when last
+    written. A staged file that is whole cannot change (a piece past its end is refused): it can only be taken back
+    and declared again, and that is another file. A rename keeps all three, and so does a link: the commit, ingest's
+    move to its own side and the name a log is given in blackbox/ leave a file what it was. None for what is no plain
+    file.
+
+    It rests on the file system: a file sent again is told apart when its inode is another one or its time of
+    writing differs. A freed inode is handed straight back as a rule (ext4 does), so there the time of writing
+    tells; a file system that keeps its times to the second as well could give two files of one length the same
+    three."""
+    st = os.lstat(f)
+    return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
+
+
+def whole_files() -> list[dict]:
+    """The staged logs that are here whole, with no piece arriving on them: what can be prepared before the commit.
+    [{device, batch, name, stamp}], the lowest batch id first (its device's word for when the batch began)."""
+    out = []
+    with _meta:
+        for d, lengths in _all_staged().items():
+            for name, n in lengths.items():
+                f = d / "files" / name
+                if not name.lower().endswith(".bbl") or f in _busy:
+                    continue
+                try:
+                    stamp = file_stamp(f)
+                except OSError:
+                    continue
+                if stamp and stamp[1] == n:
+                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "stamp": stamp})
+    return sorted(out, key=lambda f: (f["batch"], f["device"], f["name"]))
+
+
+def staged_file(device: str, batch: str, name: str) -> tuple[Path, int | None]:
+    """Where a staged file is, and the length it was declared with (None: not declared)."""
+    d, name = _stage(device, batch), name_ok(name)
+    return d / "files" / name, _lengths(d).get(name)
+
+
+def prep(device: str, batch: str, name: str | None = None) -> Path:
+    """Where what is prepared for a staged batch, or for one file of it, is kept: in the cache, which is where a
+    log's arms end up. By the device too: two devices may stage a batch under one id."""
+    d = CACHE_DIR / "prep" / device_ok(device) / batch_ok(batch)
+    return d if name is None else d / name_ok(name)
+
+
+def unprepare(device: str, batch: str, name: str | None = None) -> None:
+    """What was prepared for a batch, or for one file of it, gone; the folders above it with their last. With the
+    file's goes what a preparation of it that was cut short left beside it (prepare's work folders, named after
+    the file)."""
+    d = prep(device, batch, name)
+    shutil.rmtree(d, ignore_errors=True)
+    if name is not None:
+        work = re.compile(re.escape(f".{name}.") + "[a-z0-9_]{8}")       # tempfile's own eight after the name
+        for left in _listed(d.parent):
+            if work.fullmatch(left.name):
+                shutil.rmtree(left, ignore_errors=True)
+    _prune(d.parent)
+
+
+def _listed(d: Path) -> list[Path]:
+    """What a folder holds; nothing when it is no folder, or went while this looked."""
+    try:
+        return sorted(d.iterdir())
+    except OSError:
+        return []
+
+
+def _prune(d: Path) -> None:
+    """The prep folders from `d` up that hold nothing any more."""
+    while d != CACHE_DIR:
+        try:
+            d.rmdir()
+        except OSError:
+            return
+        d = d.parent
 
 
 def _free() -> int:
@@ -362,8 +446,10 @@ def terminate(device: str, batch: str, name: str) -> None:
         del lengths[name]
         if lengths:
             _save_lengths(d, lengths)
+            unprepare(device, batch, name)
         else:
             _clear(d)
+            unprepare(device, batch)
 
 
 def _clear(d: Path) -> None:
@@ -516,7 +602,32 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
             _clear(d)
             gone.append(f"{d.parent.name}/{d.name}")
             log(f"staged batch dropped: {gone[-1]}")
+    _sweep()
     return gone
+
+
+def _sweep() -> None:
+    """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
+    whose ingest failed before it got to its logs and that was removed since, one a crash left.
+
+    Only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders are gone into: a link
+    is never followed (a listing of one is its target's), and what is named otherwise is not known to be this
+    one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
+    for dev in _listed(CACHE_DIR / "prep"):
+        if not DEVICE_RE.fullmatch(dev.name) or dev.is_symlink() or not dev.is_dir():
+            continue
+        for b in _listed(dev):
+            # the staging first: a commit moves a batch into the inbox before its staging goes
+            if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
+                continue
+            if b.is_dir() and not b.is_symlink():
+                shutil.rmtree(b, ignore_errors=True)
+            else:
+                try:
+                    b.unlink()
+                except OSError:
+                    pass
+        _prune(dev)
 
 
 def forget(device: str) -> None:
@@ -533,6 +644,7 @@ def forget(device: str) -> None:
             arriving = [stop for f, stop in _busy.items() if root in f.parents]
             if not arriving or time.monotonic() >= patience:
                 shutil.rmtree(root, ignore_errors=True)
+                shutil.rmtree(CACHE_DIR / "prep" / device, ignore_errors=True)
                 return
             for stop in arriving:
                 try:

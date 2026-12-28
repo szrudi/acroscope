@@ -104,7 +104,8 @@ acroscope/
   ingest/    1. a batch from inbox/ to numbered clips and attached logs: intake (the inbox's
              rules), encode (the static cut), clock (re-timing), recut; drop (a device's batch
              staged and handed to the inbox); trash (the Bin: what is in trash/, and bringing a
-             clip back)
+             clip back); repair (an unfinished recording rebuilt); prepare (a staged log decoded
+             before its batch's commit)
   match/     2. which arm is in which clip: pairing, planner (the session in one alignment),
              automatch, manual
   analyse/   3. what happened in an arm: metrics, lanes (the player's strip and sticks), events;

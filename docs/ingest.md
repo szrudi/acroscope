@@ -210,6 +210,85 @@ A cut inside an arm or one DVR stall is not a fast clock, and a clip whose OSD c
 
 How automatch works is in [Matching clips to arms](matching.md).
 
+## Before the commit
+
+A batch a device sends through [the drop](drop.md) is ingested at its commit, as ever. What ingest does to one file
+that needs neither the session, a number nor the rest of the batch can be done while the batch is still arriving.
+So far that is one thing:
+
+- **A log is decoded as soon as it is here whole.** The server's turn (every 20 s, after the batches that are
+  complete) takes one whole staged log nothing was prepared for and decodes its arms in a child, one log a turn.
+- The turn takes the log of the lowest batch id first. An id begins with the time its device gave it: that is the
+  device's word for when the batch began, not when it arrived.
+- The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
+  are of: the file's stamp, which is the file itself (its inode), its length and when it was last written.
+- At the commit nothing changes for them. When ingest has given the log its name in `blackbox/` and recorded it
+  ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the stamp is
+  the same: a rename keeps all three, and so does a link) and the log kept its name. The batch's log line says
+  `decoded ahead`, and no decode runs.
+- Anything else is decoded as ever: a log sent again since, one filed under another name because `blackbox/` held
+  another by that name, arms of another decoder version, a preparation that failed or was cut short.
+- A dump that `blackbox/` holds already, byte for byte, is the log that is kept. That is another file than the one
+  prepared, so its own arms stay and the prepared ones go.
+- A log a run stopped on is taken by the retry, and what was prepared of it is still there for that.
+- The cache's own index for a log's name counts first, prepared or not: where the cache already has one, nothing
+  replaces it.
+- A commit that comes while a log is being decoded moves the file away under the decoder. That decode is thrown
+  away, and ingest decodes the log.
+- After a log was decoded, the turn looks for complete batches again: one committed meanwhile does not wait 20 s
+  more.
+
+What was prepared is a cache and nothing more:
+
+- No row is written, nothing in the library is touched, and the staged file is only read.
+- The log's record is written before the prepared arms are looked for. Whatever goes wrong with taking or clearing
+  them is a line in the batch's log, and the batch goes on as without them.
+- A batch's record, its index and its arms come out the same with or without it.
+- There are two differences, both in the cache's own folder and neither in a record.
+- Arms that are taken replace what an earlier decode that was cut short left in the slot. A decode writes over it
+  and leaves the rest.
+- Two logs of one batch whose names differ only in their ending's case (`X.BBL`, `X.bbl`) share a slot of the arms
+  cache. Without preparing it holds the arms of the one ingest decodes first; with only the other prepared, that
+  one's.
+- It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
+  at ingest once the batch's logs are filed. The daily housekeeping removes what is left for a batch that is neither
+  staged nor in the inbox.
+- A pushed batch (the laptop's) has nothing prepared: the inbox is the push user's ground.
+
+What bounds it:
+
+- **Time.** A decode may take 5 minutes (`server.jobs.PREPARE_TIMEOUT`). The turn waits for it, and so does every
+  batch, so a child still running then is stopped.
+- **One try.** A decode that failed, was stopped or ended badly is noted in the file's `prep.json`, and that file
+  is not tried again, also not by a server started later. A child that left nothing at all is not started again by
+  the same server. Ingest decodes the log in every one of these cases.
+- **Room.** What is decoded of a log is some four times its size, on the cache's disk, which the drop's quota does
+  not see. Nothing is prepared while that disk has less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB). The server's
+  log says so, once, when it holds a log back for that. The log is prepared when there is room again.
+- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back.
+  Nothing is noted with the file, and the turn starts it again.
+- A disk that fills under the decode is held back the same way: what was written goes, and the exit is the same.
+- **Size.** A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead. At the decoder's rate (a 16 MB
+  flash dump takes half a minute) a much longer one would not be done within the 5 minutes: it would hold the turn
+  for them and be thrown away. The server's log says so once, and ingest decodes the log at the commit.
+- **Memory.** The decoder holds a whole log in memory, so the ceiling on a log's size bounds that as well.
+- The command run by hand has no ceiling: the ceiling is there for the turn's time.
+
+What it rests on:
+
+- The stamp tells two files apart by the file system's own word: another inode, or another time of writing.
+- A freed inode is handed straight back as a rule (ext4 does), so for a file taken back and sent again it is the
+  time of writing that tells.
+- A file system that keeps its times to the second as well could give two files of one length the same stamp.
+- The cache is readable through `GET /api/file` by exact path, like the rest of it. So are a staged log's arms once
+  they are prepared, before its commit.
+
+`acroscope prepare <device> <batch> <name>` is the child the turn runs.
+
+- In the server's log a log's preparation is one line when it starts, and one more when it failed, was stopped or
+  was held back for room.
+- Run by hand on a terminal, the command says each arm as it decodes it.
+
 ## When a batch fails
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.

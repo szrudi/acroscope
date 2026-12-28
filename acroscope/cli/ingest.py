@@ -1,11 +1,11 @@
-"""Phase 1's commands: inbox, ingest, recut, and the devices that may hand a batch in through the drop.
+"""Phase 1's commands: inbox, ingest, prepare, recut, and the devices that may hand a batch in through the drop.
 """
 import math
 import sys
 from datetime import datetime
 
 from .. import ingest
-from ..ingest import recut, trash
+from ..ingest import prepare, recut, trash
 from ..store import sessions
 from .common import _session, out
 
@@ -72,6 +72,24 @@ def cmd_ingest(a):
             failed += 1
     if failed:
         sys.exit(1)
+
+
+def cmd_prepare(a):
+    if sessions.remote():
+        sys.exit("prepare runs where the data is: on the server (unset ACROSCOPE_URL there)")
+    # each arm as it is decoded only for someone at a terminal: the server's child has the server's log for its
+    # stderr, and how many segments a staged file has is its device's to choose. There it says what failed, once.
+    progress = (lambda m: print(m, file=sys.stderr)) if sys.stderr.isatty() else None
+    try:
+        rec = prepare.prepare(a.device, a.batch, a.name, progress=progress)
+    except prepare.NoRoom:                   # by its exit to the server's turn, which starts it again; in words to its log
+        held = "the cache's disk is short of room"
+        print(f"prepare {a.batch}/{a.name}: held back, {held}", file=sys.stderr)
+        out({"batch": a.batch, "name": a.name, "prepared": False, "held": held})
+        sys.exit(prepare.HELD_BACK)
+    if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
+        print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)
+    out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))
 
 
 def cmd_devices(a):
@@ -145,6 +163,8 @@ def add(sp) -> None:
     p = sp.add_parser("inbox", help="the batches in inbox/ and their status"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_inbox)
     p = sp.add_parser("ingest", help="consume inbox batches now (all pending ones, or the named ones); the server does this on its own")
     p.add_argument("batches", nargs="*"); p.set_defaults(f=cmd_ingest)
+    p = sp.add_parser("prepare", help="decode a log a device has staged, ahead of its batch's commit; the server does this on its own")
+    p.add_argument("device"); p.add_argument("batch"); p.add_argument("name"); p.set_defaults(f=cmd_prepare)
     p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> asks one back, "
                                   "and the server brings it in on its next turn")
     p.add_argument("action", nargs="?", choices=["restore"]); p.add_argument("item", nargs="?")
