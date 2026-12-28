@@ -54,8 +54,8 @@ HELD_BACK = 75       # the exit of a `prepare` child that was held back for room
 
 
 class NoRoom(Exception):
-    """The file's disk is short of the room its preparation needs: nothing was prepared, and that says nothing of the
-    file."""
+    """The file's disk is short of the room its preparation needs, or filled under the work: nothing was prepared,
+    and that says nothing of the file."""
 
 
 def room(name: str, size: int) -> bool:
@@ -118,10 +118,19 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     """One staged file prepared ahead of its batch's commit: its record, or None when there is nothing to prepare
-    (not here whole, no log or clip), the file was taken back or sent again meanwhile, or the disk filled under the
-    work. The record and what was made appear under the file's name together, in one rename, once the file was seen
-    to be the one that was staged or handed in: a preparation cut short is none. NoRoom when its disk is short of
-    room before the work starts. `progress` hears what the work says of itself."""
+    (not here whole, no log or clip) or the file was taken back or sent again meanwhile. The record and what was
+    made appear under the file's name together, in one rename, once the file was seen to be the one that was
+    staged or handed in: a preparation cut short is none. NoRoom when its disk is short of room before the work
+    starts, or fills under it: nothing is left then. `progress` hears what the work says of itself."""
+    try:
+        return _prepare(device, batch, name, progress)
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise NoRoom(name) from e
+        raise
+
+
+def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
     src, declared = drop.staged_file(device, batch, name)
     folder = drop.prep(device, batch, name)
     log = drop.is_log(name)
@@ -136,12 +145,12 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     # this run's own, so no two ever write the same files; beside where it ends up (one rename away, on one disk) and
     # named after its file, so what a run that was killed left can go with the file (drop.unprepare)
     for again in (True, False):
-        folder.parent.mkdir(parents=True, exist_ok=True)
         try:
+            folder.parent.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
             break
-        except FileNotFoundError:           # the batch's folder went between the two (drop._prune, as another file
-            if not again:                   # of the batch was taken back): made again, once
+        except FileNotFoundError:           # a folder above went as it was made or between the two (drop._prune, as
+            if not again:                   # another file of the batch was taken back): made again, once
                 raise
     try:
         rec = _made(stamp, name) | {"name": name}
@@ -156,7 +165,7 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
                 rec |= _clip(own, name, work, progress or (lambda m: None))
         except Exception as e:  # noqa: BLE001  (not a file this can prepare, or not now: ingest will say what it finds)
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-                return None                 # the disk filled under it: nothing of the file's, and nothing is noted
+                raise                       # the disk filled under it: nothing of the file's, and nothing is noted
             rec["error"] = f"{type(e).__name__}: {e}".replace(str(src), name).replace(str(own), name)[:200]
         finally:
             own.unlink(missing_ok=True)

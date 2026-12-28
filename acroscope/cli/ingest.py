@@ -82,8 +82,10 @@ def cmd_prepare(a):
     progress = (lambda m: print(m, file=sys.stderr)) if sys.stderr.isatty() else None
     try:
         rec = prepare.prepare(a.device, a.batch, a.name, progress=progress)
-    except prepare.NoRoom:
-        out({"batch": a.batch, "name": a.name, "prepared": False, "held": "its disk is short of room"})
+    except prepare.NoRoom:                   # by its exit to the server's turn, which starts it again; in words to its log
+        held = "its disk is short of room"
+        print(f"prepare {a.batch}/{a.name}: held back, {held}", file=sys.stderr)
+        out({"batch": a.batch, "name": a.name, "prepared": False, "held": held})
         sys.exit(prepare.HELD_BACK)
     if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
         print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)

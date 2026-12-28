@@ -657,13 +657,13 @@ def _sweep() -> None:
     one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
     for root in _roots():
         for dev in _listed(root):
-            if not DEVICE_RE.fullmatch(dev.name) or not dev.is_dir(follow_symlinks=False):
+            if not DEVICE_RE.fullmatch(dev.name) or dev.is_symlink() or not dev.is_dir():
                 continue
             for b in _listed(dev):
                 # the staging first: a commit moves a batch into the inbox before its staging goes
                 if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
                     continue
-                if b.is_dir(follow_symlinks=False):
+                if b.is_dir() and not b.is_symlink():
                     shutil.rmtree(b, ignore_errors=True)
                 else:
                     try:

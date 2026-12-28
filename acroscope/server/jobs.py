@@ -243,8 +243,9 @@ def ingest_pending() -> None:
 
 
 PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
-PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a longer one would not be done in that time (a
-                                 # flash dump is 16 MB and takes half a minute), and the decoder holds a log in memory
+PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a much longer one would not be done in that
+                                 # time (a flash dump is 16 MB and takes half a minute), and the decoder holds a log
+                                 # in memory
 PREPARE_CLIP_TIMEOUT = 1800      # and a staged clip's preparation, which takes about as long as the clip plays
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn

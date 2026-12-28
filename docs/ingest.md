@@ -284,8 +284,9 @@ What bounds it:
   again. A log held back holds no clip back, nor a clip a log.
 - A clip held back holds back the clips after it, a smaller one too: what is prepared takes room the upload may
   need.
-- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back. A disk
-  that fills in the middle of the work leaves nothing. Neither is noted with the file.
+- **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back.
+  Nothing is noted with the file, and the turn starts it again.
+- A disk that fills under the work is held back the same way: what was written goes, and the exit is the same.
 - **A log's size.** A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead. At the decoder's rate (a
   16 MB flash dump takes half a minute) a much longer one would not be done within the 5 minutes: it would hold the
   turn for them and be thrown away. The server's log says so once, and ingest decodes the log at the commit.
@@ -310,7 +311,8 @@ What it rests on:
 
 `acroscope prepare <device> <batch> <name>` is the child the turn runs.
 
-- In the server's log a file's preparation is one line when it starts, and one more when it failed or was stopped.
+- In the server's log a file's preparation is one line when it starts, and one more when it failed, was stopped or
+  was held back for room.
 - Run by hand on a terminal, the command says what the work says of itself: each arm of a log as it is decoded, a
   clip's steps.
 
