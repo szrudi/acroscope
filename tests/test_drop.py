@@ -1429,6 +1429,22 @@ class KnownTest(_Drop):
         self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
         self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
 
+    def test_a_commit_under_an_id_ingest_took_from_changes_nothing_that_is_had(self):
+        """A batch whose last write failed once its folder had left the inbox, tried again by its device, is pending
+        with no folder: to that device its id reads as free (_taken). A commit under it puts no other file's
+        fingerprint under a name the batch took in: ingest takes no clip twice, so the batch would end done and
+        the server would say it has a clip it never took."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        shutil.rmtree(self.inbox / B)                                        # ingest took the clip in, and its folder went
+        self.db.add_batch_clip(B, "VID00001.mov", "c0123456789.mp4", "2026-10-11-park")
+        self.db.set_batch(B, status="pending")                               # failed on its last write, then tried again
+        self.put("VID00001.mov", self.OTHER_CLIP)                            # another recording under the name
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(self.OTHER_CLIP)}})
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
+        self.db.set_batch(B, status="done")                                  # ingest: nothing to take under a name it has noted
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [fp(CLIP)], "arriving": []})
+
     def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
         """The clips are read before the commit changes anything: what it would have left out is still staged, and
         nothing says the batch is complete."""

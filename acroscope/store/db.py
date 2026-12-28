@@ -1231,16 +1231,21 @@ class Db:
 
     def set_fingerprints(self, batch: str, prints: dict[str, str]) -> None:
         """What a batch brings as its commit names it, {source: fingerprint}, in place of what a commit before it
-        noted: one cut short before the batch moved, since when the device took a clip out. In one transaction."""
-        self.c.execute("BEGIN IMMEDIATE")
-        try:
-            self.c.execute("DELETE FROM fingerprints WHERE batch = ?", (batch,))
-            self.c.executemany("INSERT INTO fingerprints (batch, source, fingerprint) VALUES (?, ?, ?)",
-                               [(batch, source, fingerprint) for source, fingerprint in prints.items()])
-            self.c.execute("COMMIT")
-        except BaseException:
-            self.c.execute("ROLLBACK")
-            raise
+        noted: one cut short before the batch moved, since when the device took a clip out. Never in place of what
+        is noted of a clip the batch took in (batch_clips), nor under the name of one: ingest takes no clip twice,
+        so a file committed under that name since is not the batch's, and a done batch would be said to have it.
+        In one transaction."""
+        with self._whole():
+            self.forget_fingerprints(batch)
+            self.c.executemany("INSERT INTO fingerprints (batch, source, fingerprint) SELECT ?, ?, ? WHERE NOT EXISTS "
+                               "(SELECT 1 FROM batch_clips WHERE batch = ? AND source = ?)",
+                               [(batch, source, fingerprint, batch, source) for source, fingerprint in prints.items()])
+
+    def forget_fingerprints(self, batch: str) -> None:
+        """What is noted of a batch's clips that it has not taken in, gone: what a commit noted of a batch it never
+        moved into the inbox. What is noted of a clip the batch took in (batch_clips) stays, as it does for good."""
+        self.c.execute("DELETE FROM fingerprints WHERE batch = ? AND NOT EXISTS (SELECT 1 FROM batch_clips bc "
+                       "WHERE bc.batch = fingerprints.batch AND bc.source = fingerprints.source)", (batch,))
 
     def fingerprints(self, asked) -> dict[str, str]:
         """Of the fingerprints `asked`, the ones noted: 'have' for a clip a batch that is done took in, and for one

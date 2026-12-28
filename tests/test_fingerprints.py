@@ -169,6 +169,23 @@ class NotedTest(_Store):
         db.set_fingerprints("b1", {"VID0002.mov": self.B})                   # committed again, without the first clip
         self.assertEqual(self.rows(), {("b1", "VID0002.mov"): self.B, ("b2", "VID0001.mov"): self.C})
 
+    def test_a_commit_leaves_what_is_noted_of_a_clip_the_batch_took_in(self):
+        """A batch's id committed again after ingest took a clip of it (its last write failed and its device tried
+        it again: pending with no folder in the inbox, so the id reads as free to that device). Ingest takes no
+        clip twice, so the file now under that name stays where it is and the batch ends done: its fingerprint
+        under the batch's note of the clip it did take would be `have` of a clip the server never took in."""
+        db, D = self.db, "d" * 64
+        db.set_batch("b1", status="pending")
+        db.note_fingerprint("b1", "VID0001.mov", self.A)
+        db.add_batch_clip("b1", "VID0001.mov", "c000000001.mp4", S)          # taken in and filed
+        db.add_batch_clip("b1", "VID0003.mov", "", S, trash=f"trash/2026-10-12/{S}/short/VID0003.mov", length=3.0)   # taken in before fingerprints were kept
+        db.set_fingerprints("b1", {"VID0001.mov": self.B, "VID0002.mov": self.C, "VID0003.mov": D})
+        self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.A, ("b1", "VID0002.mov"): self.C})
+        db.set_batch("b1", status="done")                                    # with nothing to take under a name it has noted
+        self.assertEqual(db.fingerprints([self.A, self.B, self.C, D]), {self.A: "have"})
+        db.set_fingerprints("b1", {})                                        # nor does a commit that names it no more take it out
+        self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.A})
+
     def test_many_are_asked_at_once(self):
         db = self.db
         asked = [f"{i:064x}" for i in range(1300)]

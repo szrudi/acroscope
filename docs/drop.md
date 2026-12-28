@@ -140,6 +140,9 @@ What `have` means:
 - **Only what ingest took in.** A done batch has the clips its record names. One a failed run left behind, and that
   never came through, is not `have`.
 - **A failed batch has nothing yet**: its clips stay `arriving` until a retry is done with it.
+- **A commit changes nothing of a clip its batch took in.** Should one come under a batch's id again, what is noted
+  of a clip ingest took in stays, and no other file gets a fingerprint under that clip's name: ingest takes no clip
+  twice.
 
 What `arriving` means:
 
