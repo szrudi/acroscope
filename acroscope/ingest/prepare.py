@@ -44,7 +44,7 @@ from pathlib import Path
 
 from . import clock, drop, encode, intake
 from .. import ingest
-from ..config import H264_ARGS, PREP_CLIPS, PREP_MIN_FREE
+from ..config import PREP_CLIPS, PREP_MIN_FREE
 from ..sources import blackbox, osd
 
 
@@ -78,7 +78,7 @@ def _made(stamp: list, name: str) -> dict:
     if drop.is_log(name):
         return {"v": VERSION, "index": blackbox.INDEX_VERSION, "stamp": stamp}
     return {"v": VERSION, "stamp": stamp,
-            "how": [encode.RATE, encode.THRESHOLD, encode.CHANGE, encode.MIN_GAP, encode.PAD, *H264_ARGS, clock.CLOCK_TOL, clock.CLOCK_EVEN]}
+            "how": [encode.RATE, encode.THRESHOLD, encode.CHANGE, encode.MIN_GAP, encode.PAD, *encode.H264_ARGS, clock.CLOCK_TOL, clock.CLOCK_EVEN]}
 
 
 def _record(folder: Path) -> dict | None:
