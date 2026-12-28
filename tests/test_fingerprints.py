@@ -411,18 +411,26 @@ class AheadTest(_Clips):
 
     def test_a_clip_a_run_took_and_did_not_note_is_noted_by_the_retry(self):
         """A run that stops between taking a clip out of the inbox and noting it leaves the clip as it came on the
-        server's side: the retry notes it then."""
-        d = self.inbox / "pushed"
-        d.mkdir(parents=True)
-        (d / "VID0001.mov").write_bytes(clip("GOOD"))
-        (d / ".done").write_text("")
-        came = fingerprints.of(d / "VID0001.mov")
-        with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
-            self.ingest("pushed")
-        self.assertEqual((self.files(self.data / "originals" / ".ingest" / "pushed" / "taken"), self.rows("pushed")), (["VID0001.mov"], {}))
-        self.db.retry_batch("pushed")
-        self.ingest("pushed")
-        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": came}))
+        server's side, apart from the ones that are noted (taking/, not taken/): the retry notes it then. So it
+        does one that lies among the noted ones with nothing noted of it (taken before fingerprints were kept)."""
+        for batch, among_the_noted in (("pushed", False), ("before", True)):
+            with self.subTest(batch):
+                d = self.inbox / batch
+                d.mkdir(parents=True)
+                (d / "VID0001.mov").write_bytes(clip("GOOD"))
+                (d / ".done").write_text("")
+                came = fingerprints.of(d / "VID0001.mov")
+                with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+                    self.ingest(batch)
+                work = self.data / "originals" / ".ingest" / batch
+                self.assertEqual((self.files(work / "taking"), (work / "taken").exists(), self.rows(batch)), (["VID0001.mov"], False, {}))
+                if among_the_noted:
+                    (work / "taken").mkdir()
+                    os.rename(work / "taking" / "VID0001.mov", work / "taken" / "VID0001.mov")
+                self.db.retry_batch(batch)
+                self.ingest(batch)
+                self.assertEqual((self.db.batch(batch)["status"], self.rows(batch)), ("done", {"VID0001.mov": came}))
+                self.assertFalse(work.exists())                              # nothing left on the server's side
 
 
 class BinnedTest(unittest.TestCase):

@@ -578,6 +578,39 @@ class IngestTest(_Scratch):
         self.assertEqual(self.prints(db), {("b5", "VID0001.mov"): second})
         self.assertEqual(db.fingerprints([first, second]), {second: "have"})
 
+    def test_a_copy_pushed_over_is_the_one_noted_though_the_run_that_took_it_stopped_before_its_note(self):
+        """A run takes the copy pushed over a clip and stops before it has noted it: killed there, or the note
+        fails. The clip waits in taking/, not among the ones a run noted, so the retry notes it over what is noted
+        of the copy before. Else the batch, done, would have the first copy, whose bytes are gone, and not the
+        clip it filed."""
+        stops = {"b7": "ingest.fingerprints.of = lambda f: os._exit(9)",
+                 "b8": "def locked(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\ndb.Db.note_fingerprint = locked"}
+        for batch, stop in stops.items():
+            with self.subTest(batch):
+                b = self.data / "inbox" / batch
+                b.mkdir(parents=True)
+                make_clip(b / "VID0001.mov")
+                (b / ".done").write_text("")
+                first = fingerprints.of(b / "VID0001.mov")
+                self.env["FAIL_ENCODE"] = "VID0001.mov"
+                self.assertNotEqual(self.run_patched(batch, FAIL_ENCODE).returncode, 0)
+                del self.env["FAIL_ENCODE"]
+                make_clip(b / "VID0001.mov", middle="dusk")                  # the laptop pushes another copy over it
+                second = fingerprints.of(b / "VID0001.mov")
+                db = Db(self.root / "t.db")
+                db.retry_batch(batch)
+                self.assertNotEqual(self.run_patched(batch, stop).returncode, 0)
+                waiting = self.data / "originals" / ".ingest" / batch / "taking" / "VID0001.mov"
+                self.assertEqual(fingerprints.of(waiting), second)           # taken, not noted, and told from one that is
+                self.assertEqual(self.prints(db)[(batch, "VID0001.mov")], first)
+                db.fail_interrupted("the server stopped")                    # what a start does of a run it finds running
+                db.retry_batch(batch)
+                r = self.run_patched(batch, "ingest._cli = lambda *a: 0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.prints(db)[(batch, "VID0001.mov")], second)
+                self.assertEqual(db.fingerprints([first, second]), {second: "have"})
+                self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())      # nothing left on root's side
+
     def test_housekeeping_notes_the_fingerprints_of_the_clips_held_from_before(self):
         """A clip ingested before the server kept fingerprints gets its own from the bytes as it came, wherever ingest
         and the pilot left them: its original (before the same run lets one past its days go), the trash's copy of
