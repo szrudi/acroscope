@@ -1,7 +1,11 @@
 # The player and the configuration page
 
-`acroscope serve` on the box that holds the data; open `http://<host>:8070/` in Chrome. Pick a session, pick a clip,
-play.
+`acroscope serve` on the box that holds the data; open `http://127.0.0.1:8070/` in Chrome there, or
+`http://<host>:8070/` from another machine once the server is [opened to it](access.md). Pick a session, pick a
+clip, play.
+
+A server with a token asks for it once, on a page of its own, and the browser keeps it
+([In a browser](access.md#in-a-browser)).
 
 ![The player: a session's clips with their matched arms, the log under the video, the live readout, tags and moments](player.png)
 
@@ -173,6 +177,9 @@ has six tabs:
 
 Under every tab, a line says which build the server is: its version, and the start of its commit when the build
 knows it (see [Which build is running](releases.md#which-build-is-running)).
+
+Under that, a second line says when the server is open: other machines reach it and it asks for no token
+([Who the server answers](access.md)).
 
 ### The tags tab
 

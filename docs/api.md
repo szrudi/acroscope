@@ -2,16 +2,19 @@
 
 What the player and a CLI on another machine use: JSON over HTTP on the server, port 8070. `<s>` is a session.
 
-The server has no authentication of its own: every route here answers anything that reaches the port. The one
-exception is `/drop/`, which asks for a paired device's token (see [The drop](drop.md)).
+Where the server has a token (`ACROSCOPE_TOKEN`), every route here asks every request for it: as
+`Authorization: Bearer <token>`, or as the cookie the page at `/login` gives a browser. Without one, every route
+answers what reaches the port. `/drop/` asks for a paired device's own token either way (see [The drop](drop.md)).
+[Who the server answers](access.md) has the rules.
 
 An error is `{"error": "..."}`. The status says what kind:
 
 | Status | When |
 |---|---|
+| 401 | the server's token is asked for, and the request has none or a wrong one |
 | 404 | what is asked for is not there |
-| 400 | a write with a value that is refused |
-| 403 | `/api/file` for a file outside the cache |
+| 400 | a write with a value that is refused; a body whose end cannot be told (chunked, a `Content-Length` that is no number, two of them) |
+| 403 | a write that [another site's page](access.md#a-write-from-another-sites-page) sent; a request [under a name](access.md#under-a-name) to a server on its own machine without a token; `/api/file` for a file outside the cache |
 | 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played, a session in the bin asked to play |
 | 503 | a log is still being decoded: try again shortly |
 | 500 | anything else |
@@ -142,8 +145,15 @@ An error is `{"error": "..."}`. The status says what kind:
 | `GET /api/file?path=` | A file the command made on the server (a frame, a sheet): the cache only. |
 | `GET /api/store` | Which store the server uses, and its data dir. |
 
+## The token's page
+
+| Route | What it gives |
+|---|---|
+| `GET /login?next=` | The page that asks for the server's token. With the token already, or on a server without one: on to `next`. |
+| `POST /login?next=` | `token=...` as a form's body: the cookie for it and the way to `next`, or the page again with a 401. `next` is `/` or `/config` with its query; anything else is `/`. |
+
 ## The server's build
 
 | Route | What it gives |
 |---|---|
-| `GET /api/version` | `{version, commit}`: which acroscope the server is. `commit` is the whole hash, or `null` when the build does not know it (see [Which build is running](releases.md#which-build-is-running)). |
+| `GET /api/version` | `{version, commit}`: which acroscope the server is. `commit` is the whole hash, or `null` when the build does not know it (see [Which build is running](releases.md#which-build-is-running)). `open: true` is there only on a server that other machines reach and that asks for no token ([Where it listens](access.md#where-it-listens)). |

@@ -68,9 +68,46 @@ jobs:
           curl -sf -o /dev/null http://127.0.0.1:8070/config
           test "$(curl -sf http://127.0.0.1:8070/api/sessions)" = "[]"
           in_it sh -c 'ffmpeg -version | head -1 && ffprobe -version | head -1 && python -c "import orangebox"'
-          # the example publishes the port on the machine's own address (the server has no login), and keeps the database in ./state
+          # the example publishes the port on the machine's own address (no other machine reaches it), and keeps the database in ./state
           test "$(docker compose -f smoke/compose.yaml port acroscope 8070)" = "127.0.0.1:8070"
           test -f smoke/state/acroscope.db
+
+      # the example as other people set it up for more than their own machine: a token in .env beside the file.
+      # Without one the server says that it is open (in a container it cannot see where its port is published);
+      # with one it asks every request for it, and its log never holds it
+      - name: with a token in .env, it asks every request for it
+        run: |
+          before=$(docker compose -f smoke/compose.yaml logs --no-color acroscope 2>&1)
+          grep -q "WARNING: no token is asked for" <<< "$before"
+          test "$(curl -sf http://127.0.0.1:8070/api/version | jq -r .open)" = "true"
+          token=$(openssl rand -hex 32)
+          echo "ACROSCOPE_TOKEN=$token" > smoke/.env
+          docker compose -f smoke/compose.yaml up -d --pull never
+          code=none
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8070/api/sessions || true)
+            if [ "$code" = 401 ]; then break; fi
+            sleep 0.5
+          done
+          test "$code" = 401
+          test "$(curl -sf -H "Authorization: Bearer $token" http://127.0.0.1:8070/api/sessions)" = "[]"
+          test "$(curl -sf -H "Authorization: Bearer $token" http://127.0.0.1:8070/api/version | jq -r .open)" = "null"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer not-the-token-at-all" http://127.0.0.1:8070/api/sessions)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8070/)" = 302
+          page=$(curl -sf http://127.0.0.1:8070/login)
+          grep -q 'name="token"' <<< "$page"
+          # a browser's way in: the token typed into the page, the cookie it gives sent back
+          curl -s -o /dev/null -c smoke/cookies --data-urlencode "token=$token" http://127.0.0.1:8070/login
+          test "$(curl -sf -b smoke/cookies http://127.0.0.1:8070/api/sessions)" = "[]"
+          # in an address it does not count, and the refusal is logged without it
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8070/api/sessions?token=$token")" = 401
+          # the CLI in the container is on the server's own machine: it opens the database itself
+          line=$(docker compose -f smoke/compose.yaml exec -T acroscope acroscope --version)
+          grep -q "store sqlite /state/acroscope.db" <<< "$line"
+          after=$(docker compose -f smoke/compose.yaml logs --no-color acroscope 2>&1)
+          grep -q "api/sessions?token=" <<< "$after"
+          if grep -q "WARNING" <<< "$after"; then echo "a server with a token warns"; exit 1; fi
+          if grep -q "$token" <<< "$after"; then echo "the log holds the token"; exit 1; fi
 
       - name: with the commit as a build argument, it says that one
         run: |

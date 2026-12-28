@@ -48,7 +48,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - The drop (#75, `acroscope/ingest/drop.py`, routes `acroscope/server/drop.py`): the door a paired device (the
   companion app) uploads through, tus 1.0.0 plus a commit; `docs/drop.md` has the protocol and
   `tests/drop_client.py` the device's side. Its rules, each pinned in `tests/test_drop.py` or `tests/test_drop_api.py`:
-  every path under `/drop/` asks for the device's token first (401 otherwise; the rest of the API is as open as it was);
+  every path under `/drop/` asks for the device's token first (401 otherwise; never the server's own token, which the rest of the API asks for where it is set);
   a path with a `.` or `..` segment (in everything sent before the query, decoded: behind a `%2F`, a `;` or a `#` too) is a 404 on every route
   (`Handler._drop`), which is what keeps a proxy's
   login-free `/drop/*` rule from being a way to the API (the proxy matches the resolved path and forwards the written one);
@@ -209,6 +209,29 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   with (`PK.base`), so what another tab stored meanwhile stays. The places list is on
   the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
   by the test browser, never from Rudi's own.
+- Who the server answers (#10 step 3, `acroscope/server/guard.py`, `docs/access.md`): every request comes in through
+  `Handler._door` (every `do_*` is that one function): the drop first (`_drop`, its own door), then `_kept_out`,
+  then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
+  `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
+  400 (chunked, a length that is no number, two lengths: what a proxy and this server could read differently);
+  a `Host` that is a name is a 403 on a server that listens on its own machine alone and has no token (DNS
+  rebinding; `srv.local`, set by `serve` from the address it bound, so a handler on a test's own
+  `ThreadingHTTPServer` has neither this rule nor the `open` note); a write another site's page sent is a 403,
+  token or not (`guard.foreign`: `Sec-Fetch-Site` where the browser gives it, else `Origin` against `Host` and
+  `X-Forwarded-Host`; neither header is no browser); `/login` is the page that asks; then the token
+  (`guard.carries`: `Authorization: Bearer`, or the cookie, which holds `guard.cookie_for(token)` and never the
+  token). Without the token only `/login`, the way there from `/` and `/config`, and `/drop/` answer anything.
+  Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
+  token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
+  address; every comparison with it goes through `guard._same`; the server takes it from its environment alone
+  (`config.TOKEN`), the CLI from the environment or `~/.config/acroscope/token` (`config.SERVER_TOKEN`, sent
+  unredirected by `Remote._open`); `serve` does not start with one under 16 characters, and starts with none while
+  saying what that means when other machines reach it (the hosted stack runs that way until its token is set). The
+  tests read the routes off the handler's source (what it compares `parts` with): a route written another way (a
+  table, `self.path`) needs that reading taught, and `RoutesReadTest` says so. A test's raw request to a server
+  child needs a `Host` that is an address or `localhost`. The suite runs with no `ACROSCOPE_TOKEN` in the
+  environment: a test's server child inherits it and would ask its clients for it; joan's CLI has its token in the
+  file.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
@@ -246,7 +269,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so read it with
   `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own CLAUDE.md.
 - A local server for trying things: `ACROSCOPE_DB=/tmp/x.db ACROSCOPE_URL= acroscope serve --port 8071`, then the CLI
-  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set. A local
+  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set, and listens
+  on 127.0.0.1 unless `--host` says otherwise. A local
   server on joan has no clips unless you pull some (the `d4` recipe: `/video/<session>/<file>` for the clip,
   `/api/file?path=/cache/arms/<stem>/...` for the decoded arms, an empty file with the log's name in `blackbox/`).
 - Versions and releases (#10 step 3, `docs/releases.md`): the version is one line in `acroscope/__init__.py`
@@ -267,7 +291,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   test that skips for another reason gets its reason there, or the container what it needs); beside them
   `_image-smoke.yml`, which builds the image three ways (the first through
   `compose.yaml`, as the live stack does) and starts it from `compose.example.yaml` (the file for other people: it
-  pulls the image and publishes the port on 127.0.0.1, since the server has no login). joan has no Docker: a
+  pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it without
+  one and with one). joan has no Docker: a
   change to the Dockerfile or to either compose file is tested by that workflow, on the PR. The homelab's
   `compose.yaml` builds the repo and is the live stack's: it stays as it is.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
@@ -278,7 +303,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   examples, tests and issue text use neutral session and place names (the synthetic `2026-10-04-motor-jitter-testing`
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
 - **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
-  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
+  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `access`, `player`
   (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`, `releases`. A change
   in behaviour
   changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
@@ -355,8 +380,9 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   boot offset across cut static exactly. Legacy `cuts.json` sidecars next to older clips are not read.
 - An MCP server over the same store and metrics, for agents other than Claude Code.
 - The container runs as root (the dataset is root-owned); a non-root user is a to-do with the homelab side.
-- No authentication on the server itself: the SSO guards only the player's URL; the container port (the door the
-  CLI uses) answers every read and write to anything on the home network, by design. Path checks are the only
-  authorisation. The one exception is `/drop/`, which asks for a device token on every request; `POST /api/devices`,
-  which mints one, is as open as the rest. Who reaches it is in the homelab README; the plan for a token, a localhost default bind and an
-  origin check on writes is in the 2026-10-17 comment on #10.
+- The server's door is one shared token (`ACROSCOPE_TOKEN`, #10 step 3): no accounts, no limit on wrong tokens
+  (hence its length), no button to sign out, no https of its own. A server that other machines reach without a
+  token answers all of them, by its operator's choice, and warns; whether the hosted stack has one is a homelab
+  setting (its README). Nothing stops another site's page from showing the player in a frame (no
+  `frame-ancestors`): on a server without a token that frame holds the player. Path checks remain the only
+  authorisation among those who are let in.
