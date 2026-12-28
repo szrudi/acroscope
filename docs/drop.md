@@ -173,6 +173,8 @@ Where a fingerprint comes from:
 The bounds:
 
 - A question has at most 1 MiB: some 15,000 fingerprints.
+- A larger one is refused (413).
+- A fingerprint asked twice is answered once.
 - A fingerprint that is not 64 hex digits in lower case refuses the whole question (400).
 
 ## What a device may do
@@ -202,8 +204,8 @@ A device is trusted like the push user, no further:
   drop keeps, and it gives way to an upload.
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
-- **It asks about any clip it holds**: a fingerprint is made from the clip's bytes, so a device cannot ask about a
-  clip it does not have.
+- **It asks about a clip by its fingerprint**: working one out takes the clip's size, its first MiB and its last.
+  The answer says whether the server has that clip, and nothing else of it.
 
 ## What a device hears
 

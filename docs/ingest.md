@@ -177,6 +177,8 @@ which clips the server has.
 - A deleted clip's original is read where the bin keeps it, a clip of a [session deleted whole](bin.md#a-deleted-session) too.
 - A recording that never finished and was too short to keep lies in the trash rebuilt: what came is gone, and it
   gets none from there.
+- One of those brought back from the bin has the rebuild as its original. Held from before, it gets the rebuild's
+  fingerprint from the housekeeping: that matches no clip on a card, so it frees nothing.
 
 It is not the stamp a preparation knows its file by ([Before the commit](#before-the-commit)):
 
