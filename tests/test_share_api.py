@@ -13,9 +13,9 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from tests.test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port
+    from tests.test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port, make_clip
 except ImportError:
-    from test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port
+    from test_share import CLIP, LOG, SESSION, build, cli, ffprobe, free_port, make_clip
 
 PY = sys.executable
 
@@ -72,6 +72,22 @@ class ShareApiTest(unittest.TestCase):
                 return r.status, r.read(), dict(r.headers)
         except urllib.error.HTTPError as e:
             return e.code, e.read(), dict(e.headers)
+
+    def test_the_default_window(self):
+        """Without a window or a padding: a moment of 10 s as marked, a shorter one with 2 s each side. A padding of 0 is
+        one that was given."""
+        long = "2026-10-04-long"
+        (self.root / "data" / "videos" / long).mkdir()
+        make_clip(self.root / "data" / "videos" / long / CLIP, 16)
+        self.api.refresh(long)
+        ten, short = (self.api.tag(long, CLIP, 3.0, end, "laps", [])["id"] for end in (13.0, 12.5))
+        for body, want in (({"moment": ten}, (3.0, 13.0)), ({"moment": ten, "pad": 2}, (1.0, 15.0)), ({"moment": ten, "start": 4, "end": 6}, (4.0, 6.0)),
+                           ({"moment": short}, (1.0, 14.5)), ({"moment": short, "pad": 0}, (3.0, 12.5))):
+            with self.subTest(body=body):
+                st, p = self.call("POST", "/api/share/preview", {"session": long, "sticks": False, **body})
+                self.assertEqual(st, 200, p)
+                self.assertEqual((p["start"], p["end"]), want)
+                self.call("DELETE", f"/api/share/preview/{p['preview']}")
 
     def test_preview_then_publish(self):
         """The player's flow: a preview rendered into the cache and shown from /share-preview/, then published

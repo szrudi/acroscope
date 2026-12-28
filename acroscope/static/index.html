@@ -345,6 +345,7 @@
       <div class="row">
         from <input class="t" id="shFrom"> <button class="small" onclick="shNow('from')">now</button>
         to <input class="t" id="shTo"> <button class="small" onclick="shNow('to')">now</button>
+        <span style="white-space:nowrap"><span class="chip" data-pad="0" title="the window: exactly the moment, as it was marked">as marked</span> <span class="chip" data-pad="2" title="the window: the moment and 2 s before and after it">±2 s</span></span>
         <label><input type="checkbox" id="shSticks"> sticks</label><span id="shSticksNote" style="color:var(--dim);font-size:12px"></span>
         <label><input type="checkbox" id="shAudio"> sound</label>
         <label>expires <select id="shExpires"><option value="" id="shKeep">as it is</option><option value="7d">in 7 days</option><option value="30d">in 30 days</option><option value="90d">in 90 days</option><option value="never">never</option></select></label>
@@ -1235,6 +1236,7 @@ async function saveMoment() {
   if (m.error) { alert(m.error); return; }
   S.moments = [...S.moments.filter(x => x.id !== m.id), m].sort((a, b) => a.video.localeCompare(b.video) || a.start - b.start);
   cur = m.id; closeEditor(); renderClips(); renderMoments(); renderSugg(); drawStrip();
+  if (SH && SH.moment === m.id) { SH.start = m.start; SH.end = m.end; renderThumbs(); }   // its share panel is open: `as marked` is the moment as it is now
 }
 async function delMoment(id) {
   const m = S.moments.find(x => x.id === id); if (!m || !confirm(`delete "${m.title}"?`)) return;
@@ -1260,15 +1262,19 @@ async function loadShares() { const r = S ? await api(`/api/shares?session=${enc
 function shCovered(video, t) {   // a match covers video time t, so the sticks would fit the picture
   return (S.matches || []).some(m => { const a = armLen[m.bbl + '#' + m.arm]; return m.video === video && t >= m.offset - 1 && (!a || t <= m.offset + a.length + 1); });
 }
+const shPad = m => +(m.end - m.start).toFixed(2) < 10 ? 2 : 0;   // the default padding: share.default_pad's rule, a test holds the two together
+const shTime = t => { t = Math.max(0, t); const m = Math.floor(t / 60); return m + ':' + (t - m * 60).toFixed(2).padStart(5, '0').replace(/0$/, ''); };   // to the hundredth a moment is kept in
+const shAround = pad => [SH.start - pad, SH.dur ? Math.min(SH.dur, SH.end + pad) : SH.end + pad].map(shTime);
+function shSet(from, to) { $('#shFrom').value = from; $('#shTo').value = to; }
 async function openShare(id) {
   const m = S.moments.find(x => x.id === id); if (!m) return;
   closeEditor(); closeShare();
   if (clip !== m.video) await loadClip(m.video);        // `now` and `this frame` read the playhead: it must be this clip's (#59 review)
   const dur = S.videos.find(x => x.file === m.video)?.duration, ups = sharesOf(id), up = ups[ups.length - 1];
   // with a share up, the panel edits it (the latest, when there are several): filled from what it was made with
-  SH = {moment: id, video: m.video, poster: up?.poster ?? null, preview: null, token: up?.token || null};
+  SH = {moment: id, video: m.video, start: m.start, end: m.end, dur, poster: up?.poster ?? null, preview: null, token: up?.token || null};
   $('#shId').textContent = id; $('#shTitle').textContent = m.title;
-  $('#shFrom').value = fmt(up ? up.start : Math.max(0, m.start - 2)); $('#shTo').value = fmt(up ? up.end : dur ? Math.min(dur, m.end + 2) : m.end + 2);
+  shSet(...(up ? [up.start, up.end].map(shTime) : shAround(shPad(m))));
   $('#shText').value = up ? up.text : m.title; $('#shAudio').checked = !!up?.audio;
   $('#shKeep').hidden = !up; $('#shExpires').value = up ? '' : '30d';
   const cov = shCovered(m.video, m.start);
@@ -1282,6 +1288,7 @@ async function openShare(id) {
 function shMsg(t, busy) { const e = $('#shMsg'); e.textContent = t; e.classList.toggle('busy', !!busy); }
 function shWindow() { return [parse($('#shFrom').value), parse($('#shTo').value)]; }
 function renderThumbs() {   // frames across the window (and the one picked at the playhead) to choose the preview image from
+  document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.classList.toggle('on', shAround(+c.dataset.pad).join() === shWindow().map(shTime).join()));
   const [w0, w1] = shWindow(), ts = [0, .25, .5, .75, 1].map(f => +(w0 + (w1 - w0) * f).toFixed(2));
   if (SH.poster !== null && !ts.includes(SH.poster)) ts.push(SH.poster), ts.sort((a, b) => a - b);
   const img = t => `<img data-t="${t}" class="${SH.poster === t ? 'on' : ''}" src="/frame/${encodeURIComponent(S.session)}/${encodeURIComponent(SH.video)}/${t.toFixed(2)}" title="${fmt(t)}" alt="${fmt(t)}">`;
@@ -1291,6 +1298,7 @@ function renderThumbs() {   // frames across the window (and the one picked at t
   $('#shThisFrame').onclick = () => { const t = +v.currentTime.toFixed(2); if (t < w0 || t > w1) { flash('the playhead is outside the window'); return; } SH.poster = t; renderThumbs(); };
 }
 function shNow(which) { $(which === 'from' ? '#shFrom' : '#shTo').value = fmt(v.currentTime); if (SH) { SH.poster = null; renderThumbs(); } }
+document.querySelectorAll('#sharebox [data-pad]').forEach(c => c.onclick = () => { shSet(...shAround(+c.dataset.pad)); SH.poster = null; renderThumbs(); });
 for (const id of ['#shFrom', '#shTo']) $(id).onchange = () => { if (SH) { SH.poster = null; renderThumbs(); } };
 function shBody() {
   const [start, end] = shWindow();

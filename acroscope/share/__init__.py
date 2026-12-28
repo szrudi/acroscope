@@ -41,6 +41,8 @@ TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_LEN = 24
 TOKEN_RE = re.compile(r"[a-z0-9]{16,64}")   # ours are 24; the bounds keep a stray short or endless string out
 PREVIEW_RE = re.compile(r"[a-z0-9]{12,32}")  # a preview's id: 16 of the same alphabet
+PAD = 2.0                  # seconds of padding each side of a short moment, unless said otherwise
+PAD_UNDER = 10.0           # a moment this long was marked as it is meant to be seen: no padding of its own
 PAD_MAX = 10.0             # seconds of padding each side, at most
 MAX_SECONDS = 120.0        # a share is one trick, not a clip
 MIN_SECONDS = 0.5          # a moment that is a point gets this much around it
@@ -89,6 +91,12 @@ def parse_expiry(spec: str, start: datetime | None = None) -> str | None:
     except OverflowError:                                    # past what a timedelta or a date can hold
         raise ValueError(bad) from None
     return until.replace(microsecond=0).isoformat()
+
+
+def default_pad(start: float, end: float) -> float:
+    """The padding of a moment when none is given: PAD, or nothing from PAD_UNDER s on (to the hundredth a moment is
+    kept in). The player's share panel has a copy (`shPad` in index.html); a test holds the two together."""
+    return PAD if round(end - start, 2) < PAD_UNDER else 0.0
 
 
 def window(start: float, end: float, pad: float, duration: float) -> tuple[float, float]:
@@ -227,10 +235,10 @@ def _root_page() -> None:
 # ---- what a share is made of ---------------------------------------------------------------------------------------
 
 def resolve(session: str, moment: str | None = None, video: str | None = None, start: float | None = None,
-            end: float | None = None, pad: float = 2.0, text: str | None = None, sticks: bool = True,
+            end: float | None = None, pad: float | None = None, text: str | None = None, sticks: bool = True,
             audio: bool = False, poster: float | None = None) -> dict:
     """The facts of a share before anything is rendered: the clip (the moment's, or `video`), the window (the
-    moment plus `pad`, or `start`/`end` as given, inside the clip), the text (the moment's title unless given), the
+    moment plus `pad` (`default_pad` when None), or `start`/`end` as given, inside the clip), the text (the moment's title unless given), the
     stick samples when wanted (from the match that covers the window's moment; a ValueError names --no-sticks when
     none does), the poster time (inside the window). Raises FileNotFoundError for a moment or clip that is not."""
     if sessions.remote():
@@ -260,7 +268,7 @@ def resolve(session: str, moment: str | None = None, video: str | None = None, s
             raise ValueError("a window needs both a start and an end")
         w0, w1 = window(float(start), float(end), 0.0, duration)
     elif m:
-        w0, w1 = window(m["start"], m["end"], pad, duration)
+        w0, w1 = window(m["start"], m["end"], default_pad(m["start"], m["end"]) if pad is None else pad, duration)
     else:
         raise ValueError("a clip without a moment needs a start and an end")
     if poster is not None:
@@ -433,7 +441,7 @@ def publish(expires: str | None = DEFAULT_EXPIRY, preview_id: str | None = None,
     return {**_row(row), "dir": str(final)}
 
 
-def render(session: str, moment_id: str, pad: float = 2.0, text: str | None = None, expires: str | None = None,
+def render(session: str, moment_id: str, pad: float | None = None, text: str | None = None, expires: str | None = None,
            sticks: bool = True, audio: bool = False, poster: float | None = None, start: float | None = None,
            end: float | None = None, token: str | None = None, log=lambda m: None) -> dict:
     """The CLI's one-step publish of a moment, or with `token` the edit of a share that is up."""

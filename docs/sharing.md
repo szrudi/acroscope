@@ -5,8 +5,8 @@ with nothing in it that names where the clip came from. **acroscope itself is ne
 
 ## What a share is
 
-- **The clip**: from two seconds before the moment to two seconds after, re-encoded with the sound and the metadata
-  stripped.
+- **The clip**: the moment, re-encoded with the sound and the metadata stripped. A moment shorter than 10 s gets two
+  seconds before and after it; one of 10 s or longer is shared exactly as it was marked.
 - **The viewer**: one file that loops the clip with the pilot's sticks drawn over the picture (the four stick
   channels of that window, every 20 ms, from the clip's blackbox match). It has slow motion at ¼× and ½×, a tap to
   hide the sticks, and a line of text under the clip.
@@ -19,7 +19,7 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 
 | Option | What it does | Without it |
 |---|---|---|
-| `--pad <s>` | the seconds kept before and after the moment, at most 10 | 2 |
+| `--pad <s>` | the seconds kept before and after the moment, at most 10 (0: exactly the moment) | 2, and 0 for a moment of 10 s or longer |
 | `--from <t>`, `--to <t>` | set the window themselves | the moment and its padding |
 | `--text "..."` | the line of text under the clip | the moment's title, never the session or the date |
 | `--no-sticks` | shares the clip alone, as for a clip without a blackbox match | the sticks are drawn; where no match covers the moment the share is refused, naming this option |
@@ -28,6 +28,9 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 | `--expires <when>` | `12h`, `2w`, `30d`, `never` | 30 days; with `--update`, the share's own |
 | `--update <token>` | edits the share with this token: the bundle made again, the link kept | a new share |
 
+`--update` makes the share from what the command says and nothing else: an option left out is its default again, not
+what the share had. Without `--pad` or `--from` and `--to` that is the moment's default window. Only the expiry stays.
+
 `acroscope unshare <token>` takes a share down at once. `acroscope shares` lists what is up (`--all` with the expired
 and revoked ones).
 
@@ -35,7 +38,8 @@ and revoked ones).
 
 ⤴ on a moment opens the share panel under the video. It sets:
 
-- **the window**: the moment plus 2 s each side, or what you type (`now` for the playhead);
+- **the window**: it opens on the default above. `as marked` sets it to exactly the moment, `±2 s` to the moment with
+  2 s each side, and a time can be typed (`now` for the playhead);
 - **the text**;
 - **the sticks**: off, and said why, when no match covers the moment;
 - **the sound**;

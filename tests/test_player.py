@@ -80,6 +80,7 @@ class PlayerTest(unittest.TestCase):
                 "2026-10-16-quick": ["2026-10-16_001.mp4", "2026-10-16_002.mp4", "2026-10-16_003.mp4"],
                 "2026-10-16-two": ["2026-10-16_001.mp4", "2026-10-16_002.mp4"],
                 "2026-10-04-share": [],                                          # a real clip, made below: sharing renders it
+                "2026-10-08-long": [],                                           # another, long enough for a moment of 10 s
                 "2026-10-04-sugg": ["2026-10-04_002.mp4"],                      # a scripted arm with two attempts: suggestions
                 # the picker's own months (#127), which nothing else here touches
                 "2026-09-05-laps": ["2026-09-05_001.mp4", "2026-09-05_002.mp4"], "2026-09-05-evening": ["2026-09-05_003.mp4"],
@@ -92,6 +93,7 @@ class PlayerTest(unittest.TestCase):
               "2026-09-20": ("park", []), "2026-08-30-older": ("park", ["gear-test"]),
               "2026-08-16-s0123456789": ("garden", [])}                                    # the rest say nothing of themselves yet
     SHARE = "2026-10-04-share"
+    LONG = "2026-10-08-long"
     SUGG = "2026-10-04-sugg"
 
     @classmethod
@@ -108,6 +110,7 @@ class PlayerTest(unittest.TestCase):
             (cls.data / "blackbox" / b).write_bytes(b"")              # decodes to nothing; the logs tab lists it all the same
         (cls.data / "blackbox" / cls.LOG_ODD).write_bytes(cls.ODD_BYTES)
         make_clip(cls.data / "videos" / cls.SHARE / "2026-10-04_001.mp4")       # 8 s that ffmpeg can cut and frame
+        make_clip(cls.data / "videos" / cls.LONG / "2026-10-08_001.mp4", 16)
         (cls.data / "blackbox" / SHARE_LOG).write_bytes(b"")
         fake_arm(cls.root / "cache", SHARE_LOG[:-4], 3.0, 100, {"rcCommand[0]": lambda t: 250.0, "rcCommand[1]": lambda t: -100.0,
                                                                "rcCommand[2]": lambda t: 300.0, "rcCommand[3]": lambda t: 1000.0 + 100.0 * t})
@@ -131,10 +134,12 @@ class PlayerTest(unittest.TestCase):
         from acroscope.store.remote import Remote
         cls.api = Remote(cls.url)
         for s in cls.SESSIONS:
-            cls.api.refresh(s, probe_videos=s == cls.SHARE)
+            cls.api.refresh(s, probe_videos=s in (cls.SHARE, cls.LONG))
         cls.api.set_match(cls.SHARE, "2026-10-04_001.mp4", SHARE_LOG, 1, 2.0)      # arm 1 covers video 2.0-4.99
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 3.0, 4.0, "half roll", ["roll"])    # m01
         cls.api.tag(cls.SHARE, "2026-10-04_001.mp4", 6.0, 7.0, "late", ["roll"])         # m02: no arm there
+        cls.api.tag(cls.LONG, "2026-10-08_001.mp4", 2.25, 12.75, "laps", [])             # m01: longer than 10 s, m02: shorter
+        cls.api.tag(cls.LONG, "2026-10-08_001.mp4", 1.0, 9.0, "a lap", [])
         cls.api.set_match(cls.SUGG, "2026-10-04_002.mp4", "sugg.bbl", 1, 10.0)
         for s, (place, tags) in cls.PLACED.items():
             cls.api.describe(s, place=place, tags=tags)
@@ -1524,6 +1529,122 @@ class PlayerTest(unittest.TestCase):
                     self.assertAlmostEqual(r["why"]["left"], r["ttl"]["left"], delta=1)
                 self.assertEqual(len({round(r["act"]["left"]) for r in rows}), 1)               # the button in the same place on every row
 
+    WINDOW = "() => [$('#shFrom').value, $('#shTo').value, [...document.querySelectorAll('#sharebox [data-pad].on')].map(e => e.dataset.pad).join()]"
+
+    def test_share_window_in_one_tap(self):
+        """A long moment opens as it was marked, a short one with 2 s each side, and a tap on the other choice sets that
+        one; the choice the window has is lit, and none when a typed time makes it neither's. A share that is up opens
+        with its own."""
+        page = self.open(self.LONG)
+        page.click("#moments .m[data-id=m02] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:00.0", "0:11.0", "2"])              # inside the clip
+        self.assertEqual(page.eval_on_selector_all("#sharebox [data-pad]", "els => els.map(e => [e.dataset.pad, e.textContent])"),
+                         [["0", "as marked"], ["2", "±2 s"]])                                 # each says what it does
+        page.click("#moments .m[data-id=m01] [data-share]")
+        page.wait_for_function("() => $('#shId').textContent === 'm01'")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:02.25", "0:12.75", "0"])            # to the hundredth it was marked at
+        page.click("#shThumbs img >> nth=1")
+        self.assertIsNotNone(page.evaluate("() => SH.poster"))
+        page.click("#sharebox [data-pad='2']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:00.25", "0:14.75", "2"])
+        self.assertEqual(page.eval_on_selector_all("#shThumbs img", "els => [els[0].dataset.t, els[4].dataset.t]"), ["0.25", "14.75"])   # the frames follow
+        self.assertIsNone(page.evaluate("() => SH.poster"))                                   # and the picked one is let go, as when a time is typed
+        page.fill("#shFrom", "0:04.0")
+        page.press("#shFrom", "Tab")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.0", "0:14.75", ""])
+        page.click("#shPublish")
+        page.wait_for_selector("#shState [data-down]", timeout=60000)
+        self.assertEqual([(r["start"], r["end"]) for r in self.shares(self.LONG)], [(4.0, 14.75)])
+        page.click("#moments .m[data-id=m01] [data-share]")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.0", "0:14.75", ""])              # its own window, not the default
+        page.click("#sharebox [data-pad='0']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:02.25", "0:12.75", "0"])
+        page.click("#shPublish")
+        page.wait_for_function("() => $('#status').textContent === 'updated'", timeout=60000)
+        self.assertEqual([(r["start"], r["end"]) for r in self.shares(self.LONG)], [(2.25, 12.75)])
+        page.once("dialog", lambda d: d.accept())
+        page.click("#shState [data-down]")
+        page.wait_for_function("() => !document.querySelector('#shState [data-down]')", timeout=20000)
+
+    def test_share_window_follows_its_moment_when_edited(self):
+        """A moment edited while its share panel is open: the window stays what it was and is no longer lit as the
+        moment's, and a tap gives the moment as it is now; a picked preview image stays, the window being the same.
+        Another moment's edit changes nothing in the panel."""
+        a, b = (self.api.tag(self.LONG, "2026-10-08_001.mp4", start, end, title, [])["id"]
+                for start, end, title in ((3.0, 14.0, "edited"), (5.0, 6.0, "another")))
+        for mid in (a, b):
+            self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+
+        def edit(mid, start, end):
+            page.click(f"#moments .m[data-id={mid}] [data-edit]")
+            page.fill("#edIn", start)
+            page.fill("#edOut", end)
+            page.click("#editor button.primary")
+            page.wait_for_function("() => !$('#editor').classList.contains('open')")
+        edit(b, "0:05.0", "0:06.5")                                                          # no panel open: a save has none to tell (a script error fails the test)
+        page.click(f"#moments .m[data-id={a}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:03.0", "0:14.0", "0"])
+        edit(b, "0:05.0", "0:07.0")
+        page.click("#sharebox [data-pad='2']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:01.0", "0:16.0", "2"])              # its own moment's, inside the clip
+        page.click("#sharebox [data-pad='0']")
+        page.click("#shThumbs img >> nth=1")
+        picked = page.evaluate("() => SH.poster")
+        self.assertIsNotNone(picked)
+        edit(a, "0:04.5", "0:15.5")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:03.0", "0:14.0", ""])               # what it was, which is not the moment any more
+        self.assertEqual(page.evaluate("() => SH.poster"), picked)
+        page.click("#sharebox [data-pad='0']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.5", "0:15.5", "0"])
+        page.click("#sharebox [data-pad='2']")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:02.5", "0:16.0", "2"])
+
+    def test_share_window_lit_by_the_time_not_its_text(self):
+        """The choice the window has is lit however its time was written. `now` is a time of its own: neither is
+        lit, and a picked preview image is let go."""
+        mid = self.api.tag(self.LONG, "2026-10-08_001.mp4", 3.5, 14.0, "typed", [])["id"]
+        self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mid}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        page.click("#sharebox [data-pad='2']")
+        page.fill("#shFrom", "1.5")
+        page.press("#shFrom", "Tab")
+        self.assertEqual(page.evaluate(self.WINDOW), ["1.5", "0:16.0", "2"])
+        page.click("#shThumbs img >> nth=1")
+        self.assertIsNotNone(page.evaluate("() => SH.poster"))
+        page.evaluate("() => { Object.defineProperty(v, 'currentTime', {get: () => 4.1, set: () => {}, configurable: true}); }")
+        page.click("#sharebox button[onclick=\"shNow('from')\"]")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.1", "0:16.0", ""])
+        self.assertIsNone(page.evaluate("() => SH.poster"))
+
+    def test_share_window_rule_is_the_servers(self):
+        """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
+        from acroscope import share
+        page = self.open(self.LONG)
+        spans = [(a / 100, (a + n) / 100) for a in range(0, 3000, 70) for n in (0, 100, 998, 999, 1000, 1001, 4000)]
+        self.assertEqual(page.evaluate("s => s.map(([start, end]) => shPad({start, end}))", spans), [share.default_pad(*s) for s in spans])
+
+    def test_share_window_choices_under_a_thumb(self):
+        """Both choices are in reach at the phone's size, upright and on its side, and nothing spills."""
+        for size in (PHONE, LANDSCAPE, DESKTOP):
+            with self.subTest(size=size["viewport"]):
+                page = self.open(self.LONG, size)
+                page.click("#moments .m[data-id=m01] .ttl")                                   # on its side a moment's buttons come with it
+                page.click("#moments .m[data-id=m01] [data-share]")
+                page.wait_for_selector("#sharebox.open")
+                b = page.evaluate("""() => { const f = $('#sharebox'), F = f.getBoundingClientRect();
+                  return {w: [f.scrollWidth, f.clientWidth], chips: [...f.querySelectorAll('[data-pad]')].map(e => { const r = e.getBoundingClientRect();
+                    return {height: r.height, inside: r.left >= F.left && r.right <= F.right, hit: e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))}; })}; }""")
+                self.assertEqual(len(b["chips"]), 2, b)
+                self.assertLessEqual(b["w"][0], b["w"][1], b)
+                self.assertTrue(all(c["inside"] and c["hit"] and (size is DESKTOP or c["height"] >= 28) for c in b["chips"]), b)
+                (page.click if size is DESKTOP else page.tap)("#sharebox [data-pad='2']")
+                self.assertEqual(page.evaluate(self.WINDOW), ["0:00.25", "0:14.75", "2"])
+
     def test_share_panel_from_a_link_and_back(self):
         """The shares tab links a moment as the player's own links do, plus &share=1: the moment plays and its
         share panel opens. The panel links back to the tab."""
@@ -1592,6 +1713,7 @@ class PlayerTest(unittest.TestCase):
         page.click(f"#moments .m[data-id={m2['id']}] [data-share]")
         page.wait_for_selector("#sharebox.open")
         self.assertEqual(page.evaluate("() => [clip, SH.video, SH.moment]"), ["2026-10-16_002.mp4", "2026-10-16_002.mp4", m2["id"]])
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:01.0", "0:06.0", "2"])              # a clip nobody measured: no end to stop the 2 s at
         page.evaluate("() => loadClip('2026-10-16_001.mp4')")
         page.wait_for_function("() => !document.querySelector('#sharebox.open')")
         self.assertIsNone(page.evaluate("() => SH"))
@@ -1604,6 +1726,7 @@ class PlayerTest(unittest.TestCase):
         self.assertFalse(page.is_checked("#shSticks"))
         self.assertTrue(page.is_disabled("#shSticks"))
         self.assertIn("no blackbox match", page.text_content("#shSticksNote"))
+        self.assertEqual([page.input_value("#shFrom"), page.input_value("#shTo")], ["0:04.0", "0:08.0"])   # the 2 s after it stop at the clip's end
         page.fill("#shTo", "0:03.0")                                                       # before the start: refused by the server, said in the panel
         page.click("#shPublish")
         page.wait_for_function("() => $('#shMsg').textContent.length > 0 && !$('#shMsg').classList.contains('busy')", timeout=20000)
