@@ -578,6 +578,29 @@ class IngestTest(_Scratch):
         self.assertEqual(self.prints(db), {("b5", "VID0001.mov"): second})
         self.assertEqual(db.fingerprints([first, second]), {second: "have"})
 
+    def test_a_done_batch_has_only_the_clips_it_took_in(self):
+        """A clip a run failed on and that was taken out of the batch before the retry: the batch is done without
+        it, and what was noted of it when the run took it is not `have`. Nothing lets a card be freed of a clip
+        ingest never took in."""
+        b = self.data / "inbox" / "b6"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        make_clip(b / "VID0002.mov")
+        (b / ".done").write_text("")
+        short, failed = fingerprints.of(b / "VID0001.mov"), fingerprints.of(b / "VID0002.mov")
+        self.env["FAIL_ENCODE"] = "VID0002.mov"
+        r = self.run_patched("b6", FAIL_ENCODE)
+        self.assertNotEqual(r.returncode, 0)
+        del self.env["FAIL_ENCODE"]
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.fingerprints([short, failed]), {short: "arriving", failed: "arriving"})
+        (b / "VID0002.mov").unlink()                                         # back in the batch after the failure, and taken out by hand
+        db.retry_batch("b6")
+        r = self.run_patched("b6", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((db.batch("b6")["status"], db.batch_clips("b6")), ("done", {"VID0001.mov": ""}))
+        self.assertEqual(db.fingerprints([short, failed]), {short: "have"})
+
     def test_a_copy_pushed_over_is_the_one_noted_though_the_run_that_took_it_stopped_before_its_note(self):
         """A run takes the copy pushed over a clip and stops before it has noted it: killed there, or the note
         fails. The clip waits in taking/, not among the ones a run noted, so the retry notes it over what is noted
@@ -610,6 +633,23 @@ class IngestTest(_Scratch):
                 self.assertEqual(self.prints(db)[(batch, "VID0001.mov")], second)
                 self.assertEqual(db.fingerprints([first, second]), {second: "have"})
                 self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())      # nothing left on root's side
+
+    def test_housekeeping_reads_a_trash_day_on_its_last_night_before_it_goes(self):
+        """The fingerprints first, the trash's old days after: a clip held from before in a day housekeeping
+        empties this very run is still read."""
+        old = self.data / "trash" / "2000-01-01" / "2026-10-11-old" / "short" / "VID0001.mov"
+        old.parent.mkdir(parents=True)
+        make_short_clip(old, 3)
+        came = fingerprints.of(old)
+        db = Db(self.root / "t.db")
+        db.set_batch("old", status="done")
+        db.add_batch_clip("old", "VID0001.mov", "", "2026-10-11-old", trash=str(old.relative_to(self.data)), length=3.0)
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["fingerprints_noted"], out["trash_emptied"]), (1, ["2000-01-01"]))
+        self.assertFalse(old.exists())
+        self.assertEqual(db.fingerprints([came]), {came: "have"})
 
     def test_housekeeping_notes_the_fingerprints_of_the_clips_held_from_before(self):
         """A clip ingested before the server kept fingerprints gets its own from the bytes as it came, wherever ingest

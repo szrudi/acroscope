@@ -1480,6 +1480,12 @@ class KnownTest(_Drop):
         self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
         self.assertEqual(len(self.noted()), 2)
 
+    def test_a_staged_clip_gone_from_beside_the_server_holds_no_question_back(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        self.staged("VID00001.mov").unlink()                                 # declared still, and not there
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+
     @mock.patch.dict(drop._prints, clear=True)
     def test_what_was_read_for_a_commit_is_not_kept(self):
         self.put("VID00001.mov", CLIP)
@@ -1488,6 +1494,20 @@ class KnownTest(_Drop):
         self.assertEqual(drop._prints, {})                                   # with no question asked meanwhile, too
         self.assertEqual(drop.known([fp(self.OTHER_CLIP)])["arriving"], [fp(self.OTHER_CLIP)])
         self.assertEqual(list(drop._prints), [self.staged("VID00002.mov", self.B2, OTHER)])
+
+    def test_a_staged_clip_is_read_once_for_as_long_as_it_stays_as_it_is(self):
+        twin = bytes(reversed(CLIP))
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.fingerprints, "of", wraps=drop.fingerprints.of) as of:
+            for _ in range(3):
+                self.assertEqual(drop.known([fp(CLIP)])["arriving"], [fp(CLIP)])
+            self.assertEqual(of.call_count, 1)
+            f = self.staged("VID00001.mov")
+            was = os.stat(f)
+            f.write_bytes(twin)                                              # changed from beside the server, at its length
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 1))
+            self.assertEqual(drop.known([fp(CLIP), fp(twin)])["arriving"], [fp(twin)])
+            self.assertEqual(of.call_count, 2)
 
     def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
         """The clips are read before the commit changes anything: what it would have left out is still staged, and

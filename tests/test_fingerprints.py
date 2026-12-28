@@ -3,8 +3,10 @@ keeps of the fingerprints and says of them, and the ones worked out for the clip
 else handles a clip's bytes: a clip prepared before its commit (#112: its encode and its rebuild are other bytes), and
 the Bin taking a session whole and giving it back (#23, #18). The drop's question is in tests/test_drop.py and
 tests/test_drop_api.py, ingest's own noting in tests/test_ingest.py."""
+import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,7 +51,12 @@ class OfTest(unittest.TestCase):
         self.assertEqual(VECTORS["piece"], fingerprints.PIECE)
         self.assertGreaterEqual(len(VECTORS["vectors"]), 10)
         for v in VECTORS["vectors"]:
-            self.assertEqual(self.of(pattern(v["size"], v["seed"])), v["fingerprint"], v)
+            data = pattern(v["size"], v["seed"])
+            self.assertEqual(self.of(data), v["fingerprint"], v)
+            # and the rule as it is written, worked out here: the size, the first piece, the last piece or what of
+            # it the first did not hold
+            ends = data[:PIECE] + data[max(PIECE, len(data) - PIECE):]
+            self.assertEqual(hashlib.sha256(struct.pack(">q", len(data)) + ends).hexdigest(), v["fingerprint"], v)
 
     def test_the_two_ends_and_the_size_are_what_counts(self):
         clip = pattern(3 * PIECE + 17, 3)
