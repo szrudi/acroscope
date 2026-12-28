@@ -1410,6 +1410,11 @@ class PlayerTest(unittest.TestCase):
         q = f"?session={session}" if session else "?all=1"
         return json.loads(urllib.request.urlopen(f"{self.url}/api/shares{q}").read())["shares"]
 
+    def take_down(self, session):
+        """A cleanup: the shares of `session` that are still up, so a test that failed halfway leaves the next one none."""
+        for r in self.shares(session):
+            urllib.request.urlopen(urllib.request.Request(f"{self.url}/api/share/{r['token']}", method="DELETE")).read()
+
     def test_share_a_moment(self):
         """The ⤴ on a moment opens the panel filled in (the moment plus 2 s each side, its title, the sticks on
         since a match covers it), frames across the window to pick the preview image, a preview of the bundle in a
@@ -1737,6 +1742,7 @@ class PlayerTest(unittest.TestCase):
         proxy's 502) left "publishing…" for good; an answer for a panel closed meanwhile threw and orphaned its
         preview. Now: the buttons wait, an error is said and the buttons come back, and a late preview for a
         closed panel is dropped."""
+        self.addCleanup(self.take_down, self.SHARE)                                           # also when this fails halfway; after the page is closed
         page = self.open(self.SHARE)
         page.click("#moments .m[data-id=m01] [data-share]")
         page.wait_for_selector("#sharebox.open")
@@ -1759,13 +1765,16 @@ class PlayerTest(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertIsNone(page.query_selector("#sharebox.open"))
         self.assertEqual(len(held), 1)
-        held[0].continue_()
-        previews = lambda: [d for d in (self.root / "cache" / "share-preview").glob("*") if d.is_dir()] if (self.root / "cache" / "share-preview").exists() else []
-        for _ in range(100):                                                                 # rendered, then dropped by the page
-            if page.evaluate("() => !$('#shPreview').disabled") and not previews():
+        late = held[0].fetch()                                                               # the server's answer in hand: the preview is rendered
+        made = self.root / "cache" / "share-preview" / late.json()["preview"]
+        self.assertTrue(made.is_dir())
+        held[0].fulfill(response=late)                                                       # only now the page hears of it
+        for _ in range(100):                                                                 # this preview, dropped by the page
+            if not made.exists():
                 break
             time.sleep(0.1)
-        self.assertEqual(previews(), [])
+        self.assertFalse(made.exists())
+        self.assertFalse(page.is_disabled("#shPreview"))
         page.unroute("**/api/share/preview")
         page.click("#moments .m[data-id=m01] [data-share]")
         page.wait_for_selector("#sharebox.open")
