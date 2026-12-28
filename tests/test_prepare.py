@@ -1215,6 +1215,12 @@ class BackgroundTest(_Prep):
             self.assertEqual(config.PREP_MIN_FREE, 1 << 30)
         self.assertIn("less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB)", page)
 
+    def test_the_stack_can_set_the_room_kept_free(self):
+        """The container gets the variables its compose file lists and no other: a setting that is not there cannot
+        be set on the stack. Unset there it arrives empty, which is the default."""
+        compose = (Path(__file__).resolve().parent.parent / "compose.yaml").read_text()
+        self.assertIn("      ACROSCOPE_PREP_MIN_FREE: ${ACROSCOPE_PREP_MIN_FREE:-}\n", compose)
+
     def test_a_child_that_found_no_room_itself_is_tried_when_there_is_room(self):
         """The server asks for room and so does the child: the disk can fill between the two. The child then leaves
         nothing and ends well, and the file is one held back, not one tried."""
