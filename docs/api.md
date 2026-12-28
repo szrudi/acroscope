@@ -127,7 +127,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/share/preview` | `{session, moment \| video, start?, end?, pad?, text?, sticks?, audio?, poster?}`: the bundle rendered into the cache, served back at `/share-preview/<id>/` (the player's look before publishing). Without `start` and `end` the window is the moment and `pad` s each side: 2, or 0 for a moment of 10 s or longer, unless given. |
 | `DELETE /api/share/preview/<id>` | Drops a preview. |
 | `POST /api/share` | The same plus `{expires?, preview?}`: published (a preview whose facts still match is taken as it is). Gives the share's row with its url. |
-| `POST /api/share/<token>` | The same, as an edit of a share that is up: the bundle made again and swapped in under its token, the row updated, the expiry kept unless given. |
+| `POST /api/share/<token>` | The same, as an edit of a share that is up: the bundle made again and swapped in under its token, the row updated, the expiry kept unless given. The body names what the share is of, as its row has it (the session, and the moment or, for a clip's own window, the clip under any of its names). Another moment or clip is a 400 that says both, before anything is cut. One that is not there is a 404, as on the other share routes. |
 | `DELETE /api/share/<token>` | Takes one down. |
 
 ## For a CLI on another machine

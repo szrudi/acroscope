@@ -31,6 +31,14 @@ data dir (`ACROSCOPE_SHARES` for another folder) and prints the link.
 `--update` makes the share from what the command says and nothing else: an option left out is its default again, not
 what the share had. Without `--pad` or `--from` and `--to` that is the moment's default window. Only the expiry stays.
 
+`--update` edits the moment the share was made of, and no other. The session and the moment it names must be the
+share's own, as they are now: a share follows its session through a rename and its clip into another session. Another
+moment under the token is refused before anything is cut, with both said; what else is to be shared gets a link of
+its own.
+
+A share whose moment was deleted since is a share of its clip alone. The command names a moment, so it cannot edit
+that share: `POST /api/share/<token>` with the clip can, and `unshare` takes it down.
+
 `acroscope unshare <token>` takes a share down at once. `acroscope shares` lists what is up (`--all` with the expired
 and revoked ones).
 
