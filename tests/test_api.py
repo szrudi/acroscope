@@ -159,6 +159,30 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn("file not found", r.stdout)
         self.assertEqual(self.r.unmatch("2026-10-07-s", "2026-10-07_001.mp4", 1), 1)
 
+    def test_what_needs_the_clips_runs_on_the_server(self):
+        """A client has no clips: automatch runs where they are and the client says what the server said; a frame and
+        a sheet are cut there and fetched, and the path a client prints is the copy in its own cache."""
+        root = Path(self.tmp.name)
+        env = dict(os.environ, ACROSCOPE_URL=self.url, ACROSCOPE_DATA=str(root / "nowhere"),
+                   ACROSCOPE_CACHE=str(root / "client-cache-2"), ACROSCOPE_DB=str(root / "unused.db"))
+        cli = lambda *args: subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, capture_output=True, text=True)
+        S = "2026-09-29-client"
+        (root / "data" / "videos" / S).mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=2:s=160x120:r=30", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", str(root / "data" / "videos" / S / "2026-09-29_001.mp4")], check=True)
+        self.r.refresh(S, probe_videos=False)
+        said = self.r.cli(["automatch", S, "001"])                            # the server's own words, whichever OSD fonts it has
+        r = cli("automatch", S, "001")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (said["code"], said["stdout"], said["stderr"]))
+        self.assertIn("2026-09-29_001.mp4: ", r.stdout + r.stderr)
+        self.assertNotIn("nowhere", r.stdout + r.stderr)                       # the clip was never looked for here
+        for what, times in (("frame", ("0.5",)), ("sheet", ("0.5", "1.0"))):
+            r = cli(what, S, "001", *times)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            [path] = r.stdout.split()
+            self.assertEqual(Path(path).parents[2], root / "client-cache-2", what)             # <cache>/frames/<session>/<file>
+            self.assertEqual(Path(path).read_bytes()[:3], b"\xff\xd8\xff", what)              # a JPEG, here
+
     def test_undecoded_log_is_not_decoded_in_the_request(self):
         """A match on a log that is not in the cache yet: events and series answer empty and the decode runs in a
         child, as CLAUDE.md demands (the decoder holds the GIL for ~30 s per file)."""
@@ -205,14 +229,80 @@ class ApiTest(unittest.TestCase):
                                                       "rcCommand[2]": step(500, -250), "rcCommand[3]": step(1250, 2000)})
         self.r.refresh(S, probe_videos=False)
         self.r.set_match(S, "2026-10-08_001.mp4", "sticks.bbl", 1, 3.0)
-        get = lambda clip: json.loads(urllib.request.urlopen(f"{self.url}/api/session/{S}/sticks?video={clip}").read())
+        get = lambda clip, more="": json.loads(urllib.request.urlopen(f"{self.url}/api/session/{S}/sticks?video={clip}{more}").read())
         [s] = get("2026-10-08_001.mp4")
         self.assertEqual((s["offset"], s["arm"], s["bbl"], s["step"]), (3.0, 1, "sticks.bbl", 0.02))
+        self.assertEqual(s["length"], 1.995)                                   # the player draws within offset .. offset + length
         self.assertEqual(len(s["roll"]), 100)                                  # 0 .. 1.995 s every 20 ms
         at = lambda i: {k: s[k][i] for k in ("throttle", "yaw", "pitch", "roll")}
         self.assertEqual(at(0), {"throttle": 25, "yaw": -100, "pitch": -20, "roll": 50})
         self.assertEqual(at(75), {"throttle": 100, "yaw": 50, "pitch": 100, "roll": -100})
         self.assertEqual(get("2026-10-08_002.mp4"), [])                       # no match, no sticks
+        [fine] = get("2026-10-08_001.mp4", "&step=0")                         # no step at all: the finest there is, 10 ms
+        self.assertEqual((fine["step"], len(fine["roll"])), (0.01, 200))
+
+    def test_series(self):
+        """The lanes under a clip, a row per step for each matched arm: the throttle in % of the stick's 1000..2000,
+        the tilt in degrees, the battery in volts (the log counts hundredths) and the fastest axis in deg/s. A tenth
+        of a second a row, or the step asked for."""
+        root = Path(self.tmp.name)
+        S = "2026-10-08-series"
+        (root / "data" / "videos" / S).mkdir()
+        (root / "data" / "videos" / S / "2026-10-08_001.mp4").write_bytes(b"")
+        (root / "data" / "blackbox" / "series.bbl").write_bytes(b"")
+        step = lambda a, b: lambda t: a if t < 1 else b                     # one value for the first second, one after
+        cols = {f"{f}[{i}]": (lambda t: 0.0) for f in ("accSmooth", "gyroADC", "imuQuaternion") for i in range(3)}
+        cols |= {"rcCommand[3]": step(1250, 2000), "vbatLatest": step(1580, 1490), "gyroADC[0]": step(-300, 20), "gyroADC[2]": step(40, 120)}
+        fake_arm(root / "cache", "series", 2.0, 200, cols)
+        self.r.refresh(S, probe_videos=False)
+        self.r.set_match(S, "2026-10-08_001.mp4", "series.bbl", 1, 3.0)
+        get = lambda more="": json.loads(urllib.request.urlopen(f"{self.url}/api/session/{S}/series?video=001{more}").read())
+        [s] = get()
+        self.assertEqual((s["offset"], s["arm"], s["bbl"], s["step"], s["length"]), (3.0, 1, "series.bbl", 0.1, 1.995))
+        self.assertEqual(s["fields"], ["throttle", "tilt", "vbat", "gyro_max"])
+        self.assertEqual(len(s["rows"]), 20)                                   # 0 .. 1.995 s every 100 ms
+        self.assertEqual((s["rows"][0], s["rows"][-1]), ([25, 0, 15.8, 300], [100, 0, 14.9, 120]))
+        [s] = get("&step=0.5")
+        self.assertEqual((s["step"], s["rows"]), (0.5, [[25, 0, 15.8, 300]] * 2 + [[100, 0, 14.9, 120]] * 2))
+
+    def test_suggestions_on_their_clips(self):
+        """The suggestions of a session's arms. The API gives a clip its own (and the session all of them), each
+        placed on its clip: video time = arm time + the match's offset. The CLI, run on the server, places a matched
+        arm's the same way and lists the arms no clip is matched to as well, at their arm time, unless told
+        --matched-only."""
+        root = Path(self.tmp.name)
+        S = "2026-09-28-suggestions"
+        (root / "data" / "videos" / S).mkdir()
+        logs = [f"BTFL_BLACKBOX_LOG_TEST_20260928_10000{n}" for n in (1, 2, 3)]
+        for n, (log, at) in enumerate(zip(logs, (2.0, 1.0, 3.0)), 1):         # a roll in each log, half a second long, at `at`
+            if n < 3:
+                (root / "data" / "videos" / S / f"2026-09-28_00{n}.mp4").write_bytes(b"")
+            (root / "data" / "blackbox" / f"{log}.bbl").write_bytes(b"")
+            roll = lambda v, at=at: lambda t: v if at <= t < at + 0.5 else 0.0
+            cols = {f"{f}[{i}]": (lambda t: 0.0) for f in ("accSmooth", "gyroADC", "gyroUnfilt", "rcCommand", "imuQuaternion") for i in range(3)}
+            cols |= {"accSmooth[2]": lambda t: 2048.0, "gyroADC[0]": roll(500.0), "gyroUnfilt[0]": roll(500.0), "rcCommand[0]": roll(375.0),
+                     "rcCommand[3]": lambda t: 1500.0, "vbatLatest": lambda t: 380.0}
+            fake_arm(root / "cache", log, 5.0, 400, cols)
+        self.r.refresh(S, probe_videos=False)
+        self.r.set_match(S, "2026-09-28_001.mp4", logs[0] + ".bbl", 1, 10.0)
+        self.r.set_match(S, "2026-09-28_002.mp4", logs[1] + ".bbl", 1, 4.0)
+        self.r.attach(S, logs[2] + ".bbl")                                    # a log of the day no clip shows
+        placed = lambda rows: sorted((e.get("video"), e.get("start"), e.get("end"), e["arm_from"], e["arm_to"]) for e in rows)
+        get = lambda more="": json.loads(urllib.request.urlopen(f"{self.url}/api/session/{S}/events{more}").read())
+        one, two = ("2026-09-28_001.mp4", 12.0, 12.5, 2.0, 2.5), ("2026-09-28_002.mp4", 5.0, 5.5, 1.0, 1.5)
+        self.assertEqual(placed(get("?video=001")), [one])
+        self.assertEqual(placed(get("?video=002")), [two])
+        self.assertEqual(placed(get()), [one, two])
+        cli = lambda *args: self.r.cli(["events", S, "--shipped", *args])
+        out = cli("--json")
+        self.assertEqual(out["code"], 0, out["stderr"])
+        rows = json.loads(out["stdout"])
+        self.assertEqual(placed([e for e in rows if "video" in e]), [one, two])
+        self.assertEqual([(e["bbl"], e["arm"], e["arm_from"], e["arm_to"]) for e in rows if "video" not in e], [("260928_100003", 1, 3.0, 3.5)])
+        self.assertEqual(len(json.loads(cli("--json", "--matched-only")["stdout"])), 2)
+        said = cli()["stdout"].splitlines()
+        self.assertEqual([line.split("|")[0].split()[:2] for line in said if "(no clip)" not in line], [["001", "0:12.0-0:12.5"], ["002", "0:05.0-0:05.5"]])
+        self.assertEqual([line.split("|")[0].split()[:5] for line in said if "(no clip)" in line], [["arm", "1", "3.00-", "3.50", "(no"]])
 
     def test_a_clip_by_its_name_or_number(self):
         """#27: the clip-data calls take a clip as the CLI does, by file, readable name or number; `video=2026-10-14_010`
