@@ -107,7 +107,7 @@ More in [Sharing a trick](sharing.md).
 
 | Command | What it does |
 |---|---|
-| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad 2` or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. |
+| `share <session> <moment>` | Publishes one moment on a secret link: the clip around it with the sticks drawn over it, as a static bundle. Prints the link. Options: `--pad S` (default 2, and 0 for a moment of 10 s or longer) or `--from T --to T`, `--text "..."`, `--expires 30d\|never`, `--no-sticks`, `--audio`, `--poster T`, `--update TOKEN`. |
 | `unshare <token>` | Takes a share down. |
 | `shares [--all]` | The shares that are up; `--all` with the expired and revoked ones. |
 
