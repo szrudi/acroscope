@@ -98,6 +98,15 @@ What it does now (0.3):
   the server answers, what waits goes up without the app being opened, also after a restart of the phone. A run
   the phone cuts short, or one that finds no server (not at home), is tried again later; what went up stays. What
   only you can put right (the device revoked, a file gone) is said in a notification and not tried again.
+  - **Started anew**: a job runs inside the app, and an app the phone holds for nothing (no job of the phone's own
+    in it, no foreground, no screen) it stops within seconds, without a word. A run for which the phone started
+    the app after it was swiped away can end up in such an app: WorkManager, which the jobs run under, takes the
+    swipe for a force stop, schedules its jobs again, and gives back the phone's job while the work runs on.
+  - **What the app does about it**: a job looks every two seconds whether the phone holds the app, and says so in
+    the activity log when it does not. An upload by itself then sends nothing more and puts a new job in its
+    place, which the phone starts at once and holds the app for.
+  - **Once**: for each start of the app. A run not held after that is tried again later, like one the phone cut
+    short.
 - **Upload in the background** (in Settings, once the app is paired): whether the phone lets the app run in the
   background, as the phone says it, with **Allow…** for the phone's own question ("Let app always run in
   background?") and, once allowed, **Phone settings** for the page where it is taken back (the app's battery use).

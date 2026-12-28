@@ -106,7 +106,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   no to `Service.startForeground` to itself, and one the phone stopped with -128, the day's `dataSync` time over by
   its count, which Android 15 to 17 gets wrong after an ask with the app in front: PR 148 has the trace; the jobs
   stay `dataSync` all the same, Rudi, 2026-12-26: `specialUse` has no time limit, and Google Play asks for a reason
-  before it takes an app with it); a stop lets go of the piece on its way at once (`DropClient.call`'s
+  before it takes an app with it; a job also looks every two seconds whether the phone holds the app's process for
+  anything, `Graph.held`, since WorkManager 2.12.0, in an app the phone starts for a job after a swipe ended the
+  last one, takes the swipe for a force stop, schedules its jobs again and ends up giving back the phone's job
+  while the work runs on, and the phone freezes such an app ten seconds later: an upload by itself seen so sends
+  nothing more and puts a new job in its place, `Runner.auto(anew = true)`, once since the app started,
+  `Session.anew`, and is tried again later after that; the collect and the button's upload only say it to the
+  activity log); a stop lets go of the piece on its way at once (`DropClient.call`'s
   `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
   from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree; the activity log
