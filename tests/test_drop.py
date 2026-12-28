@@ -1480,6 +1480,15 @@ class KnownTest(_Drop):
         self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
         self.assertEqual(len(self.noted()), 2)
 
+    @mock.patch.dict(drop._prints, clear=True)
+    def test_what_was_read_for_a_commit_is_not_kept(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP, self.B2, OTHER)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        self.assertEqual(drop._prints, {})                                   # with no question asked meanwhile, too
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)])["arriving"], [fp(self.OTHER_CLIP)])
+        self.assertEqual(list(drop._prints), [self.staged("VID00002.mov", self.B2, OTHER)])
+
     def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
         """The clips are read before the commit changes anything: what it would have left out is still staged, and
         nothing says the batch is complete."""

@@ -655,6 +655,8 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
         db.set_fingerprints(batch, prints)      # its clips' too: from the move on they are found there, not in the staging (known)
         ingest.INBOX_DIR.mkdir(parents=True, exist_ok=True)
         os.rename(files, target)         # onto a name that turned up meanwhile: a full folder or a link refuses, as it should
+        for name in prints:
+            _prints.pop(files / name, None)     # read here as staged files: they are none any more
         _clear(d)
     return _status(batch)
 
