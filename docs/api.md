@@ -12,7 +12,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | 404 | what is asked for is not there |
 | 400 | a write with a value that is refused |
 | 403 | `/api/file` for a file outside the cache |
-| 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played |
+| 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played, a session in the bin asked to play |
 | 503 | a log is still being decoded: try again shortly |
 | 500 | anything else |
 
@@ -52,6 +52,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/session/<s>/move` | `{video, to}`: a clip to another session. |
 | `POST /api/session/<s>/merge` | `{into}` |
 | `DELETE /api/session/<s>/clip?video=` | The clip into `trash/<date>/<s>/`, its matches and moments kept by the bin. |
+| `DELETE /api/session/<s>` | The session whole into [the bin](bin.md#a-deleted-session): `{session, trash, clips, logs, matches, moments}`. 400 while a batch is being brought into it. |
 | `POST /api/scan` | Registers every session folder. |
 | `POST /api/import` | `{session?}`: the pre-database `session.json` files, once. |
 
@@ -71,8 +72,10 @@ An error is `{"error": "..."}`. The status says what kind:
 | `GET /api/inbox` | The batches and their status. A batch a device is still uploading is listed as `uploading`, with what has arrived of it (see [The drop](drop.md#an-upload-in-the-inbox)). |
 | `POST /api/inbox/<batch>/retry` | A failed batch, tried again. |
 | `GET /api/bin` | The clips in `trash/` by id: kind, why, size, session, days left, asked/error. |
+| `GET /api/bin` | A session deleted whole is an item too, `kind: "session"`, with `clips`, `logs`, `matches`, `moments` and its `place`; each of its clips follows it and names it in `of`. |
 | `GET /api/bin/<id>/play` | The clip as the browser plays it (an H.264 copy of one that is not). |
 | `POST /api/bin/<id>/restore` | `{to?}`: a clip asked back for the server's turn (`{asked: true, ...}`). A deleted one whose session is gone, with no `to`: 409 with `session: true`. |
+| `POST /api/bin/<id>/restore` | The id of a deleted session: `{to?}`, the session asked back whole. |
 | `GET /api/devices` | The devices paired for the drop (never a token), and the drop's own address when it has one. |
 | `POST /api/devices` | `{name}`: a new device with its token, in this answer only. |
 | `DELETE /api/devices/<id>` | Revokes one. |
