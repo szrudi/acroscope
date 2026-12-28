@@ -210,8 +210,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
   by the test browser, never from Rudi's own.
 - Who the server answers (#10 step 3, `acroscope/server/guard.py`, `docs/access.md`): every request comes in through
-  `Handler._door` (every `do_*` is that one function): the drop first (`_drop`, its own door), then `_kept_out`,
-  then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
+  `Handler._door` (every `do_*` is that one function): an address that cannot be read is a 400 (`_misspelt`), then
+  the drop (`_drop`, its own door), then `_kept_out`, then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
   `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
   400 (chunked, a length that is no number, two lengths, a header line the parser gave up on, `headers.defects`:
   what a proxy and this server could read differently), and

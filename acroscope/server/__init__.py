@@ -329,8 +329,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- the door
     def _door(self):
-        """Every request, whatever its method: the drop's first (its own door, a device's token), then who is
-        answered at all, then the routes. A method gets no way in of its own."""
+        """Every request, whatever its method: one whose address cannot be read is turned away, the drop's go to
+        its own door (a device's token), then who is answered at all, then the routes. A method gets no way in of
+        its own."""
         if self._misspelt() or self._drop() or self._kept_out():
             return
         self._body_read = False
