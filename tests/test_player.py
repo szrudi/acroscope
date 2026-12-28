@@ -1533,15 +1533,19 @@ class PlayerTest(unittest.TestCase):
 
     def test_share_window_in_one_tap(self):
         """A long moment opens as it was marked, a short one with 2 s each side, and a tap on the other choice sets that
-        one; the choice the window has is lit, and none when it was typed. A share that is up opens with its own."""
+        one; the choice the window has is lit, and none when a typed time makes it neither's. A share that is up opens
+        with its own."""
         page = self.open(self.LONG)
         page.click("#moments .m[data-id=m02] [data-share]")
         page.wait_for_selector("#sharebox.open")
         self.assertEqual(page.evaluate(self.WINDOW), ["0:00.0", "0:11.0", "2"])              # inside the clip
+        self.assertEqual(page.eval_on_selector_all("#sharebox [data-pad]", "els => els.map(e => [e.dataset.pad, e.textContent])"),
+                         [["0", "as marked"], ["2", "±2 s"]])                                 # each says what it does
         page.click("#moments .m[data-id=m01] [data-share]")
         page.wait_for_function("() => $('#shId').textContent === 'm01'")
         self.assertEqual(page.evaluate(self.WINDOW), ["0:02.25", "0:12.75", "0"])            # to the hundredth it was marked at
         page.click("#shThumbs img >> nth=1")
+        self.assertIsNotNone(page.evaluate("() => SH.poster"))
         page.click("#sharebox [data-pad='2']")
         self.assertEqual(page.evaluate(self.WINDOW), ["0:00.25", "0:14.75", "2"])
         self.assertEqual(page.eval_on_selector_all("#shThumbs img", "els => [els[0].dataset.t, els[4].dataset.t]"), ["0.25", "14.75"])   # the frames follow
@@ -1597,6 +1601,25 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(page.evaluate(self.WINDOW), ["0:04.5", "0:15.5", "0"])
         page.click("#sharebox [data-pad='2']")
         self.assertEqual(page.evaluate(self.WINDOW), ["0:02.5", "0:16.0", "2"])
+
+    def test_share_window_lit_by_the_time_not_its_text(self):
+        """The choice the window has is lit however its time was written. `now` is a time of its own: neither is
+        lit, and a picked preview image is let go."""
+        mid = self.api.tag(self.LONG, "2026-10-08_001.mp4", 3.5, 14.0, "typed", [])["id"]
+        self.addCleanup(self.api.untag, self.LONG, mid)
+        page = self.open(self.LONG)
+        page.click(f"#moments .m[data-id={mid}] [data-share]")
+        page.wait_for_selector("#sharebox.open")
+        page.click("#sharebox [data-pad='2']")
+        page.fill("#shFrom", "1.5")
+        page.press("#shFrom", "Tab")
+        self.assertEqual(page.evaluate(self.WINDOW), ["1.5", "0:16.0", "2"])
+        page.click("#shThumbs img >> nth=1")
+        self.assertIsNotNone(page.evaluate("() => SH.poster"))
+        page.evaluate("() => { Object.defineProperty(v, 'currentTime', {get: () => 4.1, set: () => {}, configurable: true}); }")
+        page.click("#sharebox button[onclick=\"shNow('from')\"]")
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:04.1", "0:16.0", ""])
+        self.assertIsNone(page.evaluate("() => SH.poster"))
 
     def test_share_window_rule_is_the_servers(self):
         """The page holds a copy of share.default_pad: the same answer for every length, around the threshold too."""
@@ -1690,6 +1713,7 @@ class PlayerTest(unittest.TestCase):
         page.click(f"#moments .m[data-id={m2['id']}] [data-share]")
         page.wait_for_selector("#sharebox.open")
         self.assertEqual(page.evaluate("() => [clip, SH.video, SH.moment]"), ["2026-10-16_002.mp4", "2026-10-16_002.mp4", m2["id"]])
+        self.assertEqual(page.evaluate(self.WINDOW), ["0:01.0", "0:06.0", "2"])              # a clip nobody measured: no end to stop the 2 s at
         page.evaluate("() => loadClip('2026-10-16_001.mp4')")
         page.wait_for_function("() => !document.querySelector('#sharebox.open')")
         self.assertIsNone(page.evaluate("() => SH"))
