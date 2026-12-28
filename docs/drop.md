@@ -5,9 +5,17 @@ The inbox's second door, for a device that has no rsync, such as a phone with th
 resumable from the last byte that arrived, and then commits the batch with its manifest. The batch reaches `inbox/`
 whole, so [ingest](ingest.md) finds exactly what the laptop's push leaves there.
 
-The code is `acroscope/ingest/drop.py`, its routes `acroscope/server/drop.py`. `tests/drop_client.py` is the device's
-side in plain stdlib. The companion app's upload client is tested against a real `acroscope serve` from this same
-checkout, so the two sides of the protocol change together.
+A computer uses the same door, with the [desktop companion](desktop.md) (#136).
+
+The code is `acroscope/ingest/drop.py`, its routes `acroscope/server/drop.py`. The companion app's upload client is
+tested against a real `acroscope serve` from this same checkout, so the two sides of the protocol change together.
+
+There are two clients, and no third:
+
+| Client | Where | Who uses it |
+|---|---|---|
+| Kotlin | `DropClient.kt` in the app's `core` module | the companion app |
+| Python | `DropClient` in `desktop/acroscope_companion.py`, standard library only | the desktop companion, and the server's own tests (`tests/drop_client.py` loads it from that file) |
 
 ## Pairing
 
@@ -117,6 +125,8 @@ A clip's fingerprint is SHA-256 over its size (eight bytes, big-endian), its fir
 64 hex digits in lower case.
 
 - The companion app works it out on the card (`Fingerprint.kt`).
+- The desktop companion works it out on the card too (`fingerprint` in `desktop/acroscope_companion.py`). It asks
+  before it collects, before it sends a clip and before it offers to free the card.
 - The server works it out from the bytes it received (`acroscope/ingest/fingerprints.py`): it is never sent one.
 - `tests/data/fingerprints.json` holds the vectors both sides check.
 
