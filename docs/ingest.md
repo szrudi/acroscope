@@ -242,7 +242,11 @@ What bounds it:
   log says so, once, when it holds a log back for that. The log is prepared when there is room again.
 - **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back. A disk
   that fills in the middle of a decode leaves nothing. Neither is noted with the file.
-- **No limit on a log's size** beyond those two: ingest has none on what it decodes either.
+- **Size.** A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead. At the decoder's rate (a 16 MB
+  flash dump takes half a minute) a much longer one would not be done within the 5 minutes: it would hold the turn
+  for them and be thrown away. The server's log says so once, and ingest decodes the log at the commit.
+- **Memory.** The decoder holds a whole log in memory, so the ceiling on a log's size bounds that as well.
+- The command run by hand has no ceiling: the ceiling is there for the turn's time.
 
 What it rests on:
 

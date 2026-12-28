@@ -1214,6 +1214,31 @@ class BackgroundTest(_Prep):
         if not os.environ.get("ACROSCOPE_PREP_MIN_FREE"):                    # the default, where nothing sets another
             self.assertEqual(config.PREP_MIN_FREE, 1 << 30)
         self.assertIn("less than `ACROSCOPE_PREP_MIN_FREE` free (1 GB)", page)
+        self.assertEqual(self.jobs.PREPARE_MAX, 64 << 20)
+        self.assertIn("A log over 64 MB (`server.jobs.PREPARE_MAX`) is not decoded ahead", page)
+
+    def test_a_log_over_the_ceiling_is_left_to_ingest(self):
+        """A log too long to be decoded within the turn's time is not started on: said once, the log behind it gets
+        its turn, and ingest decodes it at the commit as it decodes every log."""
+        self.put("a.bbl", LOG + b"\x01")                                    # a byte over
+        self.put("b.bbl", LOG)                                               # just at it
+        self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
+        with mock.patch.object(self.jobs, "PREPARE_MAX", len(LOG)), mock.patch("builtins.print") as said:
+            with mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62):
+                self.assertFalse(self.jobs.prepare_staged())                 # the long one waits for no room; the one behind it does
+            self.assertTrue(self.jobs.prepare_staged())
+            for _ in range(3):
+                self.assertFalse(self.jobs.prepare_staged())
+        self.assertEqual([a[3] for a, k in self.ran], ["b.bbl"])
+        self.assertEqual(said.call_args_list, [mock.call(f"prepare {B}/a.bbl: {len(LOG) + 1} bytes, over the {len(LOG)} a log is decoded ahead up to: left to ingest", flush=True),
+                                               mock.call("prepare: the cache's disk is short of room, no staged log is decoded ahead", flush=True),
+                                               mock.call(f"prepare {B}/b.bbl", flush=True)])
+        self.assertEqual(self.tree(self.prep("a.bbl")), [])                  # nothing noted with the file
+        self.commit("a.bbl", "b.bbl")
+        said = []
+        ingest.process_batch(B, log=said.append)
+        self.assertEqual(self.children, [("arms", "a.bbl")])
+        self.assertEqual([m for m in said if "ahead" in m or "prepared" in m], [f"{B}: b.bbl: decoded ahead"])
 
     def test_the_stack_can_set_the_room_kept_free(self):
         """The container gets the variables its compose file lists and no other: a setting that is not there cannot

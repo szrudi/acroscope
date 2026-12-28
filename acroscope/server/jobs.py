@@ -224,6 +224,8 @@ def ingest_pending() -> None:
 
 
 PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
+PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a longer one would not be done in that time (a
+                                 # flash dump is 16 MB and takes half a minute), and the decoder holds a log in memory
 _prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room = False                 # a log was held back for the cache's disk being short of room: said once, not every turn
 
@@ -233,6 +235,9 @@ def prepare_staged() -> bool:
     turn, so a batch committed meanwhile waits a log's decode at most, and that no longer than PREPARE_TIMEOUT. True
     when a child ran.
 
+    A log over PREPARE_MAX is not started on: said once, and ingest decodes it at the commit, as it decodes every
+    log that was not prepared.
+
     A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
     a server started later does not try it either; one that left nothing at all is not started again by this
     server. Ingest decodes the log anyway. A log is held back while the cache's disk is short of room (the child
@@ -241,6 +246,10 @@ def prepare_staged() -> bool:
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["stamp"])
         if key in _prepared:
+            continue
+        if f["stamp"][1] > PREPARE_MAX:
+            _prepared.add(key)
+            print(f"prepare {f['batch']}/{f['name']}: {f['stamp'][1]} bytes, over the {PREPARE_MAX} a log is decoded ahead up to: left to ingest", flush=True)
             continue
         if not prepare.room():
             if not _no_room:
