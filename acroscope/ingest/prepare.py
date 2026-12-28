@@ -51,11 +51,17 @@ from ..sources import blackbox, osd
 VERSION = 1          # of prep.json, and of how a clip is looked at, compressed and clocked where that is not one of
                      # `_made`'s numbers: what was prepared under another is not taken
 HELD_BACK = 75       # the exit of a `prepare` child that was held back for room (sysexits' "try again later")
+HELD_BACK_TWICE = 76  # and of one held back with its recording rebuilt and no room for the encode beside it (NoRoomTwice)
 
 
 class NoRoom(Exception):
     """The file's disk is short of the room its preparation needs, or filled under the work: nothing was prepared,
     and that says nothing of the file."""
+
+
+class NoRoomTwice(NoRoom):
+    """A recording that never finished was rebuilt, and there is no room for its encode beside the rebuild: this
+    clip needs twice its size, which only the look could find out."""
 
 
 def room(name: str, size: int) -> bool:
@@ -84,7 +90,7 @@ def _made(stamp: list, name: str) -> dict:
 def _record(folder: Path) -> dict | None:
     """A prepared file's prep.json; None when there is none that can be read."""
     try:
-        rec = json.loads((folder / "prep.json").read_text())
+        rec = json.loads((folder / drop.RECORD).read_text())
     except (OSError, ValueError):
         return None
     return rec if isinstance(rec, dict) else None
@@ -105,7 +111,8 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
     {length, repair}: what it is, and for one that is kept (ingest.SHORT_CLIP) its encode in `work` and what
     ingest._encoded says of it, with its size and the OSD layouts its clock was read with. The rebuild of a recording that never
     finished is not kept: its encode is, and a short one's is a second's work for ingest."""
-    rebuilt = work / "repaired" / name                                  # as ingest names it: a note of it reads the same
+    rebuilt = work / "repaired" / name                                  # as ingest names it: what the record says of a
+                                                                        # rebuild that failed reads as ingest's note does
     try:
         seen = ingest._look(own, name, rebuilt)
         if "error" in seen:
@@ -113,7 +120,7 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
         if seen["length"] < ingest.SHORT_CLIP:
             return seen
         if seen["repair"] and not room(name, own.stat().st_size):       # the rebuild is on the disk now, and its encode
-            raise NoRoom(name)                                          # comes beside it: twice the clip in all
+            raise NoRoomTwice(name)                                     # comes beside it: twice the clip in all
         clip = work / f"{secrets.token_hex(4)}.mp4"                     # a name of its own: its reading is filed under it
         read_with = []
 
@@ -122,7 +129,8 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
             then are the ones it is read with and filed under, and the record's."""
             read_with.append(osd.stamp(fresh=True))
         made = ingest._encoded(rebuilt if seen["repair"] else own, clip, said, clocking=clocking)
-        return seen | {"clip": clip.name, "size": clip.stat().st_size, "osd": read_with[0]} | made   # its size: what `take` knows a whole encode by
+        asked = read_with[0] if read_with else osd.stamp(fresh=True)   # an encode that never asked: the layouts as stored now
+        return seen | {"clip": clip.name, "size": clip.stat().st_size, "osd": asked} | made   # its size: what `take` knows a whole encode by
     finally:
         shutil.rmtree(rebuilt.parent, ignore_errors=True)
 
@@ -188,7 +196,7 @@ def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
         if "error" in rec:
             for left in drop._listed(work):                             # whatever of it is still there
                 shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
-        (work / "prep.json").write_text(json.dumps(rec))
+        (work / drop.RECORD).write_text(json.dumps(rec))
         shutil.rmtree(folder, ignore_errors=True)
         os.rename(work, folder)
         if rec.get("clip") and not rec.get("timescale"):
@@ -233,7 +241,7 @@ def failed(device: str, batch: str, name: str, stamp: list, error: str) -> None:
             return
         folder = drop.prep(device, batch, name)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "prep.json").write_text(json.dumps(_made(stamp, name) | {"name": name, "error": error[:200]}))
+        (folder / drop.RECORD).write_text(json.dumps(_made(stamp, name) | {"name": name, "error": error[:200]}))
     except OSError:                                                     # the file or its batch went meanwhile
         drop.unprepare(device, batch, name)
 

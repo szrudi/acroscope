@@ -381,6 +381,18 @@ class PrepareClipTest(_Clips):
         rec = prepare.prepare(DEV, B, "VID0001.mov", progress=heard.append)
         self.assertEqual(heard, [f"{rec['clip']}: the OSD clock runs 2.2x the clip's (a mis-stamped frame rate): re-timed to 33.0 s"])
 
+    def test_a_record_names_its_layouts_even_when_the_clock_was_never_asked_for(self):
+        """The stamp is taken where the encode asks for what hears the clock. An encode that never asks (should
+        that step change) is no failed preparation: the record names the layouts as they are stored at its end."""
+        self.put("VID0001.mov", clip("GOOD"))
+
+        def encoded(use, part, log, pct=None, clocking=None):
+            Path(part).write_bytes(b"h264:25.0:EVEN:x")
+            return {"kept": [[0.0, 30.0]], "codec": "h264", "verified": True, "encoded": 25.0, "duration": 25.0, "timescale": None}
+        with mock.patch.object(ingest, "_encoded", encoded):
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+        self.assertEqual((rec.get("error"), rec["osd"]), (None, f"v{osd.OSD_VERSION}-one"))
+
     def test_the_record_names_the_layouts_the_clock_was_read_with(self):
         """A reading takes the profiles as they are stored when it starts, after the minutes of the encode, and is
         filed under those. They are the record's: not the ones of when the work began, nor the ones stored by the
@@ -440,8 +452,9 @@ class PrepareClipTest(_Clips):
                     if want:
                         self.assertIsNotNone(prepare.prepare(DEV, B, "VID0001.mov"))
                     else:
-                        with self.assertRaises(prepare.NoRoom):             # held back: said apart from "nothing to prepare"
+                        with self.assertRaises(prepare.NoRoom) as held:     # held back: said apart from "nothing to prepare"
                             prepare.prepare(DEV, B, "VID0001.mov")
+                        self.assertNotIsInstance(held.exception, prepare.NoRoomTwice)
                         self.assertIsNone(self.left())
         with mock.patch.object(drop, "_free", lambda: 0):
             self.assertTrue(prepare.room("a.bbl", 10))                      # a log's room is the cache's
@@ -460,7 +473,7 @@ class PrepareClipTest(_Clips):
             return r
         with mock.patch.object(repair, "rebuild", on_a_disk), mock.patch.object(drop, "_free", lambda: self.free):
             self.free = 2 * len(data) - 1
-            with self.assertRaises(prepare.NoRoom):
+            with self.assertRaises(prepare.NoRoomTwice):                    # said apart: the turn asks twice for this clip from now on
                 prepare.prepare(DEV, B, "VID0001.mov")
             self.assertEqual((self.compressed, self.left()), ([], None))
             self.free = 2 * len(data)
@@ -521,14 +534,17 @@ class TakeTest(_Clips):
 
     def test_what_a_rebuild_says_of_its_file_reads_the_same_ahead(self):
         """A rebuild ffmpeg refuses to write says so by the file it was writing. That is the clip's own name ahead
-        as at ingest, so the note in the trash reads the same."""
+        as at ingest: what the record says of the clip is what ingest notes of it (ingest looks itself, and takes
+        no such word from the record)."""
         def refused(src, dst):
             raise repair.NotRepairable(f"ffmpeg could not write its frames: {Path(dst).name}: Invalid argument")
         with mock.patch.object(repair, "rebuild", refused):
-            ahead, plain = self.both(clip("UNFN"))
-        self.assertEqual(ahead, plain)
-        self.assertIn("(ffmpeg could not write its frames: VID0001.mov: Invalid argument)", plain["notes"]["VID0001.mov"]["error"])
-        self.assertEqual(self.words(B), self.words(LATER))
+            self.put("VID0001.mov", clip("UNFN"))
+            rec = prepare.prepare(DEV, B, "VID0001.mov")
+            self.hand_in("VID0001.mov")
+            self.ingest()
+        self.assertIn("(ffmpeg could not write its frames: VID0001.mov: Invalid argument)", rec["broken"])
+        self.assertEqual(rec["broken"], notes(self.db, B)["VID0001.mov"]["error"])       # ingest's own look, in the same words
 
     def test_a_clip_a_killed_run_had_taken_is_still_asked_for_what_was_prepared(self):
         """An ingest that was killed after it took a clip out of the inbox leaves the clip in its work folder, and
@@ -1014,7 +1030,7 @@ class CleanupClipsTest(_Clips):
 
 class GiveBackTest(_Clips):
     """The data's disk when it runs short: what is prepared is a head start, an upload is the day's flying. The drop
-    gives prepared clips back before it says it is full."""
+    gives prepared clips' encodes back before it says it is full."""
     def setUp(self):
         super().setUp()
         for n, batch in ((1, B), (2, B), (3, LATER)):
@@ -1022,35 +1038,80 @@ class GiveBackTest(_Clips):
             prepare.prepare(DEV, batch, f"VID000{n}.mov")
         self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
-        self.one, self.two, self.three = (sum(p.stat().st_size for p in self.clip_prep(f"VID000{n}.mov", batch).iterdir()) for n, batch in ((1, B), (2, B), (3, LATER)))
+        self.one, self.two, self.three = (self.encode(f"VID000{n}.mov", batch).stat().st_size for n, batch in ((1, B), (2, B), (3, LATER)))
+        self.free = 1 << 40
         for p in (mock.patch.object(drop, "DROP_MIN_FREE", 10_000), mock.patch.object(drop, "_free", lambda: self.free)):
             p.start()
             self.addCleanup(p.stop)
 
-    def prepared(self) -> list[str]:
-        return [p for p in self.tree(self.data / "prep") if p.endswith("/prep.json")]
+    def encode(self, name: str, batch: str = B) -> Path:
+        return next(p for p in self.clip_prep(name, batch).iterdir() if p.name != "prep.json")
+
+    def encodes(self) -> list[str]:
+        """The device's prepared clips whose encode is still there, as <batch>/<name>."""
+        return sorted(f"{d.parent.name}/{d.name}" for b in (B, LATER) for d in self.clip_prep("x", b).parent.glob("VID*")
+                      if not d.is_symlink() and any(p.name != "prep.json" for p in d.iterdir()))
+
+    def records(self) -> list[str]:
+        return [p for p in self.tree(self.data / "prep" / DEV) if p.endswith("/prep.json") and "/." not in p]
 
     def test_prepared_clips_are_given_back_before_the_drop_says_it_is_full(self):
-        """As many as the new file needs and no more, the last batch's first and in a batch its last clip's: the
-        ones ingest would reach last. The room they leave is counted by their sizes: a disk may take its time to
-        say it is free again."""
-        self.free = 10_000 + 99                                               # the disk's word, the same all the way
-        self.assertEqual(drop.create(DEV, B, "VID0007.mov", 99), 0)         # room for it as it is
-        self.assertEqual(len(self.prepared()), 3)
-        self.assertEqual(drop.create(DEV, B, "VID0008.mov", 1), 0)          # one byte short: one clip's worth is given back
-        self.assertEqual(self.prepared(), [f"{DEV}/{B}/VID0001.mov/prep.json", f"{DEV}/{B}/VID0002.mov/prep.json"])
-        self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.two - 1), 0)   # 100 still to come: exactly the next one's worth short
-        self.assertEqual(self.prepared(), [f"{DEV}/{B}/VID0001.mov/prep.json"])
+        """As many as the new file needs and no more, the highest batch id first and in a batch its last clip. The
+        room they leave is counted by their sizes: a disk may take its time to say it is free again. The server's
+        log says which went, and for what."""
+        self.free = 10_000 + 99                                             # the disk's word, the same all the way
+        with mock.patch("builtins.print") as said:
+            self.assertEqual(drop.create(DEV, B, "VID0007.mov", 99), 0)     # room for it as it is
+            self.assertEqual(len(self.encodes()), 3)
+            self.assertEqual(drop.create(DEV, B, "VID0008.mov", 1), 0)      # one byte short: one clip's worth is given back
+            self.assertEqual(self.encodes(), [f"{B}/VID0001.mov", f"{B}/VID0002.mov"])
+            self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.two - 1), 0)   # 100 still to come: exactly the next one's worth short
+            self.assertEqual(self.encodes(), [f"{B}/VID0001.mov"])
+        self.assertEqual([c.args[0] for c in said.call_args_list],
+                         [f"prepare {LATER}/VID0003.mov: its encode given back, the drop needed room for {B}/VID0008.mov",
+                          f"prepare {B}/VID0002.mov: its encode given back, the drop needed room for {B}/VID0009.mov"])
         self.assertTrue((self.cache / "prep" / DEV / B / NAME / "prep.json").exists())    # a log's arms are on another disk
 
     def test_nothing_is_given_back_for_a_file_that_would_not_fit_anyway(self):
         self.free = 10_000
-        with self.assertRaises(drop.Full) as e:
-            drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three + 1)
-        self.assertIn("no room on the server's disk", str(e.exception))
-        self.assertEqual(len(self.prepared()), 3)
-        self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three), 0)
-        self.assertIsNone(self.left())                 # and the folders above the last one, gone with it
+        with mock.patch("builtins.print") as said:
+            with self.assertRaises(drop.Full) as e:
+                drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three + 1)
+            self.assertIn("no room on the server's disk", str(e.exception))
+            self.assertEqual((len(self.encodes()), said.call_count), (3, 0))
+            self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three), 0)
+        self.assertEqual((self.encodes(), said.call_count), ([], 3))
+
+    def test_what_is_given_back_is_the_encode_and_the_record_stays(self):
+        """The record says the file was prepared. With it there no server prepares the clip again, only for it to
+        be given back again; ingest finds no encode and compresses the clip. A record alone gives no room: a
+        preparation that failed keeps its note (it is the one try), a short clip its look."""
+        f = self.put("VID0004.mov", clip("GOOD", 4), LATER)                 # the last in the last batch: the first to be asked
+        prepare.failed(DEV, LATER, "VID0004.mov", self.stamp_of(f), "it took over 2100 s")
+        self.put("VID0005.mov", clip("SHRT"), LATER)
+        prepare.prepare(DEV, LATER, "VID0005.mov")
+        before = {p: (self.data / "prep" / DEV / p).read_text() for p in self.records()}
+        self.assertEqual(len(before), 5)
+        self.free = 10_000
+        with mock.patch("builtins.print"):
+            self.assertEqual(drop.create(DEV, B, "VID0009.mov", 1), 0)
+        self.assertEqual(self.encodes(), [f"{B}/VID0001.mov", f"{B}/VID0002.mov"])
+        self.assertEqual({p: (self.data / "prep" / DEV / p).read_text() for p in self.records()}, before)
+        self.assertEqual(prepare.waiting(), [])                             # nothing to prepare again, for this server or a later one
+
+    def test_only_what_went_is_counted(self):
+        """An encode that cannot be removed, or that ingest took meanwhile, made no room: the next one goes."""
+        stuck, unlink = self.encode("VID0003.mov", LATER), Path.unlink
+
+        def unlinks(p, missing_ok=False):
+            if p == stuck:
+                raise PermissionError(13, "Permission denied")
+            return unlink(p, missing_ok=missing_ok)
+        self.free = 10_000
+        with mock.patch.object(Path, "unlink", unlinks), mock.patch("builtins.print") as said:
+            self.assertEqual(drop.create(DEV, B, "VID0009.mov", 1), 0)
+        self.assertEqual(self.encodes(), [f"{B}/VID0001.mov", f"{LATER}/VID0003.mov"])
+        self.assertEqual([c.args[0].split(":")[0] for c in said.call_args_list], [f"prepare {B}/VID0002.mov"])
 
     def test_only_a_finished_preparation_named_as_one_is_given_back(self):
         """Not a work folder (a child may be writing it), not what a link leads to, not what is named otherwise."""
@@ -1062,10 +1123,11 @@ class GiveBackTest(_Clips):
         (root / OTHER / B).symlink_to(elsewhere)
         (root / DEV / LATER / "VID0005.mov").symlink_to(elsewhere / "VID0001.mov")
         self.free = 10_000
-        with self.assertRaises(drop.Full):
-            drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three + 1)
-        self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three), 0)
-        self.assertEqual(self.prepared(), [])
+        with mock.patch("builtins.print"):
+            with self.assertRaises(drop.Full):
+                drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three + 1)
+            self.assertEqual(drop.create(DEV, B, "VID0009.mov", self.one + self.two + self.three), 0)
+        self.assertEqual(self.encodes(), [])
         self.assertEqual(sorted(p for p in self.tree(self.data) if p.endswith("kept.mp4")),
                          sorted([f"elsewhere/VID0001.mov/kept.mp4", f"prep/{DEV}/{B}/.VID0004.mov.abcdefgh/kept.mp4",
                                  f"prep/{DEV}/not-a-batch/VID0001.mov/kept.mp4", f"prep/not-a-device/{B}/VID0001.mov/kept.mp4"]))
@@ -1075,11 +1137,13 @@ class GiveBackTest(_Clips):
         filled, it gets its room from them."""
         sidecar = len(json.dumps({"date": "2026-10-11", "session": "park"}))
         self.free = 10_000 + sidecar - (self.one + self.two + self.three)
-        self.hand_in("VID0001.mov", "VID0002.mov", NAME)
-        self.assertEqual(self.prepared(), [])
+        with mock.patch("builtins.print"):
+            self.hand_in("VID0001.mov", "VID0002.mov", NAME)
+        self.assertEqual(self.encodes(), [])
         del self.compressed[:]
         self.ingest()
         self.assertEqual((len(self.compressed), self.outcome()["status"], self.aside()), (2, ("done", None), []))
+        self.assertEqual(self.tree(self.data / "prep" / DEV / B), [])       # the records went with the batch
 
 
 class BackgroundClipsTest(_Clips):
@@ -1090,7 +1154,7 @@ class BackgroundClipsTest(_Clips):
         self.ran = []
         for p in (mock.patch.object(jobs, "_cli", lambda *a, **k: self.ran.append((a, k)) or self.child(*a)),
                   mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", set()),
-                  mock.patch.object(jobs, "_twice", set(), create=True)):
+                  mock.patch.object(jobs, "_twice", set())):
             p.start()
             self.addCleanup(p.stop)
         self.child = lambda cmd, device, batch, name: prepare.prepare(device, batch, name) and 0
@@ -1129,7 +1193,7 @@ class BackgroundClipsTest(_Clips):
         after turn: the turn asks twice the clip for one its child held back."""
         data = clip("UNFN")
         self.put("VID0001.mov", data)
-        self.child, child = lambda *a: prepare.HELD_BACK, self.child
+        self.child, child = lambda *a: prepare.HELD_BACK_TWICE, self.child
         with mock.patch.object(drop, "_free", lambda: self.free), mock.patch("builtins.print") as said:
             self.free = 2 * len(data) - 1
             self.assertFalse(self.jobs.prepare_staged())                    # room for the clip: started, and held back
@@ -1142,14 +1206,39 @@ class BackgroundClipsTest(_Clips):
         self.assertEqual([c.args[0] for c in said.call_args_list],
                          [f"prepare {B}/VID0001.mov", "prepare: the data's disk is short of room, no staged clip is prepared ahead", f"prepare {B}/VID0001.mov"])
 
-    def test_a_clip_that_was_given_back_is_not_prepared_again_by_this_server(self):
-        """Or the drop and the turn would take it in turns: prepared, given back for a file, prepared again."""
+    def test_a_clip_held_back_for_room_alone_is_asked_for_its_own_size_again(self):
+        """Only a recording to rebuild needs twice its size. A clip held back because the disk was short when its
+        child asked (an upload was declared in between) is asked for its own size again, and so is one whose disk
+        filled under the work: a bar twice as high would hold it back for longer, and every clip behind it."""
+        data = clip("GOOD")
+        self.put("VID0001.mov", data)
+        self.child, child = lambda *a: prepare.HELD_BACK, self.child
+        with mock.patch.object(drop, "_free", lambda: 2 * len(data) - 1), mock.patch("builtins.print"):
+            self.assertFalse(self.jobs.prepare_staged())
+            self.child = child
+            self.assertTrue(self.jobs.prepare_staged())                     # room for it, not for twice: started again
+        self.assertEqual((len(self.ran), prepare.waiting()), (2, []))
+
+    def test_a_clip_that_was_given_back_is_not_prepared_again(self):
+        """Or the drop and the turn would take it in turns: prepared, given back for a file, prepared again. Not by
+        this server, whose child ended well (the disk being short after it is no word on that), and not by a
+        later one: the record stayed."""
         self.put("VID0001.mov", clip("GOOD"))
-        with mock.patch("builtins.print"):
-            self.assertTrue(self.jobs.prepare_staged())
-            with mock.patch.object(drop, "DROP_MIN_FREE", 10_000), mock.patch.object(drop, "_free", lambda: 10_000):
-                drop.create(DEV, B, "VID0002.mov", 1)
-            self.assertIsNone(self.left())
+        self.free = 1 << 40
+        with mock.patch("builtins.print"), mock.patch.object(drop, "DROP_MIN_FREE", 10_000), mock.patch.object(drop, "_free", lambda: self.free):
+            run = self.child
+
+            def child(*a):
+                code = run(*a)
+                self.free = 10_000                                          # its encode is what filled the disk
+                return code
+            self.child = child
+            self.assertTrue(self.jobs.prepare_staged())                     # done: on to the next file, without the loop's rest
+            drop.create(DEV, B, "VID0002.mov", 1)
+            self.assertEqual([p.name for p in self.clip_prep().iterdir()], ["prep.json"])
+            self.free = 1 << 40
+            self.assertFalse(self.jobs.prepare_staged())
+            self.jobs._prepared.clear()                                     # a server started later
             self.assertFalse(self.jobs.prepare_staged())
         self.assertEqual(len(self.ran), 1)
 
@@ -1182,7 +1271,7 @@ class BackgroundClipsTest(_Clips):
         asked = []
         with mock.patch.object(prepare, "room", lambda name, size: asked.append((name, size)) or True), mock.patch("builtins.print"):
             self.assertTrue(self.jobs.prepare_staged())
-        self.assertEqual(asked, [("VID0001.mov", len(data))] * 3)           # the turn before the child, the child, the turn after it
+        self.assertEqual(asked, [("VID0001.mov", len(data))] * 2)           # the turn before the child, and the child
 
     def test_a_clip_held_back_does_not_hold_a_log_back(self):
         self.put("VID0001.mov", clip("GOOD"), B)
@@ -1237,14 +1326,27 @@ class BackgroundClipsTest(_Clips):
         self.assertEqual(steps, ["ingest", "prepare", "ingest"] * 2 + ["ingest", "prepare"])
         self.assertEqual(slept, [self.jobs.INBOX_EVERY])
 
+    def past_its_time(self, ready: Path):
+        """A child's time taken for up as soon as it has written `ready`, however long it took to start on a busy
+        machine: the limit itself is the standard library's to keep."""
+        wait = subprocess.Popen.wait
+
+        def waits(p, timeout=None):
+            if timeout is None:
+                return wait(p)
+            for _ in range(1200):
+                if ready.exists() and ready.stat().st_size:
+                    break
+                time.sleep(0.05)
+            raise subprocess.TimeoutExpired(p.args, timeout)
+        return mock.patch.object(subprocess.Popen, "wait", waits)
+
     def test_a_child_past_its_time_is_stopped_with_everything_it_started(self):
         """ffmpeg is the child's child: stopping the one and leaving the other would go on compressing for nobody."""
         pidfile = Path(self.tmp.name) / "pid"
-        code = f"import subprocess, time; p = subprocess.Popen(['sleep', '20']); open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(20)"
-        t = time.monotonic()
-        with self.assertRaises(subprocess.TimeoutExpired):
+        code = f"import subprocess, time; p = subprocess.Popen(['sleep', '60']); open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(60)"
+        with self.past_its_time(pidfile), self.assertRaises(subprocess.TimeoutExpired):
             self.jobs._run([sys.executable, "-c", code], timeout=3)
-        self.assertLess(time.monotonic() - t, 10)
         pid = int(pidfile.read_text())
 
         def running() -> bool:
@@ -1285,10 +1387,16 @@ class BackgroundClipsTest(_Clips):
         self.assertNotEqual(own, Path(tempfile.gettempdir()))
         self.assertRegex(own.name, r"^[A-Za-z0-9_-]+$")                     # a name of the server's: such paths go into a filter graph
         seen.unlink()
-        with self.assertRaises(subprocess.TimeoutExpired):
-            self.jobs._run([sys.executable, "-c", code, "20"], timeout=5)
+        with self.past_its_time(seen), self.assertRaises(subprocess.TimeoutExpired):
+            self.jobs._run([sys.executable, "-c", code, "60"], timeout=5)
         own, left = map(Path, seen.read_text().split("|"))
         self.assertEqual((left.parent, own.exists()), (own, False))        # the one that was stopped, too
+
+    def test_a_timed_child_runs_all_the_same_when_no_temp_folder_can_be_made_for_it(self):
+        """The system's temp disk full is the child's to find out and to say (it is held back): a child never
+        started would leave its file neither prepared nor noted, and not tried again by this server."""
+        with mock.patch.object(self.jobs.tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))):
+            self.assertEqual(self.jobs._run([sys.executable, "-c", "import os; raise SystemExit(5 if 'acroscope-child' not in os.environ.get('TMPDIR', '') else 6)"], timeout=30), 5)
 
     def test_the_clips_limit_is_past_the_analysis_own_two_tries(self):
         """The no-signal analysis stops an ffmpeg that hangs and tries once more (encode.signal_stats). A limit
@@ -1331,6 +1439,27 @@ class CommandClipTest(_Clips):
         self.assertEqual(e.exception.code, prepare.HELD_BACK)
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "held": "its disk is short of room"}])
         why.assert_called_once_with(f"prepare {B}/VID0001.mov: held back, its disk is short of room", file=sys.stderr)
+        self.assertIsNone(self.left())
+
+    def test_a_recording_held_back_for_its_rebuilds_room_has_an_exit_of_its_own(self):
+        """So the turn knows to ask twice the clip's size for it, and only for it."""
+        from acroscope.cli import ingest as cli
+        data = clip("UNFN")
+        self.put("VID0001.mov", data)
+        out, rebuild = [], repair.rebuild
+
+        def on_a_disk(src, dst):
+            r = rebuild(src, dst)
+            self.free -= len(data)                                          # the rebuild takes its room
+            return r
+        self.free = 2 * len(data) - 1
+        with mock.patch.object(repair, "rebuild", on_a_disk), mock.patch.object(drop, "_free", lambda: self.free), mock.patch.object(cli, "out", out.append), \
+                mock.patch.object(cli.sessions, "remote", lambda: False), mock.patch("builtins.print") as why, self.assertRaises(SystemExit) as e:
+            cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name="VID0001.mov"))
+        self.assertEqual((e.exception.code, prepare.HELD_BACK_TWICE, prepare.HELD_BACK), (76, 76, 75))
+        held = "its disk is short of the room for its rebuild and its encode"
+        self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "held": held}])
+        why.assert_called_once_with(f"prepare {B}/VID0001.mov: held back, {held}", file=sys.stderr)
         self.assertIsNone(self.left())
 
     def test_a_preparation_that_failed_says_why_where_the_server_logs_it(self):

@@ -854,7 +854,7 @@ class JobTest(unittest.TestCase):
             # a start also clears what preparations left (drop.settle): of this test's folders, never the process's own
             with mock.patch.object(jobs.sessions, "store", lambda: db), mock.patch.object(jobs.sessions, "remote", lambda: False), \
                     mock.patch.object(jobs.drop, "DROP_DIR", Path(tmp) / "drop"), mock.patch.object(jobs.drop, "CACHE_DIR", Path(tmp) / "cache"):
-                left = Path(tmp) / "prep" / "dev1" / "20261011-100000-ab12" / ".VID0001.mov.abcdefgh"
+                left = Path(tmp) / "prep" / "d0123456789" / "20261011-100000-ab12" / ".VID0001.mov.abcdefgh"
                 left.mkdir(parents=True)
                 jobs.first_start()
             self.assertFalse((Path(tmp) / "prep").exists())

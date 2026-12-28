@@ -1093,7 +1093,8 @@ class BackgroundTest(_Prep):
         self.ran = []
         self.cli = jobs._cli
         for p in (mock.patch.object(jobs, "_cli", lambda *a, **k: self.ran.append((a, k)) or self.child(*a)),
-                  mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", set())):
+                  mock.patch.object(jobs, "_prepared", set()), mock.patch.object(jobs, "_no_room", set()),
+                  mock.patch.object(jobs, "_twice", set())):
             p.start()
             self.addCleanup(p.stop)
         self.child = lambda *a: 0                                            # a child that ends without having done anything
@@ -1280,25 +1281,25 @@ class BackgroundTest(_Prep):
         compose = (Path(__file__).resolve().parent.parent / "compose.yaml").read_text()
         self.assertIn("      ACROSCOPE_PREP_MIN_FREE: ${ACROSCOPE_PREP_MIN_FREE:-}\n", compose)
 
-    def test_a_child_that_found_no_room_itself_is_tried_when_there_is_room(self):
-        """The server asks for room and so does the child: the disk can fill between the two. The child then leaves
-        nothing and ends well, and the file is one held back, not one tried."""
+    def test_a_child_that_ended_well_is_one_tried_whatever_room_the_server_sees_then(self):
+        """The child says by its exit when it was held back for room. One that ended well did its work or found none
+        to do, and the disk being short after it (its own work may be what filled it) makes the file no one to
+        start again: the loop goes on to the next file."""
         self.put("a.bbl", LOG)
         short = []
 
         def child(*a):
-            short.append(mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62))   # the disk fills as the child starts
+            short.append(mock.patch.object(prepare, "PREP_MIN_FREE", 1 << 62))   # the disk is short once the child has run
             short[0].start()
             self.addCleanup(short[0].stop)
             return 0
         self.child = child
         with mock.patch("builtins.print"):
+            self.assertTrue(self.jobs.prepare_staged())
             self.assertFalse(self.jobs.prepare_staged())
-            self.assertFalse(self.jobs.prepare_staged())                     # short of room: held back
             short[0].stop()
-            self.child = lambda *a: 0
-            self.assertTrue(self.jobs.prepare_staged())                      # room again: tried
-        self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")] * 2)
+            self.assertFalse(self.jobs.prepare_staged())                     # room again: it was tried, and is not started again
+        self.assertEqual([a[:4] for a, k in self.ran], [("prepare", DEV, B, "a.bbl")])
 
     def test_a_child_held_back_for_room_is_tried_again_whatever_the_server_sees_then(self):
         """The child says by its exit that it was held back for room. The server may find room again by the time it

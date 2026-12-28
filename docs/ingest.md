@@ -230,6 +230,8 @@ device's word for when the batch began, not when it arrived.
 - At the commit ingest takes a clip out of the inbox and asks for what was prepared of that very file. It takes it
   when the stamp is the same and it was made as it would be made now: the same numbers of the cut, the
   encode and the clock, the same OSD layouts, the same `prepare.VERSION`.
+- The record carries the encode's size too. Ingest takes an encode only when the file is that long: one that did
+  not reach the disk whole (the host went down as it was written) is compressed again.
 - A clip that is taken is not probed, rebuilt, compressed or read again. The batch's log line says
   `prepared ahead`, and its progress shows `prepared` for that clip.
 - What the clock step found of such a clip (re-timed, and by how much) is said in the batch's log too, from the
@@ -293,20 +295,28 @@ What bounds it:
   what the declared files still to come will take.
 - A recording that never finished has its rebuild on the disk while that is compressed: twice the clip in all. The
   child asks for the clip's size again once it is rebuilt, and holds the clip back when that is not there.
-- The turn cannot know a clip will be rebuilt. For a clip its child held back it asks twice the clip's size from
-  then on, so the rebuild is not made again turn after turn for nothing.
+- The turn cannot know a clip will be rebuilt. The child says so by an exit of its own (76), and for that clip the
+  turn asks twice the clip's size from then on, so the rebuild is not made again turn after turn for nothing.
 - **Prepared clips are given back for an upload.** When the drop has no room for a file a device declares, it
-  removes clips that were prepared, as many as that file needs, before it says it is full: the last batch's first,
-  and in a batch its last clip's. Ingest compresses those at the commit, and this server does not prepare them
-  again.
+  removes the encodes of clips that were prepared, as many as that file needs, before it says it is full: the
+  highest batch id first, and in a batch the last name.
+- Only the encode goes. The record stays and says the clip was prepared, so no server prepares it again only to
+  give it back again.
+- Ingest finds no encode for such a clip and compresses it at the commit.
+- The server's log says which clip gave way, and for which file.
+- A declaration is enough for it: no byte of the file need have come, and taking the file back brings nothing
+  back.
 - Nothing is given back for a file that would not fit even then.
 - A preparation that is still running is not given back: only what is finished.
+- A preparation that failed keeps its note, and a short clip its look: neither holds an encode.
 - The server's log says so, once, when it holds a file back for room. The file is prepared when there is room
   again. A log held back holds no clip back, nor a clip a log.
 - A clip held back holds back the clips after it, a smaller one too: what is prepared takes room the upload may
   need.
 - **Held back is not failed.** The child asks for room too and says by its exit (75) that it was held back.
   Nothing is noted with the file, and the turn starts it again.
+- Whether a file was held back is the child's exit alone. After a child that ended well the disk may be short for
+  that child's own work, and the file is one prepared.
 - A disk that fills under the work is held back the same way: what was written goes, and the exit is the same.
 - ffmpeg says a full disk by its own exit. A clip's failure met while the data's disk is short of the clip's room
   is taken for the disk's, and the clip is held back.
@@ -320,7 +330,7 @@ What bounds it:
 - A clip that needs longer than its limit costs the turn that time and saves nothing: it is noted with the file,
   and ingest compresses it at the commit.
 - **A preparation that is running is not stopped** when its file is taken back, its batch is dropped after its 7
-  days or its device is revoked. It ends by itself or at its limit, and what it made is kept for nobody.
+  days or its device is revoked. It ends by itself or at its limit, and what it made is removed: it is nobody's.
 - The turn waits for it meanwhile: one file's limit at most, for work that is thrown away.
 - **A switch.** `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Logs are still decoded ahead.
 - With the switch off, a clip prepared before it was set is not taken either: ingest compresses it, and what was

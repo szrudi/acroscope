@@ -67,9 +67,12 @@ def _run(cmd: list[str], said: bool = False, timeout: float | None = None) -> in
     out = dict(stdout=subprocess.DEVNULL, stderr=None if said else subprocess.DEVNULL, env=env)
     if timeout is None:
         return subprocess.run(cmd, check=False, **out).returncode
-    tmp = tempfile.mkdtemp(prefix="acroscope-child-")
     try:
-        p = subprocess.Popen(cmd, start_new_session=True, **dict(out, env=dict(env, TMPDIR=tmp)))
+        tmp = tempfile.mkdtemp(prefix="acroscope-child-")
+    except OSError:                               # no room for it: the child runs with the system's, and says what it finds
+        tmp = None
+    try:
+        p = subprocess.Popen(cmd, start_new_session=True, **dict(out, env=dict(env, TMPDIR=tmp) if tmp else env))
         try:
             return p.wait(timeout)
         except BaseException:
@@ -80,7 +83,8 @@ def _run(cmd: list[str], said: bool = False, timeout: float | None = None) -> in
             p.wait()
             raise
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 FREE_TEXT = {"title", "note", "tags", "text"}   # a client's command may say anything here; every other value names something
@@ -277,7 +281,8 @@ def prepare_staged() -> bool:
     a server started later does not try it either; one that left nothing at all is not started again by this
     server. Ingest does the work anyway. A file is held back while its disk is short of room (the child asks too,
     and says so by its exit: the disk can fill between the two), and tried when there is room again; a log held
-    back holds no clip back, nor a clip a log: they are on two disks."""
+    back holds no clip back, nor a clip a log: they are on two disks. Whether a file was held back is the child's
+    exit alone: after one that ended well the disk may be short for its own work's sake."""
     held = set()
     for f in prepare.waiting():
         key = (f["device"], f["batch"], f["name"], *f["stamp"])
@@ -300,18 +305,18 @@ def prepare_staged() -> bool:
         what, limit = ("the decode", PREPARE_TIMEOUT) if log else ("it", PREPARE_CLIP_TIMEOUT)
         try:
             code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=limit)
-            why = f"{what} ended with {code}" if code not in (0, prepare.HELD_BACK) else None
+            why = f"{what} ended with {code}" if code not in (0, prepare.HELD_BACK, prepare.HELD_BACK_TWICE) else None
         except subprocess.TimeoutExpired:
             why = f"{what} took over {limit} s"
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
             prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
-        elif code == prepare.HELD_BACK or not prepare.room(f["name"], f["stamp"][1]):
+        elif code:
             _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
-            _twice.add(key)                         # work): held back, not tried, and the loop rests before it looks
-            return False                            # again. A recording is rebuilt before it is compressed, twice the
-                                                    # clip in all, which only the child finds out: asked that from now on
-        return True
+            if code == prepare.HELD_BACK_TWICE:     # work): held back, not tried, and the loop rests before it looks
+                _twice.add(key)                     # again. A recording is rebuilt before it is compressed, twice the
+            return False                            # clip in all, which only the child finds out: asked that from now on
+        return True                                 # it ended well: tried, whatever room there is after its own work
     _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
     return False
 

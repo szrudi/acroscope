@@ -202,6 +202,9 @@ def staged_file(device: str, batch: str, name: str) -> tuple[Path, int | None]:
     return d / "files" / name, _lengths(d).get(name)
 
 
+RECORD = "prep.json"        # what a preparation says of itself, in its folder (ingest.prepare writes and reads it)
+
+
 def _roots() -> tuple[Path, Path]:
     """The two places what is prepared is kept in, each on the disk where it ends up, one rename away: the cache
     for a log's arms, the data's disk (beside the staging) for a clip's encode."""
@@ -261,33 +264,44 @@ def _named(d: Path, names: re.Pattern) -> list[Path]:
     return [p for p in _listed(d) if names.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
 
 
-def _give_back(short: int) -> int:
-    """Prepared clips given back for `short` bytes of room on the data's disk: the room that made, by their files'
-    sizes (a disk may take its time to say it is free again). As many as it takes and no more, the last batch's
-    first and in a batch its last clip's: the ones ingest would reach last. None when all of them together would
-    not make the room.
+def _give_back(short: int, wanted: str) -> int:
+    """Prepared clips' encodes given back for `short` bytes of room on the data's disk (for `wanted`, the file that
+    was declared): the room that made, by the sizes of the files as they went (a disk may take its time to say it
+    is free again, and one that could not be removed, or that ingest took meanwhile, made none). As many as it
+    takes and no more, the highest batch id first and in a batch the last name. None when all of them together
+    would not make the room.
 
-    Only a finished preparation, a real folder under prep/<device>/<batch>/ named as a file is: a work folder may
-    have a child writing in it, and a link is never followed. Ingest compresses a clip whose preparation went."""
-    def size(d: Path) -> int:
-        n = 0
-        for f in _listed(d):
-            try:
-                n += f.lstat().st_size if not f.is_symlink() and f.is_file() else 0
-            except OSError:
-                pass
-        return n
-    held = [(b.name, d.name, d, size(d)) for dev in _named(_roots()[1], DEVICE_RE) for b in _named(dev, BATCH_RE)
+    Only out of a finished preparation, a real folder under prep/<device>/<batch>/ named as a file is: a work
+    folder may have a child writing in it, and a link is never followed. The record stays. It says the file was
+    prepared, so no server prepares it again only to give it back again; ingest finds no encode and compresses
+    the clip. A record alone (a clip that is short, a preparation that failed) gives no room and is left."""
+    def encodes(d: Path) -> list[Path]:
+        return [f for f in _listed(d) if f.name != RECORD and not f.is_symlink() and f.is_file()]
+
+    def size(f: Path) -> int:
+        try:
+            return f.lstat().st_size
+        except OSError:
+            return 0
+    held = [(b.name, d.name, d) for dev in _named(_roots()[1], DEVICE_RE) for b in _named(dev, BATCH_RE)
             for d in _listed(b) if not d.name.startswith(".") and not d.is_symlink() and d.is_dir()]
-    if sum(h[3] for h in held) < short:
+    if sum(size(f) for *_, d in held for f in encodes(d)) < short:
         return 0
     made = 0
-    for _, _, d, n in sorted(held, key=lambda h: h[:2], reverse=True):
+    for batch, name, d in sorted(held, key=lambda h: h[:2], reverse=True):
         if made >= short:
             break
-        shutil.rmtree(d, ignore_errors=True)
-        _prune(d.parent)
-        made += n
+        went = 0
+        for f in encodes(d):
+            try:
+                n = f.lstat().st_size
+                f.unlink()
+            except OSError:
+                continue
+            went += n
+        if went:
+            made += went
+            print(f"prepare {batch}/{name}: its encode given back, the drop needed room for {wanted}", flush=True)
     return made
 
 
@@ -416,8 +430,9 @@ def create(device: str, batch: str, name: str, length: int) -> int:
     """Declare a file of `length` bytes in a device's batch; its bytes follow through append(). Returns how many are
     here already: declaring the same file again is the same upload, picked up where it stopped.
 
-    When the disk is short of the room for it, clips that were prepared ahead are given back first (_give_back):
-    they are a head start, and the file is the day's flying."""
+    When the disk is short of the room for it, the encodes of clips that were prepared ahead are given back first
+    (_give_back): they are a head start, and the file is the day's flying. The declaration is enough for that, no
+    byte of the file need have come, and taking the file back brings nothing back."""
     d, name = _stage(device, batch), name_ok(name)
     if not _whole(length):
         raise ValueError("a file's length is a whole number of bytes")
@@ -444,7 +459,7 @@ def create(device: str, batch: str, name: str, length: int) -> int:
         DROP_DIR.mkdir(parents=True, exist_ok=True)
         to_come = declared - sum(_arrived(x, n) for x, v in staged.items() for n in v)
         short = DROP_MIN_FREE - (_free() - to_come - length)
-        if short > 0 and _give_back(short) < short:
+        if short > 0 and _give_back(short, f"{batch}/{name}") < short:
             raise Full(f"no room on the server's disk for {name} ({length} bytes)")
         (d / "files").mkdir(parents=True, exist_ok=True)
         os.close(os.open(d / "files" / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))
