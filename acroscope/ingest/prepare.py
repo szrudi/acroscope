@@ -182,8 +182,8 @@ def _prepare(device: str, batch: str, name: str, progress) -> dict | None:
         if not _still(device, batch, name, stamp, moved=not log):       # taken back or sent again: what was read is nobody's
             return None
         if "error" in rec:
-            for left in work.iterdir():
-                shutil.rmtree(left) if left.is_dir() else left.unlink()
+            for left in drop._listed(work):                             # whatever of it is still there
+                shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
         (work / "prep.json").write_text(json.dumps(rec))
         shutil.rmtree(folder, ignore_errors=True)
         os.rename(work, folder)
@@ -282,6 +282,8 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
         return None
     if made.stat().st_size != rec.get("size"):                          # not all of it reached the disk (the host went down
         return None                                                     # between the record and the encode's last bytes)
+    if rec["codec"] is not None and not isinstance(rec["codec"], str):  # it goes into the clip's row as it stands
+        return None
     seen |= {"kept": [[float(a), float(b)] for a, b in rec["kept"]], "codec": rec["codec"], "verified": bool(rec["verified"]),
              "encoded": float(rec["encoded"]), "duration": float(rec["duration"]),
              "timescale": None if rec["timescale"] is None else float(rec["timescale"])}

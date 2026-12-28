@@ -49,7 +49,8 @@ def cmd_inbox(a):
             continue
         extra = f"  -> {b['session']}" + (f" ({b['place']})" if b.get("place") else "") if b.get("session") else ""       # the place: its key may say nothing of it
         prog = b.get("progress") or {}
-        p = f"  {prog.get('step', '')} {prog.get('clip', '')} {prog.get('pct', '')}%".rstrip(" %") if prog else ""
+        pct = "" if prog.get("pct") is None else prog["pct"]         # none to show: a clip that was prepared ahead
+        p = f"  {prog.get('step', '')} {prog.get('clip', '')} {pct}%".rstrip(" %") if prog else ""
         r = b.get("result") or {}
         since = "".join(f", {len(r[k])} {w}" for k, w in (("gone", "deleted"), ("short", "too short"), ("broken", "unreadable"), ("repaired", "repaired")) if r.get(k))
         err = f"  ERROR {b['error']}" if b.get("error") else ""

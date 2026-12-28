@@ -242,11 +242,18 @@ def settle(device: str | None = None, batch: str | None = None) -> None:
     """What preparations that were cut short left (their work folders: the names with a dot before them, which no
     staged file has), gone: a batch's, or everyone's when none is named. For when no preparation is running: a
     server that starts, ingest before it looks at a batch. A clip's work folder holds a second name for the staged
-    file, and the inbox takes no file that has two."""
-    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in _listed(root) for b in _listed(dev)]
+    file, and the inbox takes no file that has two.
+
+    As the daily sweep: only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders
+    are gone into. A link is never followed."""
+    def own(d: Path, names: re.Pattern) -> list[Path]:
+        return [p for p in _listed(d) if names.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
+    batches = _preps(device, batch) if batch else [b for root in _roots() for dev in own(root, DEVICE_RE) for b in own(dev, BATCH_RE)]
     for b in batches:
+        if b.is_symlink() or b.parent.is_symlink():
+            continue
         for left in _listed(b):
-            if left.name.startswith("."):
+            if left.name.startswith(".") and not left.is_symlink():
                 shutil.rmtree(left, ignore_errors=True)
         _prune(b)
 

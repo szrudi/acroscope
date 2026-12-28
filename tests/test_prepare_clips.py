@@ -635,6 +635,28 @@ class TakeTest(_Clips):
         self.assertEqual((len(self.compressed), self.outcome(LATER)["status"]), (1, ("done", None)))
         self.assertNotIn(b"cut", self.outcome(LATER)["clips"][0]["encode"])
 
+    def test_a_record_whose_codec_is_no_word_is_not_taken(self):
+        """Every field of the record is read as what it should be before anything is moved; the codec went into
+        the clip's row as it stood, and a list there failed the batch."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        for bad in (["h264"], 7, {"codec": "h264"}):
+            with self.subTest(codec=bad):
+                (self.clip_prep() / "prep.json").write_text(json.dumps(rec | {"codec": bad}))
+                self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        self.assertEqual(self.tree(self.data / "out"), [])
+        self.hand_in("VID0001.mov")
+        del self.compressed[:]
+        self.ingest()
+        self.assertEqual((len(self.compressed), self.outcome()["status"], self.outcome()["clips"][0]["codec"]), (1, ("done", None), "h264"))
+        (self.clip_prep() / "prep.json").parent.mkdir(parents=True)
+        (self.clip_prep() / "prep.json").write_text(json.dumps(rec | {"codec": None}))     # none known is a word
+        (self.clip_prep() / rec["clip"]).write_bytes(b"x" * rec["size"])
+        g = self.data / "taken.mov"
+        g.write_bytes(b"")
+        with mock.patch.object(drop, "file_stamp", lambda p: rec["stamp"]):
+            self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", g, self.data / "out")["codec"])
+
     def test_a_clip_a_higher_bar_calls_short_goes_to_the_trash_with_its_encode_left_behind(self):
         """What counts as short is ingest's to say when it runs: a clip prepared as one to keep and short by then is
         binned, and one prepared as short and long enough by then is compressed."""
@@ -760,6 +782,28 @@ class LeftoverTest(_Clips):
         self.assertTrue((self.cache / "prep" / DEV / B / NAME / "prep.json").exists())
         self.assertFalse((self.data / "prep" / DEV / LATER).exists())       # and an emptied folder goes
         self.assertEqual(self.db.sessions(), [])                            # nothing read in from outside the scratch
+
+    def test_clearing_what_was_left_follows_no_link_and_takes_only_its_own(self):
+        """As the daily sweep: only prep/<device>/<batch>/ by the names a device and a batch have, real folders,
+        in either place. What a link leads to stays, and so does what is named otherwise."""
+        elsewhere = self.data / "elsewhere"
+        for d in (elsewhere / B / ".VID0001.mov.abcdefgh", elsewhere / ".a.bbl.abcdefgh"):
+            d.mkdir(parents=True)
+            (d / "kept.bin").write_bytes(b"someone's")
+        before = self.tree(elsewhere)
+        for root in (self.data / "prep", self.cache / "prep"):
+            (root / DEV).mkdir(parents=True)
+            (root / OTHER).symlink_to(elsewhere)                            # by a device's name
+            (root / DEV / LATER).symlink_to(elsewhere)                      # by a batch's name, in a device's own folder
+            for own in (root / "not-a-device" / B / ".x.abcdefgh", root / DEV / "not-a-batch" / ".x.abcdefgh", root / DEV / B / ".VID0001.mov.abcdefgh"):
+                own.mkdir(parents=True)
+        drop.settle()
+        self.assertEqual(self.tree(elsewhere), before)
+        for root in (self.data / "prep", self.cache / "prep"):
+            self.assertEqual(self.tree(root), sorted([DEV, f"{DEV}/{LATER}", f"{DEV}/not-a-batch", f"{DEV}/not-a-batch/.x.abcdefgh",
+                                                      OTHER, "not-a-device", f"not-a-device/{B}", f"not-a-device/{B}/.x.abcdefgh"]))
+        drop.settle(DEV, LATER)                                             # a batch's own, asked for by name: the link is not gone into
+        self.assertEqual(self.tree(elsewhere), before)
 
     def test_a_preparation_the_server_gave_up_on_leaves_no_link(self):
         f = self.killed()
@@ -1017,6 +1061,17 @@ class CommandClipTest(_Clips):
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": True}, {"batch": B, "name": "VID0002.mov", "prepared": True},
                                {"batch": B, "name": "VID0003.mov", "prepared": False}])
 
+
+    def test_the_inbox_says_a_prepared_clip_with_no_number_that_is_not_there(self):
+        """A clip that was prepared ahead has no percentage to show: the line ends with its name."""
+        from acroscope.cli import ingest as cli
+        rows = [{"id": B, "status": "running", "clips": 2, "logs": 0, "progress": {"step": "prepared", "clip": "2026-10-11_001", "pct": None}},
+                {"id": LATER, "status": "running", "clips": 2, "logs": 0, "progress": {"step": "compress", "clip": "2026-10-11_002", "pct": 40}},
+                {"id": "20261011-100002-ab12", "status": "running", "clips": 2, "logs": 0, "progress": {"step": "automatch", "clips": 2}}]
+        with mock.patch.object(cli.ingest, "list_inbox", lambda: rows), mock.patch("builtins.print") as said:
+            cli.cmd_inbox(types.SimpleNamespace(json=False))
+        self.assertEqual([c.args[0].split(" logs")[1] for c in said.call_args_list],
+                         ["  prepared 2026-10-11_001", "  compress 2026-10-11_002 40", "  automatch"])
 
     def test_a_clip_held_back_for_room_is_its_own_exit(self):
         from acroscope.cli import ingest as cli
