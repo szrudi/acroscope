@@ -679,10 +679,14 @@ class AdoptTest(_Prep):
             if Path(dst).parent == self.cache / "arms":
                 raise OSError(errno.EXDEV, "Invalid cross-device link")
             return real(src, dst)
+        said = []
         with mock.patch.object(blackbox.os, "rename", rename):
-            ingest.process_batch(B, log=lambda m: None)
+            with self.assertRaises(OSError):                                 # not a silent "no": a cache set up so
+                blackbox.adopt(self.prep() / "arms", self.inbox / B / NAME)  # that it can never take them shows
+            ingest.process_batch(B, log=said.append)
         self.assertEqual(self.children, [("arms", NAME)])                    # the batch does not fail for it
         self.assertEqual(self.db.batch(B)["status"], "done")
+        self.assertIn(f"{B}: what was prepared is left aside: OSError: [Errno 18] Invalid cross-device link", said)   # and its log says why
         self.assertEqual(self.first_values(), [2.0, 3.0, 4.0])
         self.assertEqual(self.tree(self.cache / "prep"), [])
 
@@ -754,12 +758,39 @@ class AdoptTest(_Prep):
                 self.assertIn(f"{batch}: what was prepared is left aside: RuntimeError: the cache is gone", said)
                 self.assertEqual(self.first_values(name), [2.0, 3.0, 4.0])
 
-    def test_a_cache_that_cannot_take_the_arms_is_no_error(self):
+    def test_a_cache_that_cannot_take_the_arms_says_so_and_leaves_them(self):
         f = self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
         with mock.patch.object(blackbox, "cache", side_effect=OSError(errno.ENOSPC, "No space left on device")):
-            self.assertFalse(prepare.adopt(DEV, B, NAME, f))
+            with self.assertRaises(OSError):                                 # ingest's `ahead` says it in the batch's log
+                prepare.adopt(DEV, B, NAME, f)
         self.assertEqual(len(self.tree(self.prep())), 5)                     # as it was
+
+    def test_a_name_that_is_no_slot_of_the_cache_is_not_adopted(self):
+        """A log called "..bbl" has the stem ".": its slot would be the arms folder itself, every log's. No name a
+        device may send gets here (a leading dot is refused); the cache's side holds by itself."""
+        self.blackbox.mkdir(parents=True)
+        (self.blackbox / NAME).write_bytes(OTHER_LOG)
+        blackbox.index_bbl(NAME)
+        theirs = self.tree(self.cache / "arms")
+        for name in ("..bbl", "...bbl"):
+            with self.subTest(name=name):
+                folder = Path(self.tmp.name) / "made" / name
+                folder.mkdir(parents=True)
+                (folder / "arms.json").write_text(json.dumps({"v": blackbox.INDEX_VERSION, "file": name, "arms": []}))
+                self.assertFalse(blackbox.adopt(folder, self.blackbox / name))
+                self.assertEqual(self.tree(self.cache / "arms"), theirs)
+                self.assertTrue(folder.is_dir())
+
+    def test_a_record_without_a_stamp_vouches_for_nothing(self):
+        """What is no plain file has no stamp, and a record may say none: the two are not "the same file"."""
+        self.put(NAME, LOG)
+        prepare.prepare(DEV, B, NAME)
+        self.rewrite(self.prep() / "prep.json", stamp=None)
+        (self.blackbox / NAME).mkdir(parents=True)                           # by the log's name, and no file
+        self.assertFalse(prepare.adopt(DEV, B, NAME, self.blackbox / NAME))
+        self.assertEqual(self.files(self.cache / "arms"), [])
+        self.assertEqual(len(self.tree(self.prep())), 5)
 
 
 class CleanupTest(_Prep):

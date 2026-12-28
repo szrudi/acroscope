@@ -140,15 +140,17 @@ def failed(device: str, batch: str, name: str, stamp: list, error: str) -> None:
 
 def adopt(device: str, batch: str, name: str, dst: Path) -> bool:
     """Ingest took the batch's log `name` to `dst` in blackbox/. When arms were prepared of that very file, they
-    become the cache's arms of the log and True is returned; otherwise nothing changes."""
+    become the cache's arms of the log and True is returned; otherwise nothing changes. An OSError when they are
+    that file's and the cache cannot take them (blackbox.adopt): something to say, not a quiet no."""
     folder = drop.prep(device, batch, name)
     rec = _record(folder)
     if not rec or rec.get("v") != VERSION or "error" in rec:
         return False
     try:
-        if drop.file_stamp(dst) != rec.get("stamp"):
-            return False
+        stamp = drop.file_stamp(dst)
     except OSError:
+        return False
+    if stamp is None or stamp != rec.get("stamp"):                      # no plain file has no stamp: never "the same"
         return False
     return blackbox.adopt(folder / "arms", dst)
 

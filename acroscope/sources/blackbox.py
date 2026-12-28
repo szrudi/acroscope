@@ -325,22 +325,22 @@ def adopt(folder: Path, path: Path) -> bool:
     """The arms in `folder`, decoded (decode_into) from the log now at `path` in blackbox/, moved to where the cache
     holds that log's. False, and no index added, when they are not this version's, when they were decoded under
     another name (every arm carries its log's), when the cache has an index for the name already (index_bbl goes
-    by that one, adopted arms or not), or when the cache cannot take them (what a cut-short decode left in the slot
-    may be gone by then: index_bbl makes the folder anew). Whether the bytes are the same is the caller's to know."""
+    by that one, adopted arms or not), or when the name has no slot of its own. An OSError when the cache cannot
+    take them (another disk, no room): the caller's to say, and what a cut-short decode left in the slot may be
+    gone by then (index_bbl makes the folder anew). Whether the bytes are the same is the caller's to know."""
     def index(d: Path) -> dict:
         try:
             idx = json.loads((d / "arms.json").read_text())
         except (OSError, ValueError):
             return {}
         return idx if isinstance(idx, dict) and idx.get("v") == INDEX_VERSION else {}
-    try:
-        dst = cache("arms", path.stem, "arms.json").parent
-        if index(folder).get("file") != path.name or index(dst):
-            return False
-        shutil.rmtree(dst)                       # what a decode cut short left, or an older version's
-        os.rename(folder, dst)
-    except OSError:
+    if not path.stem.strip("."):                 # "..bbl" has the stem ".": the slot would be arms/ itself, every log's
         return False
+    dst = cache("arms", path.stem, "arms.json").parent
+    if index(folder).get("file") != path.name or index(dst):
+        return False
+    shutil.rmtree(dst)                           # what a decode cut short left, or an older version's
+    os.rename(folder, dst)
     return True
 
 
