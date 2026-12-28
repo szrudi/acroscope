@@ -23,6 +23,23 @@ def _server_url() -> str:
 
 
 SERVER_URL = _server_url()   # set: the CLI is a client of that server's database
+
+
+def _server_token() -> str:
+    """What a CLI sends the server it is a client of: ACROSCOPE_TOKEN, else the one line of ~/.config/acroscope/token,
+    beside `url`. Set but empty is none, and the file is not read (as with the URL)."""
+    env = os.environ.get("ACROSCOPE_TOKEN")
+    if env is not None:
+        return env.strip()
+    f = Path("~/.config/acroscope/token").expanduser()
+    return f.read_text().strip() if f.is_file() else ""
+
+
+# The token (#10). TOKEN: what `serve` asks of every request, from the environment alone (the file is a client's:
+# a server started on a CLI's machine does not begin to ask for the token of the server that CLI talks to).
+# SERVER_TOKEN: what a CLI sends SERVER_URL. Neither is ever printed or logged.
+TOKEN = os.environ.get("ACROSCOPE_TOKEN", "").strip()
+SERVER_TOKEN = _server_token() if SERVER_URL else ""
 # set by the server for a client's command (/api/cli): clips and logs by name only, never a path on this host
 NAMES_ONLY = os.environ.get("ACROSCOPE_NAMES_ONLY") == "1"
 

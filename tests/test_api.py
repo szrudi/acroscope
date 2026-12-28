@@ -349,7 +349,7 @@ class ApiTest(unittest.TestCase):
     def test_head_sends_no_body(self):
         # a raw socket: http.client's buffered reader would swallow a stray body and hide the bug
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as c:
-            c.sendall(b"HEAD /api/store HTTP/1.1\r\nHost: x\r\n\r\n")
+            c.sendall(b"HEAD /api/store HTTP/1.1\r\nHost: localhost\r\n\r\n")
             head = b""
             while b"\r\n\r\n" not in head:
                 head += c.recv(4096)

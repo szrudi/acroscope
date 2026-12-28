@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="same-origin">
+<meta name="theme-color" content="#14161a">
+<title>acroscope: the token</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f25; --line:#2b3039; --fg:#e6e8ec; --dim:#9aa3b2; --acc:#f5a524; --bad:#ff6b6b; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, sans-serif; min-height:100vh; min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:16px }
+  form { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:20px }
+  h1 { font-size:16px; margin:0 0 12px; color:var(--acc); letter-spacing:.5px }
+  p { margin:0 0 12px; color:var(--dim); font-size:13px }
+  p.bad { color:var(--bad) }
+  label { display:block; margin-bottom:6px }
+  input { width:100%; background:var(--bg); color:var(--fg); border:1px solid #3a404b; border-radius:6px; padding:9px 10px; font:inherit }
+  button { width:100%; margin-top:12px; background:var(--acc); color:#1a1200; border:1px solid var(--acc); border-radius:6px; padding:9px 0; font:inherit; font-weight:600; cursor:pointer }
+</style>
+</head>
+<body>
+<!-- The page that asks for the server's token (#10). No action on the form: it goes back to the address it came from,
+     which holds where to go on to (?next=). Nothing here is fetched from anywhere, and the token is sent in the
+     form's body, never in an address. -->
+<form method="post">
+  <h1>acroscope</h1>
+  <!-- said -->
+  <label for="token">This server asks for its token.</label>
+  <input id="token" name="token" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required autofocus>
+  <button>open</button>
+  <p style="margin:12px 0 0">It is what <code>ACROSCOPE_TOKEN</code> is set to where the server runs. This browser keeps it from here on.</p>
+</form>
+<script>
+// the tab a link named (/config#shares) is kept through the form: the answer leads back to the page, and the browser
+// takes the # along from the address the form went to
+document.forms[0].action = location.pathname + location.search + location.hash;
+</script>
+</body>
+</html>

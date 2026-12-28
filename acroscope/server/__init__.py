@@ -2,6 +2,10 @@
 as static files with Range support (seeking needs it). The server owns the database; the CLI on another machine
 uses these endpoints (remote.Remote). Writes go through the same functions as the CLI.
 
+Every request comes in through one door (Handler._door): the drop's own routes first, which ask for a device's
+token; then who the server answers at all (guard: the token, another site's write, the name it is asked under);
+then the routes.
+
 The data dir is only walked in the background (jobs: a scan at start, every SCAN_EVERY seconds, and on request):
 a page open never waits on the Drive mount."""
 import ipaddress
@@ -13,11 +17,12 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
-from . import drop, jobs
+from . import drop, guard, jobs
 from .. import COMMIT, __version__, ingest, share, tricks
 from ..analyse import events, lanes, metrics
 from ..ingest import trash
@@ -25,7 +30,7 @@ from ..match import manual
 from ..review import moments
 from ..sources import blackbox, osdprofile, video
 from ..store import db, edits, sessions
-from ..config import BLACKBOX_DIR, CACHE_DIR, DROP_URL, SHARE_PUSH, SHARE_URL, VIDEOS_DIR
+from ..config import BLACKBOX_DIR, CACHE_DIR, DROP_URL, SHARE_PUSH, SHARE_URL, TOKEN, VIDEOS_DIR
 
 
 STATIC = Path(__file__).parent.parent / "static"
@@ -36,6 +41,9 @@ SHARE_BODY = {"moment": str, "video": str, "text": str, "expires": str, "preview
               "start": float, "end": float, "pad": float, "poster": float}
 
 
+DRAIN = 4 << 20                  # bytes of a turned-away request's body read and thrown away, so the answer arrives
+DRAIN_WAIT = 2                   # seconds that may take
+LOGIN_MAX = 4096                 # bytes the page that asks for the token may send back
 OSD_PROBE_TIMEOUT = 180          # seconds an OSD tab look (a frame read, a grid fit, the fonts ranked) may take in its child
 
 
@@ -162,17 +170,24 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
     def log_message(self, fmt, *args):
-        # by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged
-        super().log_message(fmt, *(a[:300] + "..." if isinstance(a, str) and len(a) > 300 else a for a in args))
+        # by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged. Never the
+        # token: a client that put it into an address (where it does not count) would have it written down here
+        args = [a[:300] + "..." if isinstance(a, str) and len(a) > 300 else a for a in args]
+        if TOKEN:
+            for secret in (TOKEN, quote(TOKEN, safe=""), guard.cookie_for(TOKEN)):
+                args = [a.replace(secret, "[the token]") if isinstance(a, str) else a for a in args]
+        super().log_message(fmt, *args)
 
     # ---- helpers
-    def _json(self, obj, code=200, close=False):
+    def _json(self, obj, code=200, close=False, headers: dict | None = None):
         """`close`: the connection ends with this answer (the request's body was not read)."""
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         if close:
             self.send_header("Connection", "close")
         self.end_headers()
@@ -297,18 +312,157 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return False
 
-    def do_HEAD(self):
-        self.do_GET()
-
-    def do_PATCH(self):                         # only the drop has these two
-        if not self._drop():
-            self.send_error(501, f"Unsupported method ({self.command!r})")       # as for any method the server has not
-
-    do_OPTIONS = do_PATCH
-
-    def do_GET(self):
-        if self._drop():
+    # ---- the door
+    def _door(self):
+        """Every request, whatever its method: the drop's first (its own door, a device's token), then who is
+        answered at all, then the routes. A method gets no way in of its own."""
+        if self._drop() or self._kept_out():
             return
+        if self.command in ("GET", "HEAD"):
+            return self._get()
+        if self.command == "POST":
+            return self._post()
+        if self.command == "DELETE":
+            return self._delete()
+        self.send_error(501, f"Unsupported method ({self.command!r})")       # as for any method the server has not
+
+    do_GET = do_HEAD = do_POST = do_DELETE = do_PATCH = do_OPTIONS = _door      # PATCH and OPTIONS: only the drop has them
+
+    def _kept_out(self) -> bool:
+        """Who the server answers (#10), asked of every request that is not the drop's before any route sees it; True
+        when the request was answered here. In this order:
+
+        A body whose end cannot be told is not taken: chunked, a length that is no number, or two lengths. A proxy
+        in front may read such a request's end elsewhere than this server does, and what is left over would be taken
+        for the next request on the connection, somebody else's, token and all.
+
+        Under a name, only with a token: a server that listens on its own machine alone and asks for none is asked
+        for by address or as localhost. A page from anywhere whose name is made to point at this machine is, to the
+        browser, the server's own page, and its requests come under that name. A server that listens beyond its
+        machine cannot know its names (a reverse proxy's, the home network's); it asks for none, and is open.
+
+        No write from another site's page, token or not: without a token there is nothing else to stop one, and
+        with one the page that asks for it takes a write too.
+
+        The token, where the server has one: in the header or as the cookie, on every route. The page that asks for
+        it is what holds nothing; the player and the configuration page lead there."""
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1 or not all(re.fullmatch(r"[0-9]{1,19}", n.strip(" \t")) for n in lengths):
+            return self._refuse(400, "a request says how long its body is, once and as a number of bytes (Content-Length): a chunked body is not taken")
+        local = getattr(self.server, "local", None)                    # None: not started by serve(), which says
+        if not TOKEN and local and not all(self._own(h) for h in self.headers.get_all("Host") or [""]):
+            return self._refuse(403, "this server listens on its own machine alone and asks for no token: it answers by address or as localhost, "
+                                     "not under another name. To have it serve under a name (a reverse proxy's), set ACROSCOPE_TOKEN")
+        write = self.command not in ("GET", "HEAD")
+        if write and guard.foreign(self.headers):
+            return self._refuse(403, "a write from another site's page is not taken (the browser says where one comes from: Sec-Fetch-Site, Origin). "
+                                     "Behind a reverse proxy, have it pass the Host on, or the name it was asked under as X-Forwarded-Host")
+        u = urlparse(self.path)
+        parts = [unquote(p) for p in u.path.strip("/").split("/") if p]
+        if parts == ["login"] and self.command in ("GET", "HEAD", "POST"):
+            return self._login(u.query)
+        if not TOKEN or guard.carries(self.headers, TOKEN):
+            return False
+        if not write and parts in ([], ["config"]):
+            return self._to(302, "/login?next=" + quote(self.path, safe=""))
+        return self._refuse(401, "this server asks for its token. The CLI sends ACROSCOPE_TOKEN, or the one line of ~/.config/acroscope/token; "
+                                 "a browser is asked for it when the player is opened", {"WWW-Authenticate": "Bearer"})
+
+    @staticmethod
+    def _own(host: str) -> bool:
+        name, port = _asked(host)
+        return (port == "" or port.isdigit()) and guard.own_name(name)
+
+    def _drain(self) -> None:
+        """What a request sent along, read and thrown away before an answer that does not want it: an answer written
+        over an unread body can be lost with the connection, and whoever is turned away is to read why. Within
+        bounds, DRAIN bytes and DRAIN_WAIT seconds."""
+        length = (self.headers.get("Content-Length") or "").strip(" \t")
+        left, until = min(int(length), DRAIN) if re.fullmatch(r"[0-9]{1,19}", length) else 0, time.monotonic() + DRAIN_WAIT
+        try:
+            while left and (wait := until - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                got = self.rfile.read1(min(1 << 16, left))
+                if not got:
+                    break
+                left -= len(got)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
+
+    def _refuse(self, code: int, said: str, headers: dict | None = None) -> bool:
+        """Turned away before any route. The connection ends with the answer: nothing left of the request is taken
+        for the next one."""
+        self._drain()
+        self._json({"error": said}, code, close=True, headers=headers)
+        return True
+
+    def _to(self, code: int, where: str, cookie: str | None = None) -> bool:
+        """Sent on to another page of this server."""
+        self.send_response(code)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        return True
+
+    @staticmethod
+    def _back(query: str) -> str:
+        """Where the page that asks for the token leads back to: the player or the configuration page, with what was
+        asked of it. Never anywhere else, whatever `next` says."""
+        asked = parse_qs(query).get("next", ["/"])[0]
+        try:
+            u = urlsplit(asked)
+        except ValueError:
+            return "/"
+        if u.scheme or u.netloc or u.path not in ("/", "/config") or re.search(r"[\x00-\x20\\\x7f]", asked):
+            return "/"
+        return u.path + ("?" + quote(u.query, safe="=&%+") if u.query else "")
+
+    def _login(self, query: str) -> bool:
+        """/login, the page that asks for the token: a form, and what it sends. The right token is answered with a
+        cookie that stands for it (guard.cookie_for) and the way back; a wrong one with the page again. The token
+        comes in a body, never in an address: an address is kept in histories and written into logs."""
+        back = self._back(query)
+        if self.command != "POST":
+            if not TOKEN or guard.carries(self.headers, TOKEN):       # nothing to ask for
+                return self._to(302, back)
+            return self._ask()
+        length = (self.headers.get("Content-Length") or "").strip(" \t")        # a number, or none: _kept_out saw to it
+        if not length or int(length) > LOGIN_MAX:
+            self._drain()
+            return self._ask(wrong=True, close=True)
+        given = parse_qs(self.rfile.read(int(length)).decode("ascii", "replace"), keep_blank_values=True).get("token", [])
+        if not TOKEN:
+            return self._to(303, back)
+        if len(given) != 1 or not guard.typed(given[0], TOKEN):
+            return self._ask(wrong=True)
+        https = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+        return self._to(303, back, f"{guard.COOKIE}={guard.cookie_for(TOKEN)}; Path=/; Max-Age={guard.COOKIE_AGE}; HttpOnly; SameSite=Lax" + ("; Secure" if https else ""))
+
+    def _ask(self, wrong: bool = False, close: bool = False) -> bool:
+        """The page itself; `wrong` after a token that was not it (never said back)."""
+        page = (STATIC / "login.html").read_text().replace("<!-- said -->", '<p class="bad">That is not the token.</p>' if wrong else "")
+        body = page.encode()
+        self.send_response(401 if wrong else 200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if close:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return True
+
+    # ---- the routes
+    def _get(self):
         u = urlparse(self.path)
         parts = [unquote(p) for p in u.path.strip("/").split("/") if p]
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -361,7 +515,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "not a cache file"}, 403)
                 return self._file(p, cache="max-age=86400")
             if parts == ["api", "version"]:                   # which build this server is; the commit when the build knew it
-                return self._json({"version": __version__, "commit": COMMIT or None})
+                # `open`, only when it is: nobody is asked for a token and other machines reach the server
+                open_ = not TOKEN and getattr(self.server, "local", None) is False
+                return self._json({"version": __version__, "commit": COMMIT or None, **({"open": True} if open_ else {})})
             if parts[:2] == ["api", "store"]:
                 return self._json({"store": repr(sessions.store()), "data": str(VIDEOS_DIR.parent)})
             if parts == ["api", "tags"]:
@@ -452,9 +608,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
-    def do_POST(self):
-        if self._drop():
-            return
+    def _post(self):
         u = urlparse(self.path)
         parts = [unquote(p) for p in u.path.strip("/").split("/") if p]
         q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}   # an empty etag= is a stale page, not none
@@ -611,9 +765,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._failed(e, f"{type(e).__name__}: {e}", 500)
 
-    def do_DELETE(self):
-        if self._drop():
-            return
+    def _delete(self):
         u = urlparse(self.path)
         parts = [unquote(p) for p in u.path.strip("/").split("/") if p]
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -664,15 +816,37 @@ def layer_from_store():
     return (row["value"], row["updated_at"]) if row else (None, None)
 
 
-def serve(host="0.0.0.0", port=8070, warm: bool = True):
+def _on_this_machine(address: str) -> bool:
+    """The address a server listens on is one no other machine reaches."""
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def serve(host="127.0.0.1", port=8070, warm: bool = True):
+    """The player and the API on `host`: this machine alone unless said otherwise. A server that listens beyond it
+    without a token starts, and says what that means: at home behind a network of one's own that is a choice."""
     if DROP_URL and drop_host(DROP_URL) is None:
         sys.exit(f"acroscope serve: ACROSCOPE_DROP_URL={DROP_URL!r} names no host (http(s)://<host>[:port], the drop's own)")
     if sessions.remote():
         sys.exit("acroscope serve: unset ACROSCOPE_URL, the server owns the database itself")
+    if TOKEN and (why := guard.unfit(TOKEN)):
+        sys.exit(f"acroscope serve: ACROSCOPE_TOKEN {why}")           # never the token itself
     tricks.LAYER_SOURCE = layer_from_store           # the OSD's profiles are read by the CLI children (cli.main), never here
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
-    print(f"acroscope player on http://{host}:{port}/  (data {VIDEOS_DIR.parent}, {sessions.store()})")
+    srv.local = _on_this_machine(srv.server_address[0])
+    asks = ", a token asked of every request" if TOKEN else ""
+    print(f"acroscope player on http://{host}:{port}/  (data {VIDEOS_DIR.parent}, {sessions.store()}{asks})", flush=True)
+    if not TOKEN and not srv.local:
+        print(f"""
+acroscope serve: WARNING: no token is asked for, and other machines reach this server ({host}:{port}).
+  Whoever reaches that port reads, changes and deletes everything acroscope holds here.
+  So does a web page from anywhere, open in a browser that reaches it.
+  Set ACROSCOPE_TOKEN to have every request asked for it (make one: openssl rand -hex 32),
+  or leave --host out to listen on this machine alone. The rules: docs/access.md.
+""", file=sys.stderr, flush=True)
     if warm:
         jobs.background_scans()
     else:
