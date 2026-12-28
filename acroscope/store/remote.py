@@ -5,6 +5,7 @@ server's endpoints, and the commands that need the clips, the logs or the cache 
 with frames and sheets fetched back through fetch() (GET /api/file). Nothing on the client machine needs the data.
 """
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -17,6 +18,11 @@ class RemoteError(RuntimeError):
 
 class Remote:
     def __init__(self, url: str, token: str = ""):
+        # a header carries one line of plain ASCII, and refuses anything else with an error that quotes it: said
+        # here instead, without what was found
+        if token and not re.fullmatch(r"[!-~]+", token):
+            raise RemoteError(f"the token for {url} is no token: one line of plain ASCII with no space in it, in ACROSCOPE_TOKEN or as the one line of "
+                              "~/.config/acroscope/token (a file that can be read)")
         self.url, self._token = url.rstrip("/"), token
 
     def __repr__(self):

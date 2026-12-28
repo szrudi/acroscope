@@ -233,6 +233,12 @@ class RoutesReadTest(unittest.TestCase):
         src = inspect.getsource(server.Handler._door)
         self.assertLess(src.index("self._drop()"), src.index("self._get"))
         self.assertLess(src.index("self._kept_out()"), src.index("self._get"))
+        # and the door itself answers nothing by its address: routes() reads what is compared with `parts`, so a
+        # route decided another way in front of the routes would be one no test here asks for
+        self.assertNotRegex(src, r"self\.path|parts|urlparse|_json|_file")
+        kept = inspect.getsource(server.Handler._kept_out)
+        self.assertEqual(kept.count("self.path"), 2, "the address is read into `parts` once, and sent along to /login once")
+        self.assertEqual(len(re.findall(r"\bparts\b", kept)), 3, "`parts` is made once and compared twice: with /login, and with the two pages")
 
 
 # ---- a server with a token ----------------------------------------------------------------------------------------
@@ -300,6 +306,9 @@ class TokenTest(unittest.TestCase):
             self.assertEqual(self.s.ask("GET", "/blackbox/a.bbl", how)[2][:9], b"H Product")
             self.assertEqual(self.s.ask("GET", "/api/file?path=" + urllib.parse.quote(str(self.s.root / "cache" / "made.txt")), how)[2], b"a file a command made")
             self.assertEqual(self.s.ask("GET", "/static/brand/icon.svg", how)[0], 200)
+            # kept by the browser that asked, and by no cache between that would hand it to the next one who asks
+            self.assertEqual(self.s.ask("GET", f"/video/{S}/2026-10-04_001.mp4", how)[1]["cache-control"], "private, max-age=3600")
+            self.assertEqual(self.s.ask("GET", "/api/file?path=" + urllib.parse.quote(str(self.s.root / "cache" / "made.txt")), how)[1]["cache-control"], "private, max-age=86400")
             self.assertIn(b"<title>acroscope", self.s.ask("GET", "/", how)[2])
             self.assertIn(b"configuration", self.s.ask("GET", "/config", how)[2])
 
@@ -418,6 +427,35 @@ class TokenTest(unittest.TestCase):
                 self.assertEqual(answer[9:12], b"400", where)
                 self.assertIn(b"Connection: close", answer, where)
                 self.assertEqual(self.held(), before, where)
+        # a header line that cannot be read hides every header after it from the server, the body's length among
+        # them, while a proxy in front may have read it: such a request is not taken either
+        said = b"Content-Length: " + str(len(left)).encode() + b"\r\n"
+        for lines in (b"a line that is no header\r\n" + said, b"X-A : b\r\n" + said, "X-\u00e9: b\r\n".encode() + said, b"X-A: b\rc\r\n" + said,
+                      said.replace(b"Content-Length:", b"Content-Length :")):
+            for mine in (b"", f"Authorization: Bearer {TOKEN}\r\n".encode()):
+                for start in (b"GET /login", b"POST /api/tags", b"DELETE /api/tags/kept"):
+                    answer = raw(self.s.port, start + b" HTTP/1.1\r\nHost: x\r\n" + mine + lines + b"\r\n" + left + somebody)
+                    where = (lines[:24], bool(mine), start)
+                    self.assertEqual(answer.count(b"HTTP/1.1 "), 1, where)
+                    self.assertEqual(answer[9:12], b"400", where)
+                    self.assertEqual(self.held(), before, where)
+        # with the token, a body that the route did not read is read and thrown away before the next request is: what
+        # follows on the connection is answered as what it is
+        for method, path in (("POST", "/api/nothing"), ("DELETE", "/api/tags/none"), ("POST", "/api/session/nowhere/refresh")):
+            answer = raw(self.s.port, f"{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(left)}\r\n\r\n".encode() + left + somebody)
+            self.assertEqual(answer.count(b"HTTP/1.1 "), 2, (method, path))
+            self.assertIn(b'"kept"', answer.split(b"HTTP/1.1 ")[2], (method, path))   # somebody's own request, answered as itself
+            self.assertEqual(self.held(), before, (method, path))
+        # and a body the route did read is not read a second time: two writes down one connection, as a browser sends
+        # them, are two writes
+        one, two = (json.dumps({"name": n, "category": "tricks"}).encode() for n in ("one-of-two", "two-of-two"))
+        write = lambda body: f"POST /api/tags HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+        answer = raw(self.s.port, write(one) + write(two) + somebody)
+        self.assertEqual([answer.count(b"HTTP/1.1 200"), answer.count(b"HTTP/1.1 ")], [3, 3])
+        self.assertIn(b'"two-of-two"', answer.split(b"HTTP/1.1 ")[3])
+        for name in ("one-of-two", "two-of-two"):
+            self.api.delete_tag(name)
+        self.assertEqual(self.held(), before)
         # a length of nothing is no body, and the connection goes on: two requests, two answers
         answer = raw(self.s.port, b"GET /login HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" + somebody)
         self.assertEqual([answer[9:12], answer.count(b"HTTP/1.1 ")], [b"200", 2])
@@ -447,8 +485,12 @@ class TokenTest(unittest.TestCase):
         self.assertEqual((name, value), (guard.COOKIE, guard.cookie_for(TOKEN)))
         self.assertRegex(value, r"^[0-9a-f]{64}$")
         self.assertEqual(self.s.ask("GET", "/api/tags", {"Cookie": f"{name}={value}"})[0], 200)
-        secure = self.s.ask("POST", "/login", {**form, "X-Forwarded-Proto": "https"}, f"token={TOKEN}".encode())[1]["set-cookie"]
-        self.assertIn("Secure", [a.strip() for a in secure.split(";")])
+        for proto, marked in (("https", True), ("HTTPS", True), ("https, http", True), ("http", False), ("http, https", False), ("", False)):   # the first is the browser's
+            kept = self.s.ask("POST", "/login", {**form, "X-Forwarded-Proto": proto}, f"token={TOKEN}".encode())[1]["set-cookie"]
+            self.assertEqual("Secure" in [a.strip() for a in kept.split(";")], marked, proto)
+        for pasted in (TOKEN + " ", " " + TOKEN, TOKEN + "\n", TOKEN + "\r\n"):           # as a paste brings it
+            status, h, _ = self.s.ask("POST", "/login", form, b"token=" + urllib.parse.quote(pasted).encode())
+            self.assertEqual((status, h["set-cookie"].split(";")[0]), (303, f"{name}={value}"), repr(pasted))
         for sent in (b"token=wrong", b"token=", b"", b"token=" + TOKEN.encode()[:-1], b"token=" + TOKEN.encode() + b"x", b"x=" + TOKEN.encode(), TOKEN.encode(),
                      json.dumps({"token": TOKEN}).encode(), b"token=" + b"x" * 100_000, b"token=%ff%fe", b"token=wrong&token=" + TOKEN.encode()):
             status, h, body = self.s.ask("POST", "/login", form, sent)
@@ -513,13 +555,23 @@ class TokenTest(unittest.TestCase):
             self.s.ask("GET", "/api/sessions?" + "x" * pad + TOKEN + "&" + "y" * pad + urllib.parse.quote(TOKEN[::-1] + "/" + TOKEN, safe=""))
         spelled = "".join(f"%{ord(c):02X}" for c in TOKEN)                # nor spelled out in an address's own way
         self.s.ask("GET", "/api/sessions?t=" + spelled)
+        # the door's own way to the page that asks spells an address once more: /?t=%74... becomes next=%2F%3Ft%3D%2574...
+        there = self.s.ask("GET", "/?t=" + spelled)[1]["location"]
+        self.assertIn("%2574", there)
+        self.assertEqual(self.s.ask("POST", there, {"Content-Type": "application/x-www-form-urlencoded"}, b"token=wrong")[0], 401)
+        self.s.ask("GET", "/api/sessions?t=" + urllib.parse.quote(urllib.parse.quote(there, safe=""), safe=""))
+        # an address that cannot be read at all is a 400, and no error of the server's with the address in it
+        answer = raw(self.s.port, f"GET http://[{TOKEN}]/api/sessions HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        self.assertEqual(answer[9:12], b"400")
+        self.assertEqual(raw(self.s.port, f"POST http://[{TOKEN}]/drop/batches HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".encode())[9:12], b"400")
         self.s.ask("GET", "/api/sessions?c=" + cookie.partition("=")[2])     # nor what the browser keeps for it
         self.s.ask("GET", "/api/sessions?" + cookie)
         said = self.s.said()
         self.assertIn("x" * 250, said)
         self.assertIn("/api/sessions?t=", said)
-        for part in (TOKEN[:8], TOKEN[-8:], spelled[:12]):
+        for part in (TOKEN[:8], TOKEN[-8:], spelled[:12], urllib.parse.quote(spelled[:12], safe=""), urllib.parse.quote(urllib.parse.quote(spelled[:12], safe=""), safe="")):
             self.assertNotIn(part, said)
+        self.assertNotIn("Traceback", said)
         self.assertIn("404", said)                                      # it does log what it refuses
         self.assertIn(" 401 ", said)
         self.assertNotIn(TOKEN, said)
@@ -881,6 +933,40 @@ class ClientTest(unittest.TestCase):
         for args in (("--version",), ("places",)):
             r = self.cli(*args, home=home)
             self.assertNotIn(TOKEN, r.stdout + r.stderr, args)
+
+    def test_what_is_no_token_on_the_clients_side_is_said_in_one_line_and_never_shown(self):
+        """A token file with a second line, a line break in the variable, quotes a word processor made, a file in
+        another encoding or one that cannot be read: one line that says where to look, and never what was found
+        there. (A header refuses such a value with an error that quotes it.)"""
+        home = self.s.root / "home3"
+        (home / ".config" / "acroscope").mkdir(parents=True)
+        f = home / ".config" / "acroscope" / "token"
+        odd = [(TOKEN + "\n# my server\n").encode(), (TOKEN + " " + TOKEN).encode(), f"\u201c{TOKEN}\u201d".encode(), TOKEN.encode("utf-16"), (TOKEN + "\r\nX-More: 1").encode(),
+               b"\xff\xfe" + TOKEN.encode()]
+        for held in odd:
+            f.write_bytes(held)
+            # the API, and for the first of them a command on the server and a file fetched too
+            for args in (("places",), ("sessions",), ("fetch-log", "a", "--to", str(self.s.root / "fl")))[:3 if held is odd[0] else 1]:
+                r = self.cli(*args, home=home)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), (held[:30], args))
+                self.assertRegex(r.stderr, r"^acroscope: [^\n]*is no token[^\n]*~/\.config/acroscope/token[^\n]*\n$", (held[:30], args))
+                self.assertNotIn(TOKEN, r.stderr)
+        self.assertEqual(self.cli("--version", home=home).returncode, 0)                    # what needs no server is not held up
+        for said in (TOKEN + "\nX-More: 1", f"{TOKEN} {TOKEN}"):
+            r = self.cli("places", ACROSCOPE_TOKEN=said)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), said[-12:])
+            self.assertRegex(r.stderr, r"^acroscope: [^\n]*is no token[^\n]*ACROSCOPE_TOKEN[^\n]*\n$")
+            self.assertNotIn(TOKEN, r.stderr)
+        if os.geteuid():                                                 # root reads what nobody may
+            f.write_text(TOKEN)
+            f.chmod(0)
+            self.addCleanup(f.chmod, 0o600)
+            r = self.cli("places", home=home)
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertRegex(r.stderr, r"^acroscope: [^\n]*is no token[^\n]*~/\.config/acroscope/token[^\n]*\n$")   # not the server's 401 for a request sent without one
+        with self.assertRaises(RemoteError) as no:
+            Remote(self.s.url, TOKEN + "\n")
+        self.assertNotIn(TOKEN, str(no.exception))
 
     def test_a_server_reads_no_file_for_its_token(self):
         """The file is the CLI's, for the server it is a client of. A server started on the same machine asks for the

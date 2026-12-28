@@ -153,6 +153,8 @@ class TokenPageTest(unittest.TestCase):
         self.assertEqual(page.evaluate("() => v.getAttribute('src')"), f"/video/{S}/{CLIP}")
         width = page.evaluate(f"() => new Promise(r => {{ const i = new Image(); i.onload = () => r(i.naturalWidth); i.onerror = () => r(0); i.src = '/frame/{S}/{CLIP}/3.50'; }})")
         self.assertEqual(width, 160)
+        kept = page.evaluate(f"() => fetch('/frame/{S}/{CLIP}/3.50').then(r => r.headers.get('cache-control'))")
+        self.assertEqual(kept, "private, max-age=86400")                      # this browser's to keep, and no cache's between
         page.evaluate("() => { const a = document.createElement('a'); a.id = 'dl'; a.href = '/blackbox/a.bbl'; a.download = 'a.bbl'; a.textContent = 'x'; document.body.append(a); }")
         with page.expect_download() as d:
             page.click("#dl")

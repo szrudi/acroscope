@@ -28,11 +28,16 @@ There are no accounts: one token, for everybody who may use the server.
 `ACROSCOPE_TOKEN`, in the environment of the server. Set, every route asks every request for it.
 
 - **Make one** with `openssl rand -hex 32`, or `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+- **Give it to the server on the line that starts it**: `ACROSCOPE_TOKEN=<the token> acroscope serve --host 0.0.0.0`.
+  A variable set on a line of its own is not the server's until it is exported.
+- **The start line says so**: it ends with "a token asked of every request". A server that warns instead has none.
 - **At least 16 characters**, plain ASCII with no space. `serve` does not start with another: nothing slows down
   whoever tries tokens, so one has to be long.
 - **It is sent in a header or kept in a cookie**, never in an address: `?token=` is not read. An address is kept in
   histories and written into logs.
-- **A request without it** is a 401 that says only that. The server's log never holds the token.
+- **A request without it** is a 401 that says only that.
+- **The server does not print or log its token.** A request line with the token in its address, as it is or spelled
+  in `%XX`, is logged without it.
 - **To change it**, set another and start the server again: every browser and every CLI is asked again.
 - **There is no https in acroscope.** The token travels as it is, like everything else. On a network you do not
   trust, a reverse proxy with a certificate goes in front.
@@ -54,6 +59,11 @@ What is answered without the token:
   (`SameSite=Lax`). Behind a reverse proxy that says the page came by https (`X-Forwarded-Proto`), it is `Secure`.
 - **The clip, the frames, a log's download and the share preview** come with the cookie: a browser puts no header on
   those.
+- **A clip and a frame are the browser's own to keep** (`Cache-Control: private`): a cache between the browser and
+  the server does not hand them to the next one who asks.
+- **One name by https and by plain http does not work at once.** A browser that keeps the cookie from
+  `https://<name>` does not let `http://<name>:8070` replace it, and the page that asks comes back without a
+  word. Use the address there, or delete the cookie.
 - **To have a browser forget it**, delete the site's cookie there.
 - **A page left open while the token changes** opens again at its next request, which leads to `/login`.
 
@@ -63,6 +73,8 @@ What is answered without the token:
   ([A CLI on another machine](data.md#a-cli-on-another-machine)).
 - **Keep the file to yourself**: `chmod 600 ~/.config/acroscope/token`.
 - **Set but empty** is no token, and the file is not read.
+- **One line of plain ASCII with no space in it.** A file with a second line, or one that cannot be read, is said in
+  one line that names the file and never what is in it.
 - **The file is the CLI's.** A server started on the same machine asks for what its own environment says.
 - **It goes to the server `ACROSCOPE_URL` names** as `Authorization: Bearer <token>`. Where that server sends the
   CLI on to another address, the token is not carried along.
@@ -87,8 +99,10 @@ write is refused with a 403, with a token or without.
 - **A request with neither** is no browser's (the CLI, the app, `curl`) and is taken.
 - **A read is answered wherever it is asked from.** Another site's page cannot see the answer, and with a token it
   gets a 401: the cookie does not go along.
-- **A body whose end cannot be told is a 400**, on every route: chunked, a `Content-Length` that is no number, or
-  two of them.
+- **One read does more than read**: asking for a session whose folder is in the data dir and not yet in the
+  database puts it there, as the next scan would.
+- **A body whose end cannot be told is a 400**, on every route: chunked, a `Content-Length` that is no number, two
+  of them, or a header line that cannot be read (every header after it is lost, the length among them).
 - **So is a body sent with a `GET` or a `HEAD`.** No route reads one, and behind a reverse proxy what is left unread
   would be taken for the start of the next request, which is somebody else's.
 
@@ -104,16 +118,21 @@ write is refused with a 403, with a token or without.
 
 ## Behind a reverse proxy
 
-- **Pass the `Host` on**, or send the name the proxy was asked under as `X-Forwarded-Host`. Over https the browser's
-  `Sec-Fetch-Site` decides and neither is needed.
+- **Pass the `Host` on, with its port**, or send the name and port the proxy was asked under as `X-Forwarded-Host`.
+  Over https the browser's `Sec-Fetch-Site` decides and neither is needed.
+- **Over plain http on a port of its own** (`http://<name>:8080`), a proxy that passes the name on without the port
+  has every write refused, the token's form among them: the browser says `<name>:8080`, the server hears `<name>`.
+  In nginx that is `proxy_set_header Host $http_host;` instead of `$host`.
 - **A proxy without a login of its own opens the server** to whoever reaches the proxy: set the token.
 - **A proxy with a login of its own** can send the token itself, so that nobody is asked twice: it sets
   `Authorization: Bearer <token>` on what it sends on. Not on `/drop/*`: there the header is the device's.
 - **Over plain http, leave the pages' `Referrer-Policy` alone.** With `no-referrer` set on them, the browser does not
   say where the token's form comes from, and the token is not taken.
 - **The drop** needs a way past the proxy's login: [Behind a reverse proxy](drop.md#behind-a-reverse-proxy).
-- **A server on the proxy's own machine**, listening on `127.0.0.1`, is asked under the proxy's name: it needs the
-  token ([Under a name](#under-a-name)).
+- **A server on the proxy's own machine**, listening on `127.0.0.1`, is reached through the proxy by everybody the
+  proxy lets in. The server cannot see that, and does not warn: set the token.
+- **Without one, such a server answers or not by what the proxy sends as `Host`**: the proxy's own name is refused
+  ([Under a name](#under-a-name)), the server's address (what nginx sends unless told otherwise) is answered.
 
 ## What it does not do
 

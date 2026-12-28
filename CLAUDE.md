@@ -213,7 +213,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `Handler._door` (every `do_*` is that one function): the drop first (`_drop`, its own door), then `_kept_out`,
   then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
   `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
-  400 (chunked, a length that is no number, two lengths: what a proxy and this server could read differently), and
+  400 (chunked, a length that is no number, two lengths, a header line the parser gave up on, `headers.defects`:
+  what a proxy and this server could read differently), and
   so is a body on a GET or a HEAD (no route reads one; an answer given without the token must leave nothing on a
   connection it keeps, or a proxy's next request on it, somebody else's, finishes what was left: such an answer
   reads the whole body or ends the connection, `_refuse`);
@@ -224,6 +225,9 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `X-Forwarded-Host`; neither header is no browser); `/login` is the page that asks; then the token
   (`guard.carries`: `Authorization: Bearer`, or the cookie, which holds `guard.cookie_for(token)` and never the
   token). Without the token only `/login`, the way there from `/` and `/config`, and `/drop/` answer anything.
+  After the route, `_door` reads and throws away a body the route did not read (`_body` says when it did), or ends
+  the connection: a route that reads a body another way than `_body` says so the same way (`_body_read`).
+  `_door` and `_kept_out` decide by `parts` alone, which is what the tests read; `RoutesReadTest` pins that.
   Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
   token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
   address; every comparison with it goes through `guard._same`; the server takes it from its environment alone

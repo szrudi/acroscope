@@ -170,9 +170,9 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
     def log_message(self, fmt, *args):
-        # Never the token: a client that put it into an address (where it does not count) would have it written
-        # down here, as it is or spelled in %XX. Taken out before the line is cut, so that no part of it is left
-        # at the cut. And by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged
+        # Not the token: a client that put it into an address (where it does not count) would have it written down
+        # here, as it is or spelled in %XX. Taken out before the line is cut, so that no part of it is left at the
+        # cut. And by its start: a request line is up to 64 kB of anybody's making, and every refusal is logged
         if TOKEN:
             args = [self._without_the_token(a) if isinstance(a, str) else a for a in args]
         args = [a[:300] + "..." if isinstance(a, str) and len(a) > 300 else a for a in args]
@@ -180,14 +180,16 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _without_the_token(line: str) -> str:
+        """The line, or the line read plain (an address spells itself in %XX, and the way to /login spells it once
+        more) where that is what shows the token."""
         held = (TOKEN, guard.cookie_for(TOKEN))
-        for secret in held:
-            line = line.replace(secret, "[the token]")
-        plain = unquote(line)
-        if any(secret in plain for secret in held):
-            line = plain
-            for secret in held:
-                line = line.replace(secret, "[the token]")
+        plain = line
+        for _ in range(4):
+            if any(secret in plain for secret in held):
+                for secret in held:
+                    plain = plain.replace(secret, "[the token]")
+                return plain
+            plain = unquote(plain)
         return line
 
     # ---- helpers
@@ -276,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
+        self._body_read = True
         return json.loads(self.rfile.read(n) or b"{}")
 
     # ---- routes
@@ -328,27 +331,38 @@ class Handler(BaseHTTPRequestHandler):
     def _door(self):
         """Every request, whatever its method: the drop's first (its own door, a device's token), then who is
         answered at all, then the routes. A method gets no way in of its own."""
-        if self._drop() or self._kept_out():
+        if self._misspelt() or self._drop() or self._kept_out():
             return
-        if self.command in ("GET", "HEAD"):
-            return self._get()
-        if self.command == "POST":
-            return self._post()
-        if self.command == "DELETE":
-            return self._delete()
-        self.send_error(501, f"Unsupported method ({self.command!r})")       # as for any method the server has not
+        self._body_read = False
+        route = {"GET": self._get, "HEAD": self._get, "POST": self._post, "DELETE": self._delete}.get(self.command)
+        if route is None:
+            return self.send_error(501, f"Unsupported method ({self.command!r})")       # as for any method the server has not
+        route()
+        # a body the route did not read is read here and thrown away, or the connection ends: what a request
+        # sent along is never the start of the next request on its connection
+        if not self._body_read and not self.close_connection and not self._drain():
+            self.close_connection = True
 
     do_GET = do_HEAD = do_POST = do_DELETE = do_PATCH = do_OPTIONS = _door      # PATCH and OPTIONS: only the drop has them
+
+    def _misspelt(self) -> bool:
+        """An address that cannot be read at all (brackets round what is no address) is a 400 here, before anything
+        reads it: an error of the server's own would quote it."""
+        try:
+            urlparse(self.path)
+        except ValueError:
+            return self._refuse(400, "an address that cannot be read")
+        return False
 
     def _kept_out(self) -> bool:
         """Who the server answers (#10), asked of every request that is not the drop's before any route sees it; True
         when the request was answered here. In this order:
 
-        A body whose end cannot be told is not taken: chunked, a length that is no number, or two lengths. A proxy
+        A body whose end cannot be told is not taken: chunked, a length that is no number, two lengths, or a header
+        line that cannot be read (the parser drops it and every header after it, the length among them). A proxy
         in front may read such a request's end elsewhere than this server does, and what is left over would be taken
         for the next request on the connection, somebody else's, token and all. Nor a body on a GET or a HEAD: no
-        route reads one, so it would be left over just the same, and the page that asks for the token is a GET
-        that anybody is answered.
+        route reads one, and the page that asks for the token is a GET that anybody is answered.
 
         Under a name, only with a token: a server that listens on its own machine alone and asks for none is asked
         for by address or as localhost. A page from anywhere whose name is made to point at this machine is, to the
@@ -361,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
         The token, where the server has one: in the header or as the cookie, on every route. The page that asks for
         it is what holds nothing; the player and the configuration page lead there."""
         lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.defects:
+            return self._refuse(400, "a header line that cannot be read: the request is not taken")
         if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1 or not all(re.fullmatch(r"[0-9]{1,19}", n.strip(" \t")) for n in lengths):
             return self._refuse(400, "a request says how long its body is, once and as a number of bytes (Content-Length): a chunked body is not taken")
         if self.command in ("GET", "HEAD") and any(int(n) for n in lengths):
@@ -372,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
         write = self.command not in ("GET", "HEAD")
         if write and guard.foreign(self.headers):
             return self._refuse(403, "a write from another site's page is not taken (the browser says where one comes from: Sec-Fetch-Site, Origin). "
-                                     "Behind a reverse proxy, have it pass the Host on, or the name it was asked under as X-Forwarded-Host")
+                                     "Behind a reverse proxy, have it pass the Host on with its port, or the name and port it was asked under as X-Forwarded-Host")
         u = urlparse(self.path)
         parts = [unquote(p) for p in u.path.strip("/").split("/") if p]
         if parts == ["login"] and self.command in ("GET", "HEAD", "POST"):
@@ -389,12 +405,14 @@ class Handler(BaseHTTPRequestHandler):
         name, port = _asked(host)
         return (port == "" or port.isdigit()) and guard.own_name(name)
 
-    def _drain(self) -> None:
-        """What a request sent along, read and thrown away before an answer that does not want it: an answer written
-        over an unread body can be lost with the connection, and whoever is turned away is to read why. Within
-        bounds, DRAIN bytes and DRAIN_WAIT seconds."""
+    def _drain(self) -> bool:
+        """What a request sent along, read and thrown away: before an answer that does not want it (an answer written
+        over an unread body can be lost with the connection, and whoever is turned away is to read why), or after a
+        route that did not read it. Within bounds, DRAIN bytes and DRAIN_WAIT seconds; True when nothing of it is
+        left on the connection."""
         length = (self.headers.get("Content-Length") or "").strip(" \t")
-        left, until = min(int(length), DRAIN) if re.fullmatch(r"[0-9]{1,19}", length) else 0, time.monotonic() + DRAIN_WAIT
+        said = int(length) if re.fullmatch(r"[0-9]{1,19}", length) else 0
+        left, until = min(said, DRAIN), time.monotonic() + DRAIN_WAIT
         try:
             while left and (wait := until - time.monotonic()) > 0:
                 self.connection.settimeout(wait)
@@ -409,6 +427,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.settimeout(None)
             except OSError:
                 pass
+        return left == 0 and said <= DRAIN
 
     def _refuse(self, code: int, said: str, headers: dict | None = None) -> bool:
         """Turned away before any route. The connection ends with the answer: nothing left of the request is taken
@@ -457,9 +476,9 @@ class Handler(BaseHTTPRequestHandler):
         given = parse_qs(self.rfile.read(int(length)).decode("ascii", "replace"), keep_blank_values=True).get("token", [])
         if not TOKEN:
             return self._to(303, back)
-        if len(given) != 1 or not guard.typed(given[0], TOKEN):
+        if len(given) != 1 or not guard.typed(given[0].strip(), TOKEN):      # as a paste brings it: no token has a space in it
             return self._ask(wrong=True)
-        https = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+        https = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower() == "https"   # the first proxy's: the browser's side
         return self._to(303, back, f"{guard.COOKIE}={guard.cookie_for(TOKEN)}; Path=/; Max-Age={guard.COOKIE_AGE}; HttpOnly; SameSite=Lax" + ("; Secure" if https else ""))
 
     def _ask(self, wrong: bool = False, close: bool = False) -> bool:
@@ -490,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] == "static" and 2 <= len(parts) <= 3:          # static/<file> or static/brand/<file>
                 return self._file(_under(STATIC, *parts[1:]), cache="max-age=3600")
             if parts[0] == "video" and len(parts) == 3:
-                return self._file(video.playable(_under(VIDEOS_DIR, parts[1], parts[2])), "video/mp4", "max-age=3600")
+                return self._file(video.playable(_under(VIDEOS_DIR, parts[1], parts[2])), "video/mp4", "private, max-age=3600")
             if parts[0] == "blackbox" and len(parts) == 2:              # a log as it is, for Blackbox Explorer
                 p = _under(BLACKBOX_DIR, parts[1])
                 # only a log, only in blackbox/ itself, never through a link (_under is lexical)
@@ -498,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": f"{parts[1]}: not a log"}, 404)
                 return self._file(p, "application/octet-stream", download=True)
             if parts[0] == "frame" and len(parts) == 4:
-                return self._file(video.frame(_under(VIDEOS_DIR, parts[1], parts[2]), float(parts[3])), "image/jpeg", "max-age=86400")
+                return self._file(video.frame(_under(VIDEOS_DIR, parts[1], parts[2]), float(parts[3])), "image/jpeg", "private, max-age=86400")
             if parts[0] == "share-preview":                             # a bundle rendered for the player's look (#57): cache only, by id
                 name = parts[2] if len(parts) == 3 else "index.html"       # /share-preview/<id>/ is the page, its files beside it
                 if len(parts) not in (2, 3) or not share.preview_ok(parts[1]) or name not in ("index.html", "clip.mp4", "poster.jpg"):
@@ -529,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
                 p = Path(q.get("path", "")).resolve()
                 if not p.is_relative_to(CACHE_DIR.resolve()):
                     return self._json({"error": "not a cache file"}, 403)
-                return self._file(p, cache="max-age=86400")
+                return self._file(p, cache="private, max-age=86400")
             if parts == ["api", "version"]:                   # which build this server is; the commit when the build knew it
                 # `open`, only when it is: nobody is asked for a token and other machines reach the server
                 open_ = not TOKEN and getattr(self.server, "local", None) is False

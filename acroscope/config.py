@@ -32,7 +32,12 @@ def _server_token() -> str:
     if env is not None:
         return env.strip()
     f = Path("~/.config/acroscope/token").expanduser()
-    return f.read_text().strip() if f.is_file() else ""
+    if not f.is_file():
+        return ""
+    try:
+        return f.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return "\ufffd"             # there and not to be read: no token, and the client says so (Remote) instead of sending none
 
 
 # The token (#10). TOKEN: what `serve` asks of every request, from the environment alone (the file is a client's:

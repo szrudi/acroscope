@@ -66,9 +66,10 @@ in Chrome.
   makes it a client of the server: `acroscope sessions`, `acroscope events 10-07 007` (sessions and clips accept
   unique fragments).
 - **`serve` listens on its own machine alone**, and asks for nothing there.
-- **For other machines** (a phone, a CLI elsewhere), give the server a token and open it:
-  `ACROSCOPE_TOKEN=$(openssl rand -hex 32)`, then `acroscope serve --host 0.0.0.0`. The browser asks for the token
-  once, the CLI sends it, a paired phone needs none: [Who the server answers](docs/access.md).
+- **For other machines** (a phone, a CLI elsewhere), give the server a token and open it. Make one with
+  `openssl rand -hex 32` and keep it, then start the server with it on one line:
+  `ACROSCOPE_TOKEN=<the token> acroscope serve --host 0.0.0.0`. The browser asks for the token once, the CLI
+  sends it, a paired phone needs none: [Who the server answers](docs/access.md).
 - **Opened without a token** it answers whoever reaches it, and says so at its start.
 - **A released version** runs from its image, without a checkout:
   [Running a released version](docs/releases.md#running-a-released-version).
