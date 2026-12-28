@@ -1,0 +1,66 @@
+# The Python suite, the page tests in a headless browser among it, and the image's smoke test: on every pull
+# request whatever its base (one stacked on another's branch is tested too), and on main, where a green run is what
+# a release waits for (release.yml finds this workflow by its name).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request ends the run of the push before. A run on main has a group to itself (its commit):
+# it is never cut short, and never dropped from a queue by the next merge, since a release waits for it.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: suite (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # side by side, by where the minutes are; which file is in which part is in .github/scripts/suite.py,
+        # and `rest` is every test file no part names
+        part: [ingest, pages, rest]
+    env:
+      ACROSCOPE_URL: ""               # a database of each test's own, never a server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # what the image has (the Dockerfile): ffmpeg, and the font a contact sheet's labels are drawn in
+      - name: ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core
+      # orangebox's wheel exits 1 after installing (see the Dockerfile)
+      - name: acroscope and what it needs
+        run: |
+          pip install orangebox==0.5.0 || true
+          python -c "import orangebox"
+          pip install --no-deps -e .
+      - name: the browser
+        if: matrix.part == 'pages'
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps --only-shell chromium
+      # tests/test_sessions.py mounts a tmpfs in a user namespace of its own, which the runner refuses until told
+      - name: user namespaces for the tests
+        if: matrix.part == 'rest'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # a skipped test fails the run here (the page tests skip where there is no browser); what may skip all the
+      # same is listed in the script, and said in the log when it does
+      - name: the suite's part
+        env:
+          PART: ${{ matrix.part }}
+        run: python .github/scripts/suite.py "$PART"
+
+  image:
+    uses: ./.github/workflows/_image-smoke.yml

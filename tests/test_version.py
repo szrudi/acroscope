@@ -19,6 +19,7 @@ from pathlib import Path
 import acroscope
 
 ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / ".github" / "scripts"
 WORKFLOWS = ROOT / ".github" / "workflows"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 OTHER = "89abcdef0123456789abcdef0123456789abcdef"
@@ -219,3 +220,197 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(json.loads(urllib.request.urlopen(url + "/api/version").read()), {"version": acroscope.__version__, "commit": SHA})
             (self.root / "acroscope" / "COMMIT").write_text(OTHER + "\n")    # the files move on under a running server: it is the build it started as
             self.assertEqual(json.loads(urllib.request.urlopen(url + "/api/version").read())["commit"], SHA)
+
+
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the release workflow's script needs git and bash")
+class ReleaseDecisionTest(unittest.TestCase):
+    """.github/scripts/release-version.sh, the release workflow's first step: what it would do with a checkout. A
+    made-up checkout (the one line it reads) and a made-up remote with the tags a test gives it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work, self.remote = Path(tmp.name) / "work", Path(tmp.name) / "remote.git"
+        (self.work / "acroscope").mkdir(parents=True)
+        git("init", "-q", "--bare", str(self.remote), cwd=tmp.name)
+        git("init", "-q", cwd=self.work)
+        git("commit", "-q", "--allow-empty", "-m", "a commit", cwd=self.work)
+
+    def tags(self, *names, branches=()):
+        for n in names:
+            git("tag", n, cwd=self.work)
+        for b in branches:
+            git("branch", b, cwd=self.work)
+        git("push", "-q", str(self.remote), "--all", cwd=self.work)
+        git("push", "-q", str(self.remote), "--tags", cwd=self.work)
+
+    def decide(self, version: str | None, remote: Path | None = None):
+        """(exit code, the outputs it wrote for the workflow)."""
+        (self.work / "acroscope" / "__init__.py").write_text('"""acroscope."""\n' + (f'__version__ = "{version}"\n' if version is not None else ""))
+        r = subprocess.run(["bash", str(SCRIPTS / "release-version.sh"), str(remote or self.remote)], cwd=self.work, capture_output=True, text=True)
+        return r.returncode, dict(line.split("=", 1) for line in r.stdout.splitlines())
+
+    def test_a_plain_version_without_its_tag_is_released(self):
+        self.assertEqual(self.decide("0.1.0"), (0, {"version": "0.1.0", "tag": "v0.1.0", "release": "true"}))
+        self.assertEqual(self.decide("12.0.34"), (0, {"version": "12.0.34", "tag": "v12.0.34", "release": "true"}))
+
+    def test_one_in_the_making_is_not(self):
+        self.assertEqual(self.decide("0.1.0.dev0"), (0, {"version": "0.1.0.dev0", "tag": "v0.1.0.dev0", "release": "false"}))
+
+    def test_nothing_but_a_plain_version_is(self):
+        for v in ("0.1", "0.1.0.0", "v0.1.0", "0.1.0rc1", "0.1.0-rc1", "0.1.0+local", "0.1.0 ", " 0.1.0", "00.1.0", "0.01.0", "0.1.00", "0.1.x",
+                  "0x1.0", "0.1x0", "0.1.0;id", "", None):
+            with self.subTest(version=v):
+                code, out = self.decide(v)
+                self.assertEqual((code, out.get("release")), (0, "false"))
+
+    def test_a_version_that_has_its_tag_is_not_released_again(self):
+        self.tags("v0.1.0")
+        self.assertEqual(self.decide("0.1.0"), (0, {"version": "0.1.0", "tag": "v0.1.0", "release": "false"}))
+        self.assertEqual(self.decide("0.1.1")[1]["release"], "true")
+
+    def test_only_its_own_tag_counts(self):
+        """And only a tag that is a release's: no other one is a version that is out, or one to be newer than."""
+        self.tags("0.1.0", "v0.1.00", "v0.1.0-rc1", "v0.1", "x/v0.1.0", "v9.9.9-rc1", "v99", "vnext", "x/v9.9.9", branches=["v0.1.0", "v9.9.9"])
+        self.assertEqual(self.decide("0.1.0")[1]["release"], "true")
+
+    def test_a_version_older_than_the_newest_release_is_not_released(self):
+        """`latest` never goes back: a version below the newest release is a slip (or an old run started again),
+        not a release. The numbers are compared as numbers: 0.10.0 is newer than 0.9.0."""
+        self.tags("v0.2.0", "v0.10.0", "v0.9.0")
+        for v, release in (("0.1.0", "false"), ("0.3.0", "false"), ("0.9.1", "false"), ("0.10.0", "false"), ("0.10.1", "true"), ("0.11.0", "true"), ("1.0.0", "true")):
+            with self.subTest(version=v):
+                self.assertEqual(self.decide(v), (0, {"version": v, "tag": f"v{v}", "release": release}))
+
+    def test_a_remote_that_does_not_answer_releases_nothing(self):
+        """Not knowing whether the tag is there is no "it is not there": the image of a version already out would be
+        built again from a later commit, and pushed over it."""
+        code, out = self.decide("0.1.0", remote=self.remote.with_name("gone.git"))
+        self.assertNotEqual(code, 0)
+        self.assertNotEqual(out.get("release"), "true")
+
+
+class WorkflowsTest(unittest.TestCase):
+    def test_the_release_waits_for_the_tests_by_their_name(self):
+        """`workflow_run` finds the tests workflow by its name: renamed in one file only, no release would ever start."""
+        name = re.search(r"^name: (.+)$", (WORKFLOWS / "tests.yml").read_text(), flags=re.M).group(1)
+        self.assertIn(f"\n    workflows: [{name}]\n", (WORKFLOWS / "release.yml").read_text())
+
+
+class SuiteInPartsTest(unittest.TestCase):
+    """.github/scripts/suite.py, how CI runs the suite: in parts, every test file in exactly one, and a skipped test
+    is a failure there unless it is one the script lists (the real-data pins: those need Rudi's clips). On a made-up
+    tests/ folder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "tests").mkdir()
+
+    def file(self, name: str, body: str):
+        (self.root / "tests" / f"{name}.py").write_text("import unittest\n\n\nclass T(unittest.TestCase):\n" + body)
+
+    def run_part(self, part: str):
+        r = subprocess.run([sys.executable, str(SCRIPTS / "suite.py"), part], cwd=self.root, capture_output=True, text=True,
+                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        return r.returncode, r.stdout + r.stderr
+
+    PASS = "    def test_it(self):\n        pass\n"
+    SKIP = "    @unittest.skip('no headless browser: run scripts/browser-setup.sh')\n    def test_it(self):\n        pass\n"
+    SKIP_IN_SETUP = "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no server')\n\n    def test_it(self):\n        pass\n"
+
+    def test_a_part_that_passes(self):
+        self.file("test_one", self.PASS)
+        code, out = self.run_part("rest")
+        self.assertEqual(code, 0, out)
+        self.assertIn("test_it (tests.test_one.T.test_it) ... ok", out)
+
+    def test_a_failure_fails(self):
+        self.file("test_one", "    def test_it(self):\n        self.fail('no')\n")
+        self.assertEqual(self.run_part("rest")[0], 1)
+
+    def test_a_skipped_test_fails_and_is_named(self):
+        self.file("test_one", self.PASS)
+        self.file("test_page", self.SKIP)
+        code, out = self.run_part("rest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("skipped, which CI does not let pass: tests.test_page.T.test_it: no headless browser: run scripts/browser-setup.sh", out)
+
+    def test_a_class_skipped_in_its_setup_fails_too(self):
+        self.file("test_one", self.PASS)                              # so that it is the skip that fails the run, not a run of no test
+        self.file("test_page", self.SKIP_IN_SETUP)
+        code, out = self.run_part("rest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("skipped, which CI does not let pass: setUpClass (tests.test_page.T): no server", out)
+
+    SKIP_IN_MODULE_SETUP = "    def test_it(self):\n        pass\n\n\ndef setUpModule():\n    raise unittest.SkipTest('no server')\n"
+    SKIP_IN_SUBTEST = "    def test_it(self):\n        with self.subTest(pin='tests.test_realdata.T'):\n            self.skipTest('no clip')\n"
+
+    def test_the_real_data_pins_may_skip(self):
+        """However they skip: a test, a subtest, a class in its setup, the module in its own. Each is printed."""
+        for body in (self.SKIP, self.SKIP_IN_SUBTEST, self.SKIP_IN_SETUP, self.SKIP_IN_MODULE_SETUP):
+            with self.subTest(body=body):
+                self.file("test_realdata", body)
+                self.file("test_one", self.PASS)
+                code, out = self.run_part("rest")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("does not let pass", out)
+                self.assertIn("skipped, as it may here (the real-data pins need Rudi's clips, on his server): ", out)
+
+    def test_what_may_skip_is_named_whole(self):
+        """One class of test_sessions may (a kernel's doing), not its neighbours; a module is no other module that
+        starts like it; a subtest that only mentions a pin is no pin."""
+        self.file("test_sessions", self.PASS + "\n\nclass RealFoldingTest(unittest.TestCase):\n" + self.SKIP)
+        code, out = self.run_part("rest")
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped, as it may here (a tmpfs that folds case", out)
+        for name, body, said in (("test_sessions", self.PASS + "\n\nclass RealFoldingTestToo(unittest.TestCase):\n" + self.SKIP, "tests.test_sessions.RealFoldingTestToo.test_it"),
+                                 ("test_realdata_more", self.SKIP, "tests.test_realdata_more.T.test_it"),
+                                 ("test_page", self.SKIP_IN_SUBTEST, "tests.test_page.T.test_it"),
+                                 ("test_page", self.SKIP_IN_MODULE_SETUP, "setUpModule (tests.test_page)")):
+            with self.subTest(name=name, body=body):
+                for old in (self.root / "tests").glob("*.py"):
+                    old.unlink()
+                self.file(name, body)
+                code, out = self.run_part("rest")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"skipped, which CI does not let pass: {said}", out)
+
+    def test_every_file_is_in_exactly_one_part(self):
+        """A part runs the files it names; `rest` runs whatever no part names, so a new file runs without being put
+        anywhere. Read off the script: each part's files, and that they share none."""
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import suite
+        self.addCleanup(sys.modules.pop, "suite")
+        named = [m for part in suite.PARTS.values() for m in part]
+        self.assertEqual(len(named), len(set(named)), "a file in two parts")
+        self.assertNotIn("rest", suite.PARTS)
+        real = {p.stem for p in (ROOT / "tests").glob("test_*.py")}
+        self.assertEqual(set(named) - real, set(), "a part names a file that is not there")
+        for name in named + ["test_new", "testnew"]:                  # `discover` takes test*.py: so does this
+            self.file(name, self.PASS)
+        self.file("helper", self.PASS)
+        ran = {}
+        for part in [*suite.PARTS, "rest"]:
+            code, out = self.run_part(part)
+            self.assertEqual(code, 0, out)
+            ran[part] = set(re.findall(r"\(tests\.(\w+)\.T\.test_it\) \.\.\. ok", out))
+        for part, files in suite.PARTS.items():
+            self.assertEqual(ran[part], set(files))
+        self.assertEqual(ran["rest"], {"test_new", "testnew"})
+
+    def test_a_part_nobody_named_runs_nothing(self):
+        self.file("test_one", self.PASS)
+        code, out = self.run_part("pagse")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("... ok", out)
+
+    def test_a_part_with_no_test_in_it_fails(self):
+        """An empty tests/ (a wrong folder) is no green run."""
+        self.assertNotEqual(self.run_part("rest")[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
