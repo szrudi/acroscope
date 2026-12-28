@@ -85,8 +85,8 @@ def cmd_prepare(a):
     except prepare.NoRoom:
         out({"batch": a.batch, "name": a.name, "prepared": False, "held": "the cache's disk is short of room"})
         sys.exit(prepare.HELD_BACK)
-    if rec and "error" in rec:
-        print(f"{a.name}: not decoded ahead: {rec['error']}", file=sys.stderr)
+    if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
+        print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)
     out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))
 
 

@@ -1330,7 +1330,7 @@ class CommandTest(_Prep):
             raise ValueError("not a blackbox log")
         with mock.patch.object(orangebox.reader, "Reader", reader), mock.patch("builtins.print") as said:
             self.assertEqual(self.run_it("bad.bbl"), [{"batch": B, "name": "bad.bbl", "prepared": False, "error": "ValueError: not a blackbox log"}])
-        said.assert_called_once_with("bad.bbl: not decoded ahead: ValueError: not a blackbox log", file=sys.stderr)   # one line, into the server's log
+        said.assert_called_once_with(f"prepare {B}/bad.bbl: ValueError: not a blackbox log", file=sys.stderr)   # one line, into the server's log, as the turn words its own
 
     def test_by_hand_on_a_terminal_it_says_each_arm(self):
         self.put(NAME, LOG)
