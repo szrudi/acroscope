@@ -1000,8 +1000,13 @@ class JobTest(unittest.TestCase):
             db.ensure_session("2026-10-11-x")                               # not a first start: nothing to import
             db.run_batch("lost", "T1")
             db.set_batch("kept", status="done")
-            with mock.patch.object(jobs.sessions, "store", lambda: db), mock.patch.object(jobs.sessions, "remote", lambda: False):
+            # a start also clears what preparations left (drop.settle): of this test's folders, never the process's own
+            with mock.patch.object(jobs.sessions, "store", lambda: db), mock.patch.object(jobs.sessions, "remote", lambda: False), \
+                    mock.patch.object(jobs.drop, "DROP_DIR", Path(tmp) / "drop"), mock.patch.object(jobs.drop, "CACHE_DIR", Path(tmp) / "cache"):
+                left = Path(tmp) / "prep" / "d0123456789" / "20261011-100000-ab12" / ".VID0001.mov.abcdefgh"
+                left.mkdir(parents=True)
                 jobs.first_start()
+            self.assertFalse((Path(tmp) / "prep").exists())
             self.assertEqual({b["id"]: (b["status"], b["error"]) for b in db.batches()},
                              {"lost": ("failed", "Interrupted: the server stopped during the run"), "kept": ("done", None)})
             self.assertTrue(db.retry_batch("lost"))

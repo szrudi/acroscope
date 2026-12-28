@@ -107,6 +107,11 @@ def retime(path: Path, k: float) -> None:
     os.replace(tmp, path)
 
 
+def retimed(name: str, k: float, length: float) -> str:
+    """What a batch's log says of a clip the clock step re-timed: `length`, its encode's before that."""
+    return f"{name}: the OSD clock runs {k}x the clip's (a mis-stamped frame rate): re-timed to {length * k:.1f} s"
+
+
 def fix_clock(path: Path, kept: list, log=print, progress=None) -> float | None:
     """1.0 (on time), the factor a clip was re-timed by, or None when it cannot tell (an OSD the reader cannot read, no
     arm long enough, an uneven clock): the clip then stays as it is. The OSD's arm clock against the clip's, in the
@@ -121,6 +126,6 @@ def fix_clock(path: Path, kept: list, log=print, progress=None) -> float | None:
     if abs(k - 1) <= CLOCK_TOL:
         return 1.0
     k = round(k, 4)
-    log(f"{path.name}: the OSD clock runs {k}x the clip's (a mis-stamped frame rate): re-timed to {video.probe(path)['duration'] * k:.1f} s")
+    log(retimed(path.name, k, video.probe(path)["duration"]))
     retime(path, k)
     return k
