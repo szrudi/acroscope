@@ -1,5 +1,6 @@
 """Decoding a .bbl into the arm index, with orangebox stubbed: a log segment orangebox cannot open."""
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,59 @@ class OverviewTest(unittest.TestCase):
                     mock.patch.object(blackbox, "index_bbl", lambda b, **k: idx):
                 arms = sessions.overview("2026-10-16-x")["arms"]
         self.assertEqual([(a["index"], a["frames"], a.get("error")) for a in arms], [(1, 500, None), (2, 0, "ValueError: bad")])
+
+
+class StoppedDecodeTest(unittest.TestCase):
+    """A decode that was given up (ingest stops one that takes too long) leaves an index that says so, with no arms:
+    every reader gets it like any index, so nothing starts the decode again by itself, and what the decode left
+    half-written is never read as arms."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        (root / "blackbox").mkdir()
+        self.bbl = root / "blackbox" / "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        self.bbl.write_bytes(b"H\n\n" * 5)                    # the first line five times: five segments, none with frames
+        cache = root / "cache"
+        for p in (mock.patch.object(blackbox, "BLACKBOX_DIR", root / "blackbox"), mock.patch.object(blackbox.config, "CACHE_DIR", cache),
+                  mock.patch.object(blackbox, "cache", lambda *parts: (cache.joinpath(*parts[:-1]).mkdir(parents=True, exist_ok=True), cache.joinpath(*parts))[1])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.idx = cache / "arms" / self.bbl.stem / "arms.json"
+
+    def test_a_stopped_decode_reads_as_no_arms_until_it_is_forced(self):
+        self.idx.parent.mkdir(parents=True)
+        (self.idx.parent / "arm-01.bin").write_bytes(b"half an arm")
+        self.idx.write_text('{"v": %d, "file": "%s", "arms": [{"index": 1, "fra' % (blackbox.INDEX_VERSION, self.bbl.name))   # cut short
+        self.assertIsNone(blackbox.stopped(self.bbl.name))                                 # cut short: not a decode, not a stop either
+        said = blackbox.stop_decode(self.bbl.name, 900)
+        self.assertEqual((said["arms"], said["stopped"], said["file"], said["v"]), ([], 900, self.bbl.name, blackbox.INDEX_VERSION))
+        self.assertEqual(blackbox.stopped(self.bbl.name), 900)
+        with self.assertRaises(FileNotFoundError) as e:                                    # the arm file the decode left: no index names it
+            blackbox.load_arm(self.bbl.name, 1)
+        self.assertIn("its decode was stopped", str(e.exception))
+        with mock.patch.object(blackbox, "_decode", side_effect=AssertionError("decoded again")):
+            for how in ({}, {"cached_only": True}):
+                self.assertEqual(blackbox.index_bbl(self.bbl.name, **how), said, how)
+        self.assertEqual(json.loads(self.idx.read_text()), said)
+        self.assertEqual([f.name for f in self.idx.parent.iterdir() if f.name.startswith("arms.json")], ["arms.json"])   # written whole, nothing beside it
+        whole = blackbox.index_bbl(self.bbl.name, force=True)                              # by hand: acroscope arms --force
+        self.assertEqual((len(whole["arms"]), "stopped" in whole), (5, False))
+        self.assertEqual(blackbox.index_bbl(self.bbl.name), whole)
+        self.assertIsNone(blackbox.stopped(self.bbl.name))
+
+    def test_a_decode_that_made_it_is_not_marked(self):
+        self.assertIsNone(blackbox.stopped(self.bbl.name))                                 # no index at all
+        self.assertFalse(self.idx.parent.exists())                                         # and asking made no folder for one
+        self.idx.parent.mkdir(parents=True)
+        self.idx.write_text("[]")                                                          # nor is this one
+        self.assertIsNone(blackbox.stopped(self.bbl.name))
+        whole = blackbox.index_bbl(self.bbl.name, force=True)
+        self.assertEqual(blackbox.stop_decode(self.bbl.name, 900), whole)                  # done as the limit passed: it stays
+        self.assertEqual(json.loads(self.idx.read_text()), whole)
+        self.idx.write_text(json.dumps(whole | {"v": blackbox.INDEX_VERSION - 1}))         # an older version's is no decode of this one
+        self.assertEqual(blackbox.stop_decode(self.bbl.name, 900)["stopped"], 900)
 
 
 class LeanTest(unittest.TestCase):
@@ -175,6 +229,16 @@ class SegmentListingTest(unittest.TestCase):
         self.assertIn("no frames: empty", rows[4])
         self.assertIn("300 KB", rows[1])
 
+    def test_arms_says_a_decode_that_was_stopped(self):
+        """A log whose decode ingest gave up lists no arms: the listing says that it was not decoded, and how to."""
+        self.IDX = {"file": "L (1).bbl", "stem": "L (1)", "arms": [], "stopped": 900}
+        text = self.cli("arms", "L.bbl").splitlines()
+        self.assertIn("0 arms", text[0])
+        self.assertEqual((len(text), "stopped after 900 s" in text[1], "acroscope arms 'L (1).bbl' --force" in text[1]), (2, True, True), text)   # a command to paste, whatever the name
+        self.assertEqual(json.loads(self.cli("arms", "L.bbl", "--json"))["stopped"], 900)
+        del self.IDX
+        self.assertNotIn("stopped", self.cli("arms", "L.bbl"))                             # a decoded log says nothing of the kind
+
     def test_arms_json_carries_the_sizes(self):
         """`arms --json` says each segment's size in bytes too: the agent reads the JSON, not the listing (#21)."""
         arms = json.loads(self.cli("arms", "L.bbl", "--json"))["arms"]
@@ -250,11 +314,16 @@ class LoadArmTest(unittest.TestCase):
 
             def index_bbl(name, force=False, progress=None, cached_only=False):
                 calls.append(cached_only)
-                return None if cached_only else {"v": blackbox.INDEX_VERSION}
+                return None if cached_only else {"v": blackbox.INDEX_VERSION, "arms": [{"index": 1, "frames": 2}, {"index": 2, "frames": 0}]}
             with mock.patch.object(blackbox, "BLACKBOX_DIR", root / "blackbox"), mock.patch.object(blackbox, "cache", lambda *parts: cache.joinpath(*parts)), \
                     mock.patch.object(blackbox, "index_bbl", index_bbl):
                 arm = blackbox.load_arm("L.bbl", 1)
-        self.assertEqual(calls, [True, False])                   # looked for a current index, found none, decoded
+                for n in (2, 3):
+                    shutil.copy(cache / "arms" / "L" / "arm-01.bin", cache / "arms" / "L" / f"arm-{n:02d}.bin")
+                for index in (2, 3):                             # a file is there; the index says no frames, or names no such arm
+                    with self.assertRaises(FileNotFoundError, msg=index):
+                        blackbox.load_arm("L.bbl", index)
+        self.assertEqual(calls[:2], [True, False])               # looked for a current index, found none, decoded
         self.assertEqual(arm.n, 2)
 
 

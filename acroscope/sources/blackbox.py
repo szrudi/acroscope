@@ -275,6 +275,39 @@ def _load(path: Path) -> Arm:
     return Arm(meta, t, cols)
 
 
+def _whole(idx_path: Path) -> dict | None:
+    """The index in that file when it is one of this version, read whole; None for none, an older one, one cut short."""
+    try:
+        idx = json.loads(idx_path.read_text())
+    except (OSError, ValueError):
+        return None
+    return idx if isinstance(idx, dict) and idx.get("v") == INDEX_VERSION else None
+
+
+def stopped(name: str) -> int | None:
+    """After how many seconds the decode of the log with this file name was given up (stop_decode); None when it
+    was not. It reads the cache alone, and raises for nothing: a log that is gone, an index that cannot be read."""
+    return (_whole(config.CACHE_DIR / "arms" / Path(name).stem / "arms.json") or {}).get("stopped")     # not cache(): a question makes no folders
+
+
+def stop_decode(name: str, after: int) -> dict:
+    """The decode of a log given up after `after` seconds: an index with no arms that says so (`stopped`) takes the
+    place of none, or of one cut short. index_bbl returns it like any index, so nothing that finds it starts that
+    decode again, and load_arm reads no arm file the index does not name: the ones the decode left, the last of them
+    maybe half written, stay unread. `force` decodes the log whole (acroscope arms --force). An index that is whole
+    stays: the decode made it as the limit passed. Returns the index."""
+    path = resolve_bbl(name)
+    idx_path = cache("arms", path.stem, "arms.json")
+    idx = _whole(idx_path)
+    if idx:
+        return idx
+    idx = {"v": INDEX_VERSION, "file": path.name, "stem": path.stem, "date": bbl_date(path), "arms": [], "stopped": after}
+    new = idx_path.with_name("arms.json.new")                # whole or not there: a reader never meets half of it
+    new.write_text(json.dumps(idx, indent=1))
+    new.replace(idx_path)
+    return idx
+
+
 def index_bbl(name: str, force: bool = False, progress=None, cached_only: bool = False) -> dict | None:
     """Decode every arm of a .bbl into the cache (once) and return the index {file, stem, date, arms: [meta…]}.
     The per-arm meta leaves out `fields`/`events`/`headers` details that only matter when loading.
@@ -365,13 +398,15 @@ def boots(arms: list[dict]) -> list[dict]:
 
 def load_arm(name: str, index: int) -> Arm:
     """One arm from the cache; a log whose index is missing or from an older version is decoded first, so the arm
-    carries what the current version writes into its meta (the rates since v3)."""
+    carries what the current version writes into its meta (the rates since v3). The index says which arms there are:
+    a file it does not name is not read (a decode that was stopped leaves such files, the last one cut short)."""
     path = resolve_bbl(name)
     bp = _bin_path(path.stem, index)
-    if not bp.exists() or index_bbl(name, cached_only=True) is None:
-        index_bbl(name)
-    if not bp.exists():
-        raise FileNotFoundError(f"{path.name} arm {index}: no frames decoded")
+    idx = index_bbl(name, cached_only=True) if bp.exists() else None
+    if idx is None:
+        idx = index_bbl(name)
+    if not bp.exists() or not any(a["index"] == index and a.get("frames") for a in idx.get("arms", [])):
+        raise FileNotFoundError(f"{path.name} arm {index}: " + (f"its decode was stopped after {idx['stopped']} s" if idx.get("stopped") else "no frames decoded"))
     return _load(bp)
 
 

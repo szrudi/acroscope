@@ -40,6 +40,7 @@ in a root-owned dir (the push user cannot reach it there), and what is filed is 
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -152,11 +153,19 @@ def new_id() -> str:
 
 # ---- a batch -----------------------------------------------------------------------------------------------------
 
+DECODE_LIMIT = 15 * 60     # seconds the decode of one log may take. A real one is done in about a minute: 15 MB, as
+                           # much as the quads' flash holds, took 56 s on a busy machine. A log of very many tiny
+                           # segments takes days, and the batch, with every batch behind it, waits for its decode
+
+
 def _cli(*args: str) -> int:
     """A CLI command in a child (the decode, automatch): its exit. What it says on stderr goes where ingest's own
-    lines go, the server's log: an automatch that fails, or leaves a clip for a hand match, says why there."""
+    lines go, the server's log: an automatch that fails, or leaves a clip for a hand match, says why there. The
+    decode of a log (`arms`) has DECODE_LIMIT seconds: past them the child is stopped, and subprocess.TimeoutExpired
+    says so."""
     env = dict(os.environ, ACROSCOPE_URL="")
-    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL).returncode
+    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL,
+                          timeout=DECODE_LIMIT if args[0] == "arms" else None).returncode
 
 
 def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
@@ -184,10 +193,25 @@ def _unique(dst: Path) -> Path:
 
 
 def _decode(logs: list[str]) -> None:
-    """The arms of each log, decoded in a child unless the cache has them."""
+    """The arms of each log, decoded in a child unless the cache has them. A decode stopped at its limit leaves the
+    log with an index that says so and has no arms (blackbox.stop_decode): the batch goes on, and automatch, which
+    decodes what the cache lacks, does not start the same decode again."""
     for b in logs:
         if blackbox.index_bbl(b, cached_only=True) is None:
-            _cli("arms", b)
+            try:
+                _cli("arms", b)
+            except subprocess.TimeoutExpired:
+                blackbox.stop_decode(b, DECODE_LIMIT)
+
+
+def _say_stopped(batch: str, logs: list[str], log) -> None:
+    """A line in the batch's log for each of its logs whose decode was stopped: what happened, what it means, and
+    the command that decodes it by hand."""
+    for b in logs:
+        after = blackbox.stopped(b)
+        if after:
+            log(f"{batch}: {b}: its decode took longer than {f'{after // 60} min' if after >= 60 else f'{after} s'} and was stopped. "
+                f"The log is kept, with no arms: nothing is matched to it. `acroscope arms {shlex.quote(b)} --force` decodes it by hand.")
 
 
 def _matches_of(s: dict, clip: str) -> list:
@@ -411,6 +435,7 @@ def process_batch(batch: str, log=print) -> dict:
                 early[dst.name] = _matches_of(db.load(session), dst.name)
         _tidy(work)
         decode.join()
+        _say_stopped(batch, attached, log)
         at()
         # this batch's clips, and with a log: every clip of the session without a match yet (the log may come in a
         # batch of its own after its clips, as on 2026-10-14; a clip already matched keeps its matches)
