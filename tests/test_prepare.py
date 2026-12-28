@@ -102,7 +102,7 @@ class _Prep(unittest.TestCase):
     def files(self, root: Path) -> list[str]:
         return [p for p in self.tree(root) if (root / p).is_file()]
 
-    def print_of(self, f: Path) -> list[int]:
+    def stamp_of(self, f: Path) -> list[int]:
         st = os.lstat(f)
         return [st.st_ino, st.st_size, st.st_mtime_ns]
 
@@ -122,7 +122,7 @@ class WholeTest(_Prep):
         drop.append(DEV, B, NAME, 0, io.BytesIO(LOG[:30]), 30)
         self.assertEqual(drop.whole_files(), [])                             # a part of it
         drop.append(DEV, B, NAME, 30, io.BytesIO(LOG[30:]), len(LOG) - 30)
-        self.assertEqual(drop.whole_files(), [{"device": DEV, "batch": B, "name": NAME, "fingerprint": self.print_of(self.staged())}])
+        self.assertEqual(drop.whole_files(), [{"device": DEV, "batch": B, "name": NAME, "stamp": self.stamp_of(self.staged())}])
 
     def test_only_logs_so_far(self):
         self.put("VID00001.mov", CLIP)
@@ -148,7 +148,7 @@ class WholeTest(_Prep):
         f.symlink_to(elsewhere)
         self.assertEqual(os.lstat(f).st_size, len(long))                     # the declared length, and not the file
         self.assertEqual([x["name"] for x in drop.whole_files()], ["elsewhere.bbl"])
-        self.assertIsNone(drop.fingerprint(f))
+        self.assertIsNone(drop.file_stamp(f))
         self.assertIsNone(prepare.prepare(DEV, B, NAME))                     # nor is it prepared
         self.assertEqual(self.files(self.cache), [])
 
@@ -169,26 +169,26 @@ class WholeTest(_Prep):
         self.assertEqual([(f["batch"], f["device"], f["name"]) for f in drop.whole_files()],
                          [(B, OTHER, "a.bbl"), (B, OTHER, "b.bbl"), (LATER, DEV, NAME)])
 
-    def test_a_fingerprint_follows_the_file_through_a_rename_and_tells_another_file(self):
+    def test_a_stamp_follows_the_file_through_a_rename_and_tells_another_file(self):
         f = self.put(NAME, LOG)
-        was = drop.fingerprint(f)
+        was = drop.file_stamp(f)
         moved = f.with_name("moved.bbl")
         os.rename(f, moved)
         os.chmod(moved, 0o644)                                               # as ingest gives it to root: the bytes are the same
-        self.assertEqual(drop.fingerprint(moved), was)
+        self.assertEqual(drop.file_stamp(moved), was)
         st = os.lstat(moved)
         f.write_bytes(LOG)                                                   # the same bytes in another file
         os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-        self.assertNotEqual(drop.fingerprint(f), was)
+        self.assertNotEqual(drop.file_stamp(f), was)
         moved.write_bytes(OTHER_LOG)                                         # the same file written again
         os.utime(moved, ns=(st.st_atime_ns, st.st_mtime_ns + 1))             # (a clock that is coarse would not show it by itself)
-        self.assertNotEqual(drop.fingerprint(moved), was)
+        self.assertNotEqual(drop.file_stamp(moved), was)
         os.utime(moved, ns=(st.st_atime_ns, st.st_mtime_ns))
-        self.assertEqual(drop.fingerprint(moved), was)                       # (what a whole staged file cannot be: written in place)
+        self.assertEqual(drop.file_stamp(moved), was)                       # (what a whole staged file cannot be: written in place)
         with open(moved, "ab") as more:
             more.write(b"x")
         os.utime(moved, ns=(st.st_atime_ns, st.st_mtime_ns))
-        self.assertNotEqual(drop.fingerprint(moved), was)                    # longer
+        self.assertNotEqual(drop.file_stamp(moved), was)                    # longer
 
 
     def test_two_devices_under_one_batch_id(self):
@@ -220,7 +220,7 @@ class PrepareTest(_Prep):
         self.assertEqual([x["name"] for x in prepare.waiting()], [NAME])
         said, rows = [], list(self.db.c.iterdump())
         rec = prepare.prepare(DEV, B, NAME, progress=said.append)
-        self.assertEqual(rec, {"v": prepare.VERSION, "index": blackbox.INDEX_VERSION, "name": NAME, "fingerprint": self.print_of(f)})
+        self.assertEqual(rec, {"v": prepare.VERSION, "index": blackbox.INDEX_VERSION, "name": NAME, "stamp": self.stamp_of(f)})
         self.assertEqual(list(self.db.c.iterdump()), rows)                   # nothing written to the database
         self.assertEqual(self.tree(self.cache), [f"prep", f"prep/{DEV}", f"prep/{DEV}/{B}", f"prep/{DEV}/{B}/{NAME}", f"prep/{DEV}/{B}/{NAME}/arms",
                                                  f"prep/{DEV}/{B}/{NAME}/arms/arm-01.bin", f"prep/{DEV}/{B}/{NAME}/arms/arm-02.bin",
@@ -265,7 +265,7 @@ class PrepareTest(_Prep):
         with mock.patch.object(blackbox, "decode_into", decode):
             self.assertIsNone(prepare.prepare(DEV, B, NAME))
         self.assertEqual(self.tree(self.cache / "prep" / DEV / B), [])       # what was read is nobody's
-        self.assertEqual([x["fingerprint"] for x in prepare.waiting()], [self.print_of(self.staged())])
+        self.assertEqual([x["stamp"] for x in prepare.waiting()], [self.stamp_of(self.staged())])
         self.assertIsNotNone(prepare.prepare(DEV, B, NAME))                  # the file that is there now
         self.assertEqual(prepare.waiting(), [])
 
@@ -291,7 +291,7 @@ class PrepareTest(_Prep):
         os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
         self.assertEqual([x["name"] for x in prepare.waiting()], [NAME])
         rec = prepare.prepare(DEV, B, NAME)
-        self.assertEqual(rec["fingerprint"], self.print_of(f))
+        self.assertEqual(rec["stamp"], self.stamp_of(f))
         self.assertEqual(self.tree(self.prep()), ["arms", "arms/arm-01.bin", "arms/arm-02.bin", "arms/arms.json", "prep.json"])   # in place of the old
         self.assertEqual(prepare.waiting(), [])
 
@@ -302,7 +302,7 @@ class PrepareTest(_Prep):
             raise RuntimeError(f"{path}: not a blackbox log")                # whatever the decoder raises
         with mock.patch.object(orangebox.reader, "Reader", reader):
             rec = prepare.prepare(DEV, B, NAME)
-        self.assertEqual((rec["fingerprint"], rec["error"]), (self.print_of(f), f"RuntimeError: {NAME}: not a blackbox log"))   # by its name, not the server's folders
+        self.assertEqual((rec["stamp"], rec["error"]), (self.stamp_of(f), f"RuntimeError: {NAME}: not a blackbox log"))   # by its name, not the server's folders
         self.assertEqual(self.tree(self.prep()), ["prep.json"])              # no arms: ingest decodes it, and says what it finds
         self.assertEqual(prepare.waiting(), [])
         self.put("long.bbl", LOG)
@@ -337,7 +337,7 @@ class PrepareTest(_Prep):
     def test_an_empty_log_is_prepared_as_empty(self):
         drop.create(DEV, B, NAME, 0)
         rec = prepare.prepare(DEV, B, NAME)
-        self.assertEqual(rec["fingerprint"][1], 0)
+        self.assertEqual(rec["stamp"][1], 0)
         idx = json.loads((self.prep() / "arms" / "arms.json").read_text())
         self.assertEqual((idx["arms"], idx["empty"]), ([], True))
 
@@ -446,9 +446,9 @@ class PrepareTest(_Prep):
         f = self.put(NAME, LOG)
         left = self.cache / "prep" / DEV / B / f".{NAME}.ab_d1234"
         left.mkdir(parents=True)
-        prepare.failed(DEV, B, NAME, self.print_of(f), "the decode took over 300 s " + "x" * 300)
+        prepare.failed(DEV, B, NAME, self.stamp_of(f), "the decode took over 300 s " + "x" * 300)
         rec = json.loads((self.prep() / "prep.json").read_text())
-        self.assertEqual(rec, {"v": prepare.VERSION, "index": blackbox.INDEX_VERSION, "name": NAME, "fingerprint": self.print_of(f),
+        self.assertEqual(rec, {"v": prepare.VERSION, "index": blackbox.INDEX_VERSION, "name": NAME, "stamp": self.stamp_of(f),
                                "error": ("the decode took over 300 s " + "x" * 300)[:200]})
         self.assertFalse(left.exists())                                      # what the child left of its work
         self.assertEqual(prepare.waiting(), [])                              # not tried again, by this server or the next
@@ -461,7 +461,7 @@ class PrepareTest(_Prep):
         self.assertEqual(self.tree(self.cache / "prep"), [])
         g = self.staged(batch=LATER)
         with mock.patch.object(Path, "write_text", side_effect=OSError("the batch went just now")):
-            prepare.failed(DEV, LATER, NAME, self.print_of(g), "killed")     # the note that cannot be left is no error
+            prepare.failed(DEV, LATER, NAME, self.stamp_of(g), "killed")     # the note that cannot be left is no error
         self.assertEqual(self.tree(self.cache / "prep"), [])
 
 
@@ -503,7 +503,7 @@ class AdoptTest(_Prep):
         self.assertEqual(with_it, without)
 
     def test_another_file_than_the_one_prepared_is_decoded_by_ingest(self):
-        """The three things a fingerprint is: each alone tells the file ingest took from the one that was prepared."""
+        """The three things a stamp is: each alone tells the file ingest took from the one that was prepared."""
         def another_file(f):
             st = os.lstat(f)
             f.unlink()
@@ -528,7 +528,7 @@ class AdoptTest(_Prep):
                 f = self.put(name, LOG, batch)
                 rec = prepare.prepare(DEV, batch, name)
                 change(f)
-                self.assertNotEqual(self.print_of(f), rec["fingerprint"])
+                self.assertNotEqual(self.stamp_of(f), rec["stamp"])
                 lengths = self.staging / DEV / batch / "lengths.json"
                 lengths.write_text(json.dumps({name: f.stat().st_size}))
                 self.commit(name, batch=batch)
@@ -666,7 +666,7 @@ class AdoptTest(_Prep):
     def test_a_record_that_cannot_be_read_is_none(self):
         f = self.put(NAME, LOG)
         prepare.prepare(DEV, B, NAME)
-        for text in ("{", "[1, 2]", '{"v": 1, "name": "x", "fingerprint": "abc"}', "\xff\xfe"):
+        for text in ("{", "[1, 2]", '{"v": 1, "name": "x", "stamp": "abc"}', "\xff\xfe"):
             with self.subTest(text=text):
                 (self.prep() / "prep.json").write_bytes(text.encode("latin-1"))
                 self.assertFalse(prepare.adopt(DEV, B, NAME, f))
@@ -940,7 +940,7 @@ class BackgroundTest(_Prep):
                 self.assertEqual(self.ran[-1], (("prepare", DEV, B, name), {"said": True, "timeout": self.jobs.PREPARE_TIMEOUT}))
                 said.assert_called_with(f"prepare {B}/{name}: {why}", flush=True)
                 rec = json.loads((self.prep(name) / "prep.json").read_text())
-                self.assertEqual((rec["fingerprint"], rec["error"]), (self.print_of(f), why))
+                self.assertEqual((rec["stamp"], rec["error"]), (self.stamp_of(f), why))
                 with mock.patch.object(self.jobs, "_prepared", set()), mock.patch("builtins.print"):
                     self.assertFalse(self.jobs.prepare_staged())             # the next server
         self.assertEqual(len(self.ran), 2)

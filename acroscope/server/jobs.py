@@ -224,7 +224,7 @@ def ingest_pending() -> None:
 
 
 PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
-_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
+_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room = False                 # a log was held back for the cache's disk being short of room: said once, not every turn
 
 
@@ -239,7 +239,7 @@ def prepare_staged() -> bool:
     asks too: the disk can fill between the two), and tried when there is room again."""
     global _no_room
     for f in prepare.waiting():
-        key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
+        key = (f["device"], f["batch"], f["name"], *f["stamp"])
         if key in _prepared:
             continue
         if not prepare.room():
@@ -257,7 +257,7 @@ def prepare_staged() -> bool:
             why = f"the decode took over {PREPARE_TIMEOUT} s"
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
-            prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
+            prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
         elif not prepare.room():
             _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
         return True

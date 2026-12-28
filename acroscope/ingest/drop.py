@@ -17,7 +17,7 @@ database already has is refused.
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
 A staged file that is here whole can be prepared before its batch is committed (#112, `prepare`): `whole_files` says
-which, each with the `fingerprint` that tells its bytes from any other file's, and what is prepared sits in the
+which, each with its stamp (`file_stamp`: which file on disk it is), and what is prepared sits in the
 cache under prep/<device>/<batch>/<name>/, where it goes when its file, its batch or its device goes here.
 
 What is staged shows in the inbox's list while it is on its way (`staged`, #112), to whoever looks at the inbox. No
@@ -156,7 +156,7 @@ def _arrived(d: Path, name: str) -> int:
         return 0
 
 
-def fingerprint(f: Path) -> list[int] | None:
+def file_stamp(f: Path) -> list[int] | None:
     """What tells a file's bytes from any other's without reading them: which file it is, how long, when last
     written. A staged file that is whole cannot change (a piece past its end is refused): it can only be taken back
     and declared again, and that is another file. A rename keeps all three, and so does a link: the commit, ingest's
@@ -172,7 +172,7 @@ def fingerprint(f: Path) -> list[int] | None:
 
 def whole_files() -> list[dict]:
     """The staged logs that are here whole, with no piece arriving on them: what can be prepared before the commit.
-    [{device, batch, name, fingerprint}], the oldest batch first."""
+    [{device, batch, name, stamp}], the oldest batch first."""
     out = []
     with _meta:
         for d, lengths in _all_staged().items():
@@ -181,11 +181,11 @@ def whole_files() -> list[dict]:
                 if not name.lower().endswith(".bbl") or f in _busy:
                     continue
                 try:
-                    fp = fingerprint(f)
+                    stamp = file_stamp(f)
                 except OSError:
                     continue
-                if fp and fp[1] == n:
-                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "fingerprint": fp})
+                if stamp and stamp[1] == n:
+                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "stamp": stamp})
     return sorted(out, key=lambda f: (f["batch"], f["device"], f["name"]))
 
 

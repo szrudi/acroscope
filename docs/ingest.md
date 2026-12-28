@@ -195,9 +195,9 @@ So far that is one thing:
   complete) takes the oldest whole staged log nothing was prepared for and decodes its arms in a child, one log a
   turn.
 - The arms go into the cache under `prep/<device>/<batch>/<name>/`, with a `prep.json` that says which file they
-  are of: its fingerprint, which is the file itself (its inode), its length and when it was last written.
+  are of: its stamp, which is the file itself (its inode), its length and when it was last written.
 - At the commit nothing changes for them. When ingest has given the log its name in `blackbox/` and recorded it
-  ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the fingerprint is
+  ([A log's way in](#a-logs-way-in)), it takes the prepared arms if they are of that very file (the stamp is
   the same: a rename keeps all three, and so does a link) and the log kept its name. The batch's log line says
   `decoded ahead`, and no decode runs.
 - Anything else is decoded as ever: a log sent again since, one filed under another name because `blackbox/` held
@@ -239,9 +239,9 @@ What bounds it:
 
 What it rests on:
 
-- The fingerprint tells two files apart by the file system's own word: another inode, or another time of writing.
+- The stamp tells two files apart by the file system's own word: another inode, or another time of writing.
   A file system that hands a freed inode straight back and keeps its times to the second could give two files of
-  one length the same fingerprint.
+  one length the same stamp.
 - The cache is readable through `GET /api/file` by exact path, like the rest of it. So are a staged log's arms once
   they are prepared, before its commit.
 
