@@ -65,6 +65,7 @@ class TokenPageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.s = Server(token=TOKEN, ACROSCOPE_SHARE_URL="https://share.example")
+        cls.addClassCleanup(cls.s.close)                                            # each as soon as it is there: also when what follows fails
         root = cls.s.root
         make_clip(root / "data" / "videos" / S / CLIP)                              # 8 s that play, frame and cut
         (root / "data" / "blackbox" / LOG).write_bytes(b"")
@@ -90,17 +91,13 @@ class TokenPageTest(unittest.TestCase):
                 pass
 
         cls.elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        cls.addClassCleanup(cls.elsewhere.server_close)
         threading.Thread(target=cls.elsewhere.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.elsewhere.shutdown)
         cls.pw = sync_playwright().start()
+        cls.addClassCleanup(cls.pw.stop)
         cls.browser = _browser(cls.pw)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
-        cls.elsewhere.shutdown()
-        cls.elsewhere.server_close()
-        cls.s.close()
+        cls.addClassCleanup(cls.browser.close)
 
     def context(self, size=DESKTOP):
         ctx = self.browser.new_context(accept_downloads=True, **size)
@@ -296,14 +293,11 @@ class OpenNoteTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.s = Server()
+        cls.addClassCleanup(cls.s.close)
         cls.pw = sync_playwright().start()
+        cls.addClassCleanup(cls.pw.stop)
         cls.browser = _browser(cls.pw)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
-        cls.s.close()
+        cls.addClassCleanup(cls.browser.close)
 
     def open(self, said: dict | None, size=DESKTOP):
         ctx = self.browser.new_context(**size)

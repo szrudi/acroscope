@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -240,14 +241,11 @@ class TokenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.s = Server(token=TOKEN)
+        cls.addClassCleanup(cls.s.close)                                 # also when what follows here fails
         cls.api = Remote(cls.s.url, TOKEN)
         cls.api.refresh(S, probe_videos=False)
         cls.api.attach(S, "a.bbl")
         cls.api.set_tag("kept", "tricks")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.s.close()
 
     def held(self) -> tuple:
         """What the server holds, as far as a stray write here could change it."""
@@ -459,6 +457,11 @@ class TokenTest(unittest.TestCase):
             self.assertIn(b"not the token", body)
             self.assertNotIn(TOKEN.encode(), body)                        # what was typed is never said back
         self.assertNotIn(b"not the token", self.s.ask("GET", "/login")[2])
+        # a body longer than any token is not read at all, whatever is in it, and the connection ends
+        status, h, body = self.s.ask("POST", "/login", form, b"token=" + TOKEN.encode() + b"&pad=" + b"x" * 5000)
+        self.assertEqual((status, h.get("set-cookie"), h.get("connection")), (401, None, "close"))
+        status, h, body = self.s.ask("POST", "/login", form, b"pad=" + b"x" * 3000 + b"&token=" + TOKEN.encode())    # one that is not too long is
+        self.assertEqual((status, h.get("connection")), (303, None))
         for nxt, there in (("/", "/"), ("/config", "/config"), (f"/?session={S}&m=m01", f"/?session={S}&m=m01"), ("", "/"), ("//evil.example", "/"),
                            ("https://evil.example/", "/"), ("/\\evil.example", "/"), ("///evil.example/config", "/"), ("/api/sessions", "/"), ("/login", "/"),
                            ("config", "/"), ("/config/../api/cli", "/"), ("/config\r\nSet-Cookie: x=y", "/"), ("javascript:alert(1)", "/"), ("/config?x=\r\nX: y", "/")):
@@ -510,6 +513,8 @@ class TokenTest(unittest.TestCase):
             self.s.ask("GET", "/api/sessions?" + "x" * pad + TOKEN + "&" + "y" * pad + urllib.parse.quote(TOKEN[::-1] + "/" + TOKEN, safe=""))
         spelled = "".join(f"%{ord(c):02X}" for c in TOKEN)                # nor spelled out in an address's own way
         self.s.ask("GET", "/api/sessions?t=" + spelled)
+        self.s.ask("GET", "/api/sessions?c=" + cookie.partition("=")[2])     # nor what the browser keeps for it
+        self.s.ask("GET", "/api/sessions?" + cookie)
         said = self.s.said()
         self.assertIn("x" * 250, said)
         self.assertIn("/api/sessions?t=", said)
@@ -529,12 +534,9 @@ class OwnMachineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.s = Server(host=None)                                        # no --host: where `serve` listens by itself
+        cls.addClassCleanup(cls.s.close)
         cls.api = Remote(cls.s.url)
         cls.api.refresh(S, probe_videos=False)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.s.close()
 
     def test_serve_listens_on_its_own_machine_alone(self):
         self.assertEqual(cli.parser().parse_args(["serve"]).host, "127.0.0.1")
@@ -640,9 +642,26 @@ class OwnMachineTest(unittest.TestCase):
         self.assertEqual(answer[9:12], b"403")
         self.assertEqual(answer.count(b"HTTP/1.1 "), 1)
         self.assertNotIn(S.encode(), answer)
-        big = b"x" * 3_000_000
-        answer = raw(self.s.port, b"POST /api/tags HTTP/1.1\r\nHost: localhost\r\nOrigin: http://evil.example\r\nContent-Length: " + str(len(big)).encode() + b"\r\n\r\n" + big[:1000])
+        # a body still on its way when the write is refused: an answer given over it would be lost with the connection
+        # (what arrives for a connection already ended resets it), so what is on its way is read first
+        big = b"x" * 1_000_000
+        head = b"POST /api/tags HTTP/1.1\r\nHost: localhost\r\nOrigin: http://evil.example\r\nContent-Length: "
+        with socket.create_connection(("127.0.0.1", self.s.port), timeout=10) as c:
+            c.sendall(head + str(len(big)).encode() + b"\r\n\r\n" + big[:1000])
+            time.sleep(0.4)
+            c.sendall(big[1000:])
+            c.shutdown(socket.SHUT_WR)
+            answer = b"".join(iter(lambda: c.recv(65536), b""))
         self.assertEqual(answer[9:12], b"403")
+        self.assertIn(b"another site", answer)
+        # one that never comes is not waited for long: the answer is there within seconds, and the connection ends
+        with socket.create_connection(("127.0.0.1", self.s.port), timeout=10) as c:
+            began = time.monotonic()
+            c.sendall(head + b"3000000000\r\n\r\n" + big[:1000])
+            answer = b"".join(iter(lambda: c.recv(65536), b""))
+            took = time.monotonic() - began
+        self.assertEqual(answer[9:12], b"403")
+        self.assertLess(took, 6)
 
     def test_a_body_whose_end_cannot_be_told_is_not_taken(self):
         """Chunked, a length that is no number, two lengths: a proxy in front may see such a request end elsewhere
@@ -816,11 +835,8 @@ class ClientTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.s = Server(token=TOKEN)
+        cls.addClassCleanup(cls.s.close)
         Remote(cls.s.url, TOKEN).refresh(S, probe_videos=False)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.s.close()
 
     def cli(self, *args, home: Path | None = None, **env) -> subprocess.CompletedProcess:
         e = {k: v for k, v in os.environ.items() if k != "ACROSCOPE_TOKEN"}
