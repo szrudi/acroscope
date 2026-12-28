@@ -111,7 +111,8 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
         if seen["length"] < ingest.SHORT_CLIP:
             return seen
         clip = work / f"{secrets.token_hex(4)}.mp4"                     # a name of its own: its reading is filed under it
-        return seen | {"clip": clip.name, "osd": osd.stamp(fresh=True)} | ingest._encoded(rebuilt if seen["repair"] else own, clip, said)
+        made = {"osd": osd.stamp(fresh=True)} | ingest._encoded(rebuilt if seen["repair"] else own, clip, said)
+        return seen | {"clip": clip.name, "size": clip.stat().st_size} | made     # its size: what `take` knows a whole encode by
     finally:
         rebuilt.unlink(missing_ok=True)
 
@@ -256,6 +257,8 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
     made = folder / intake.plain_name(rec.get("clip") or "")
     if rec.get("osd") != osd.stamp(fresh=True) or made.is_symlink() or not made.is_file():
         return None
+    if made.stat().st_size != rec.get("size"):                          # not all of it reached the disk (the host went down
+        return None                                                     # between the record and the encode's last bytes)
     seen |= {"kept": [[float(a), float(b)] for a, b in rec["kept"]], "codec": rec["codec"], "verified": bool(rec["verified"]),
              "encoded": float(rec["encoded"]), "duration": float(rec["duration"]),
              "timescale": None if rec["timescale"] is None else float(rec["timescale"])}

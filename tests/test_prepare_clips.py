@@ -523,6 +523,35 @@ class TakeTest(_Clips):
                     pass                                                    # ingest takes that for nothing prepared too
         self.assertEqual((self.tree(self.data / "out"), elsewhere.read_bytes()), ([], encode_of_another))   # and nothing was moved
 
+    def test_an_encode_that_is_not_all_there_is_not_taken(self):
+        """The record is written beside the encode and neither is synced: after a crash of the host the record can
+        be whole and the encode short. The record says how long the encode was made; one of another length is not
+        taken, and ingest compresses the clip itself."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        rec = prepare.prepare(DEV, B, "VID0001.mov")
+        made = self.clip_prep() / rec["clip"]
+        whole = made.read_bytes()
+        self.assertEqual(rec["size"], len(whole))
+        for there in (whole[:-1], b"", whole + b"x"):
+            with self.subTest(size=len(there)):
+                made.write_bytes(there)
+                self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        made.write_bytes(whole)
+        (self.clip_prep() / "prep.json").write_text(json.dumps({k: v for k, v in rec.items() if k != "size"}))
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))   # a record that does not say vouches for none
+        self.assertEqual(self.tree(self.data / "out"), [])
+        (self.clip_prep() / "prep.json").write_text(json.dumps(rec))
+        self.assertEqual(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out")["clip"], self.data / "out" / rec["clip"])
+        self.hand_in("VID0001.mov", batch=B)                                # and through ingest: the short one is compressed again
+        self.put("VID0001.mov", clip("GOOD", 1), LATER)
+        rec = prepare.prepare(DEV, LATER, "VID0001.mov")
+        (self.clip_prep(batch=LATER) / rec["clip"]).write_bytes(b"h264:25.0:EVEN:cut")
+        self.hand_in("VID0001.mov", batch=LATER, date="2026-10-12")
+        del self.compressed[:]
+        self.ingest(LATER)
+        self.assertEqual((len(self.compressed), self.outcome(LATER)["status"]), (1, ("done", None)))
+        self.assertNotIn(b"cut", self.outcome(LATER)["clips"][0]["encode"])
+
     def test_a_clip_a_higher_bar_calls_short_goes_to_the_trash_with_its_encode_left_behind(self):
         """What counts as short is ingest's to say when it runs: a clip prepared as one to keep and short by then is
         binned, and one prepared as short and long enough by then is compressed."""
