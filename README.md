@@ -67,6 +67,8 @@ Chrome.
   unique fragments).
 - **There is no login.** The server has no authentication of its own (only the drop asks for a device's token), and
   `serve` listens on every interface: run it on a network you trust, or behind a reverse proxy with a login.
+- **A released version** runs from its image, without a checkout:
+  [Running a released version](docs/releases.md#running-a-released-version).
 - **`pip install orangebox` ends with an error** from orangebox 0.5.0's wheel ("Invalid script entry point:
   bb2csv"). The package is installed anyway, which is why it goes first: `pip install -e .` alone stops at that
   error on a new venv, before acroscope is installed. The Dockerfile does the same and checks the import.
@@ -87,6 +89,7 @@ Chrome.
 | [Sharing a trick](docs/sharing.md) | A moment on a secret link: the bundle, the panel, where it is served, how private it is. |
 | [CLI](docs/cli.md) | Every command, and the units and conventions of the log. |
 | [API](docs/api.md) | Every route. |
+| [Versions and releases](docs/releases.md) | What the numbers mean, which build is running, running a released image, how a release is made. |
 
 ## Code layout
 
@@ -129,6 +132,9 @@ batch, the drop as a device uses it, the aligner, the real-data pins through a s
 
 The player's end-to-end tests run in a headless Chromium and skip until `scripts/browser-setup.sh` has run once
 (Playwright as the `e2e` extra, the browser and the libraries it needs under `~/.cache`, no root).
+
+Every pull request runs the suite on GitHub, with the browser, and builds and starts the image
+([The workflows](docs/releases.md#the-workflows)).
 
 ## Deployment
 
