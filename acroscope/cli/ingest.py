@@ -77,7 +77,14 @@ def cmd_ingest(a):
 def cmd_prepare(a):
     if sessions.remote():
         sys.exit("prepare runs where the data is: on the server (unset ACROSCOPE_URL there)")
-    rec = prepare.prepare(a.device, a.batch, a.name, progress=lambda m: print(m, file=sys.stderr))
+    # what the work says of itself as it goes only for someone at a terminal: the server's child has the server's log
+    # for its stderr, and how many segments a staged log has is its device's to choose. There it says what failed, once.
+    progress = (lambda m: print(m, file=sys.stderr)) if sys.stderr.isatty() else None
+    try:
+        rec = prepare.prepare(a.device, a.batch, a.name, progress=progress)
+    except prepare.NoRoom:
+        out({"batch": a.batch, "name": a.name, "prepared": False, "held": "its disk is short of room"})
+        sys.exit(prepare.HELD_BACK)
     if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
         print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)
     out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))

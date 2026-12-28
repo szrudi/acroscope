@@ -26,6 +26,8 @@ services:
       # bytes all devices together may have staged (unset: 50 GB) and bytes the data dir keeps free of them (unset: 5 GB)
       ACROSCOPE_DROP_QUOTA: ${ACROSCOPE_DROP_QUOTA:-}
       ACROSCOPE_DROP_MIN_FREE: ${ACROSCOPE_DROP_MIN_FREE:-}
+      # bytes the cache's disk keeps free of what is decoded of a staged log before its commit (#112; unset: 1 GB)
+      ACROSCOPE_PREP_MIN_FREE: ${ACROSCOPE_PREP_MIN_FREE:-}
   shares:
     # the shares dir as a static site (#57), read-only, on :8071: what a public vhost on a domain of its own proxies
     # to (that vhost is the host's, outside this repo). It is the only thing a share's visitor reaches; the acroscope

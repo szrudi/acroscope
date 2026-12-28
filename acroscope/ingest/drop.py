@@ -17,7 +17,7 @@ database already has is refused.
 One process stages (the server); `expire` also runs from housekeeping, on batches nothing has touched for days.
 
 A staged file that is here whole can be prepared before its batch is committed (#112, `prepare`): `whole_files` says
-which, each with the `fingerprint` that tells its bytes from any other file's, and what is prepared sits under
+which, each with its stamp (`file_stamp`: which file on disk it is), and what is prepared sits under
 prep/<device>/<batch>/<name>/ (`prep`: a log's in the cache, a clip's on the data's disk beside the staging), where it
 goes when its file, its batch or its device goes here. A clip's is held against the room on that disk too (`spare`).
 
@@ -157,7 +157,7 @@ def _arrived(d: Path, name: str) -> int:
         return 0
 
 
-def fingerprint(f: Path) -> list[int] | None:
+def file_stamp(f: Path) -> list[int] | None:
     """What tells a file's bytes from any other's without reading them: which file it is, how long, when last
     written. A staged file that is whole cannot change (a piece past its end is refused): it can only be taken back
     and declared again, and that is another file. A rename keeps all three, and so does a link: the commit, ingest's
@@ -165,8 +165,9 @@ def fingerprint(f: Path) -> list[int] | None:
     file.
 
     It rests on the file system: a file sent again is told apart when its inode is another one or its time of
-    writing differs. One that hands a freed inode straight back and keeps its times to the second could give two
-    files of one length the same three."""
+    writing differs. A freed inode is handed straight back as a rule (ext4 does), so there the time of writing
+    tells; a file system that keeps its times to the second as well could give two files of one length the same
+    three."""
     st = os.lstat(f)
     return [st.st_ino, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
 
@@ -177,8 +178,8 @@ def is_log(name: str) -> bool:
 
 def whole_files() -> list[dict]:
     """The staged logs and clips that are here whole, with no piece arriving on them: what can be prepared before the
-    commit. [{device, batch, name, fingerprint}], the oldest batch first, and of a batch its logs first: they are
-    seconds of work, and every clip's match waits for them."""
+    commit. [{device, batch, name, stamp}], the lowest batch id first (its device's word for when the batch began),
+    and of a batch its logs first: they are seconds of work, and every clip's match waits for them."""
     out = []
     with _meta:
         for d, lengths in _all_staged().items():
@@ -187,11 +188,11 @@ def whole_files() -> list[dict]:
                 if not (is_log(name) or intake.CLIP_RE.match(name)) or f in _busy:
                     continue
                 try:
-                    fp = fingerprint(f)
+                    stamp = file_stamp(f)
                 except OSError:
                     continue
-                if fp and fp[1] == n:
-                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "fingerprint": fp})
+                if stamp and stamp[1] == n:
+                    out.append({"device": d.parent.name, "batch": d.name, "name": name, "stamp": stamp})
     return sorted(out, key=lambda f: (f["batch"], f["device"], not is_log(f["name"]), f["name"]))
 
 
@@ -649,13 +650,26 @@ def expire(days: float = STALE_DAYS, now: float | None = None, log=print) -> lis
 
 def _sweep() -> None:
     """What was prepared for a batch that is neither staged nor in the inbox any more goes: one just dropped, one
-    whose ingest failed before it got to its logs and that was removed since, one a crash left."""
+    whose ingest failed before it got to its logs and that was removed since, one a crash left.
+
+    Only prep/<device>/<batch>/ by the names a device and a batch have, and only real folders are gone into: a link
+    is never followed (a listing of one is its target's), and what is named otherwise is not known to be this
+    one's. A link or a file by a gone batch's name in a device's own folder goes itself."""
     for root in _roots():
         for dev in _listed(root):
+            if not DEVICE_RE.fullmatch(dev.name) or not dev.is_dir(follow_symlinks=False):
+                continue
             for b in _listed(dev):
                 # the staging first: a commit moves a batch into the inbox before its staging goes
-                if not (DROP_DIR / dev.name / b.name).is_dir() and not os.path.lexists(ingest.INBOX_DIR / b.name):
+                if not BATCH_RE.fullmatch(b.name) or (DROP_DIR / dev.name / b.name).is_dir() or os.path.lexists(ingest.INBOX_DIR / b.name):
+                    continue
+                if b.is_dir(follow_symlinks=False):
                     shutil.rmtree(b, ignore_errors=True)
+                else:
+                    try:
+                        b.unlink()
+                    except OSError:
+                        pass
             _prune(dev)
 
 

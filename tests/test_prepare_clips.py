@@ -175,20 +175,20 @@ class WholeClipsTest(_Clips):
 class PrepareClipTest(_Clips):
     def test_a_whole_clip_is_compressed_and_its_clock_read_ahead(self):
         f = self.put("VID0001.mov", clip("GOOD"))
-        before = (self.print_of(f), f.read_bytes(), os.lstat(f).st_nlink)
+        before = (self.stamp_of(f), f.read_bytes(), os.lstat(f).st_nlink)
         rec = prepare.prepare(DEV, B, "VID0001.mov")
         folder = self.clip_prep()
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["prep.json", rec["clip"]]))
         self.assertEqual(json.loads((folder / "prep.json").read_text()), rec)
-        self.assertEqual({k: rec[k] for k in ("name", "fingerprint", "length", "repair", "kept", "codec", "verified", "encoded", "duration", "timescale", "osd")},
-                         {"name": "VID0001.mov", "fingerprint": self.print_of(f), "length": 30.0, "repair": None, "kept": [[0.0, 4.0], [9.0, 30.0]],
+        self.assertEqual({k: rec[k] for k in ("name", "stamp", "length", "repair", "kept", "codec", "verified", "encoded", "duration", "timescale", "osd")},
+                         {"name": "VID0001.mov", "stamp": self.stamp_of(f), "length": 30.0, "repair": None, "kept": [[0.0, 4.0], [9.0, 30.0]],
                           "codec": "h264", "verified": True, "encoded": 25.0, "duration": 25.0, "timescale": None, "osd": f"v{osd.OSD_VERSION}-one"})
         self.assertTrue((folder / rec["clip"]).read_bytes().startswith(b"h264:25.0:EVEN:"))
         self.assertEqual(self.fresh[:1], [True])                            # the layouts as they are stored when the work starts
         self.assertEqual(self.tree(self.cache / "prep"), [])                # a clip's is on the data's disk
         self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", f"VID0001.mov/{rec['clip']}", "VID0001.mov/prep.json"])
         # the staged file is only read, and nothing of the library is touched
-        self.assertEqual((self.print_of(f), f.read_bytes(), os.lstat(f).st_nlink), before)
+        self.assertEqual((self.stamp_of(f), f.read_bytes(), os.lstat(f).st_nlink), before)
         self.assertEqual((self.db.batches(), self.db.sessions(), self.tree(self.data / "videos"), self.tree(self.inbox)), ([], [], [], []))
         self.assertEqual(prepare.waiting(), [])
 
@@ -341,7 +341,12 @@ class PrepareClipTest(_Clips):
             for free, want in ((5000 + 1000 + len(data) - 1, False), (5000 + 1000 + len(data), True)):
                 with self.subTest(free=free), mock.patch.object(drop, "_free", lambda: free):
                     self.assertEqual(prepare.room("VID0001.mov", len(data)), want)
-                    self.assertEqual(prepare.prepare(DEV, B, "VID0001.mov") is not None, want)
+                    if want:
+                        self.assertIsNotNone(prepare.prepare(DEV, B, "VID0001.mov"))
+                    else:
+                        with self.assertRaises(prepare.NoRoom):             # held back: said apart from "nothing to prepare"
+                            prepare.prepare(DEV, B, "VID0001.mov")
+                        self.assertEqual(self.tree(self.data / "prep"), [])
         with mock.patch.object(drop, "_free", lambda: 0):
             self.assertTrue(prepare.room("a.bbl", 10))                      # a log's room is the cache's
 
@@ -622,7 +627,7 @@ class LeftoverTest(_Clips):
 
     def test_a_preparation_the_server_gave_up_on_leaves_no_link(self):
         f = self.killed()
-        prepare.failed(DEV, B, "VID0001.mov", self.print_of(f), "the preparation took over 1800 s")
+        prepare.failed(DEV, B, "VID0001.mov", self.stamp_of(f), "the preparation took over 1800 s")
         self.assertEqual(os.lstat(f).st_nlink, 1)
         self.assertEqual(self.tree(self.data / "prep" / DEV / B), ["VID0001.mov", "VID0001.mov/prep.json"])
         self.assertEqual(prepare.waiting(), [])
@@ -820,9 +825,9 @@ class CommandClipTest(_Clips):
         self.put("VID0001.mov", clip("GOOD"))
         out, err = [], io.StringIO()
         with mock.patch.object(cli, "out", out.append), mock.patch.object(cli.sessions, "remote", lambda: False), mock.patch.object(sys, "stderr", err), \
-                mock.patch.object(encode, "compress", side_effect=OSError(28, "No space left on device")):
+                mock.patch.object(encode, "compress", side_effect=OSError(5, "Input/output error")):
             cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name="VID0001.mov"))
-        why = "OSError: [Errno 28] No space left on device"
+        why = "OSError: [Errno 5] Input/output error"
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "error": why}])
         self.assertEqual(err.getvalue(), f"prepare {B}/VID0001.mov: {why}\n")
 

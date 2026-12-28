@@ -68,8 +68,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   and clock) is made by a child from the background turn (`server.jobs.prepare_staged`), only reads the staged file,
   lives under `prep/<device>/<batch>/<name>/` (`drop.prep`: a log's in the cache, a clip's in the data dir beside the
   staging, each one rename from where it ends up) and is a cache: ingest decides what it decided before and takes
-  what was prepared only for the file with the same `drop.fingerprint` (inode, size, mtime) under the same name:
-  a log's arms into a slot of the arms cache that has no index (`prepare.adopt`), a clip's look and encode when
+  what was prepared only for the file with the same `drop.file_stamp` (inode, size, mtime) under the same name:
+  a log's arms into a slot of the arms cache that has no current index (`prepare.adopt`), a clip's look and encode when
   they were made as they would be made now (`prepare.take`: the numbers in `prepare._made`, the OSD's
   `osd.stamp`, `prepare.VERSION`, which goes up with any other change to what a clip comes out as). Ingest and the
   preparation run the same two functions on a clip (`ingest._look`, `ingest._encoded`): a step added to a clip's
@@ -78,7 +78,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   retry); `tests/test_prepare.py` and `tests/test_prepare_clips.py` pin it, the with-and-without sameness first (the
   latter's last class with the real ffmpeg). Ingest records a log before it looks for its prepared arms, and nothing
   about what was prepared may fail a batch (`process_batch`'s `ahead`); the child has `jobs.PREPARE_TIMEOUT`
-  (`PREPARE_CLIP_TIMEOUT` for a clip) and is stopped with the ffmpeg it started (`jobs._run`), a preparation that
+  (`PREPARE_CLIP_TIMEOUT` for a clip), is not started for a log over `jobs.PREPARE_MAX` and is stopped with the ffmpeg
+  it started (`jobs._run`), a preparation that
   failed or was stopped is noted with the file and not tried again (`prepare.failed`), and nothing is prepared
   without room (`prepare.room`: `ACROSCOPE_PREP_MIN_FREE` on the cache's disk for a log, the clip's own size spare on
   the data's for a clip). A clip is prepared on a hard link of the preparation's own (the commit and ingest move
@@ -298,7 +299,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - Conventions the metrics ship (`metrics.CONVENTIONS`) are the single place for sign/scaling facts. Keep them true.
 - The player and the configuration page are tested in a headless Chromium (`tests/test_player.py`,
   `tests/test_config_page.py`, Playwright): a server child on a scratch
-  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px), the layout measured, the
+  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px, and on its side), the layout measured, the
   dialogs answered, touch gestures dispatched. One-time setup per machine, no root: `scripts/browser-setup.sh`
   (Playwright into `.venv` as the `e2e` extra, the browser into `~/.cache/ms-playwright`, the five libraries
   trixie lacks unpacked into `~/.cache/acroscope-browser`); without it the tests skip. A player change gets a test

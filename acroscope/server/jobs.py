@@ -243,8 +243,10 @@ def ingest_pending() -> None:
 
 
 PREPARE_TIMEOUT = 300            # seconds a staged log's decode may take: the loop waits for it, and so does every batch
+PREPARE_MAX = 64 << 20           # bytes of a log that is decoded ahead: a longer one would not be done in that time (a
+                                 # flash dump is 16 MB and takes half a minute), and the decoder holds a log in memory
 PREPARE_CLIP_TIMEOUT = 1800      # and a staged clip's preparation, which takes about as long as the clip plays
-_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its fingerprint
+_prepared: set[tuple] = set()    # the staged files a prepare child was started for, each by its stamp
 _no_room: set[bool] = set()      # a log (True) or a clip was held back for its disk being short of room: said once, not every turn
 _SHORT = {True: "the cache's disk is short of room, no staged log is decoded ahead",
           False: "the data's disk is short of room, no staged clip is prepared ahead"}
@@ -256,18 +258,25 @@ def prepare_staged() -> bool:
     file's work at most, and that no longer than PREPARE_TIMEOUT for a log, PREPARE_CLIP_TIMEOUT for a clip. True
     when a child ran.
 
+    A log over PREPARE_MAX is not started on: said once, and ingest decodes it at the commit, as it decodes every
+    log that was not prepared.
+
     A file is tried once. A child that took too long or did not end well is noted with the file (prepare.failed), so
     a server started later does not try it either; one that left nothing at all is not started again by this
-    server. Ingest does the work anyway. A file is held back while its disk is short of room (the child asks too:
-    the disk can fill between the two), and tried when there is room again; a log held back holds no clip back,
-    nor a clip a log: they are on two disks."""
+    server. Ingest does the work anyway. A file is held back while its disk is short of room (the child asks too,
+    and says so by its exit: the disk can fill between the two), and tried when there is room again; a log held
+    back holds no clip back, nor a clip a log: they are on two disks."""
     held = set()
     for f in prepare.waiting():
-        key = (f["device"], f["batch"], f["name"], *f["fingerprint"])
+        key = (f["device"], f["batch"], f["name"], *f["stamp"])
         log = drop.is_log(f["name"])
         if key in _prepared or log in held:
             continue
-        if not prepare.room(f["name"], f["fingerprint"][1]):
+        if log and f["stamp"][1] > PREPARE_MAX:
+            _prepared.add(key)
+            print(f"prepare {f['batch']}/{f['name']}: {f['stamp'][1]} bytes, over the {PREPARE_MAX} a log is decoded ahead up to: left to ingest", flush=True)
+            continue
+        if not prepare.room(f["name"], f["stamp"][1]):
             if log not in _no_room:
                 print(f"prepare: {_SHORT[log]}", flush=True)
             _no_room.add(log)
@@ -279,14 +288,15 @@ def prepare_staged() -> bool:
         what, limit = ("the decode", PREPARE_TIMEOUT) if log else ("it", PREPARE_CLIP_TIMEOUT)
         try:
             code = _cli("prepare", f["device"], f["batch"], f["name"], said=True, timeout=limit)
-            why = f"{what} ended with {code}" if code else None
+            why = f"{what} ended with {code}" if code not in (0, prepare.HELD_BACK) else None
         except subprocess.TimeoutExpired:
             why = f"{what} took over {limit} s"
         if why:
             print(f"prepare {f['batch']}/{f['name']}: {why}", flush=True)
-            prepare.failed(f["device"], f["batch"], f["name"], f["fingerprint"], why)
-        elif not prepare.room(f["name"], f["fingerprint"][1]):
-            _prepared.discard(key)                  # the child found the disk short itself: held back, not tried
+            prepare.failed(f["device"], f["batch"], f["name"], f["stamp"], why)
+        elif code == prepare.HELD_BACK or not prepare.room(f["name"], f["stamp"][1]):
+            _prepared.discard(key)                  # the child found the disk short itself (or it filled under the
+                                                    # work and still is): held back, not tried
         return True
     _no_room.intersection_update(held)              # what is held back no longer: the next time it is, is said
     return False

@@ -13,13 +13,13 @@ made. The work is done on a link of the preparation's own to the staged file: th
 name, and the bytes stay where they are read. (That link is why what a preparation cut short left is cleared before
 ingest looks at a batch, `settle`: the inbox takes no file with two names.)
 
-prep.json says which file a preparation is of: its fingerprint (drop.fingerprint: which file, how long, when last
+prep.json says which file a preparation is of: its stamp (drop.file_stamp: which file, how long, when last
 written), and how it was made (`_made`; a clip's also the OSD layouts its clock was read with). At the commit
 nothing changes for it: the folder is named by the device and the batch, and the commit renames neither.
 
 What was prepared is a cache and nothing else. Ingest decides everything it decided before; where it would decode a
 log or look at and compress a clip it took, it first looks here (`adopt`, `take`), and takes what is there only for
-the file with that fingerprint, staged under that name, made as it would make it now. Missing, of another file, made
+the file with that stamp, staged under that name, made as it would make it now. Missing, of another file, made
 otherwise, failed: ingest does the work as ever. No row is written here, nothing in the library is touched, and the
 staged file is only read.
 
@@ -31,8 +31,10 @@ the push user's ground.
 The quota a device's staging is held against counts what it declares. What is decoded of a log is some four times
 its size, on the cache's disk: none is prepared while that disk has less than PREP_MIN_FREE free. A clip's encode
 and its rebuild are on the data's, each smaller than the clip: none is prepared unless the clip's own size is spare
-there beyond what the staging keeps free and what is still to come (`room`).
+there beyond what the staging keeps free and what is still to come (`room`, `NoRoom`). A file held back for room is
+not one that failed: it is prepared when there is room again.
 """
+import errno
 import json
 import os
 import secrets
@@ -48,6 +50,12 @@ from ..sources import blackbox, osd
 
 VERSION = 1          # of prep.json, and of how a clip is looked at, compressed and clocked where that is not one of
                      # `_made`'s numbers: what was prepared under another is not taken
+HELD_BACK = 75       # the exit of a `prepare` child that was held back for room (sysexits' "try again later")
+
+
+class NoRoom(Exception):
+    """The file's disk is short of the room its preparation needs: nothing was prepared, and that says nothing of the
+    file."""
 
 
 def room(name: str, size: int) -> bool:
@@ -61,13 +69,13 @@ def room(name: str, size: int) -> bool:
     return shutil.disk_usage(d).free >= PREP_MIN_FREE
 
 
-def _made(fingerprint: list, name: str) -> dict:
+def _made(stamp: list, name: str) -> dict:
     """What every record says of how it was made: of which file, under which version, and with what its result
     comes out of besides: the decoder's version for a log; for a clip the numbers of the cut, the encode and the
     clock."""
     if drop.is_log(name):
-        return {"v": VERSION, "index": blackbox.INDEX_VERSION, "fingerprint": fingerprint}
-    return {"v": VERSION, "fingerprint": fingerprint,
+        return {"v": VERSION, "index": blackbox.INDEX_VERSION, "stamp": stamp}
+    return {"v": VERSION, "stamp": stamp,
             "how": [encode.RATE, encode.THRESHOLD, encode.CHANGE, encode.MIN_GAP, encode.PAD, *H264_ARGS, clock.CLOCK_TOL, clock.CLOCK_EVEN]}
 
 
@@ -81,12 +89,12 @@ def _record(folder: Path) -> dict | None:
 
 
 def waiting() -> list[dict]:
-    """The whole staged files nothing is prepared for, the oldest batch first and its logs before its clips
+    """The whole staged files nothing is prepared for, the lowest batch id first and its logs before its clips
     (drop.whole_files). One whose preparation failed is not among them: its record says so, of that very file. A
     record made otherwise than one would be made now is none. No clip waits while clips are left out (PREP_CLIPS)."""
     def done(f: dict) -> bool:
         rec = _record(drop.prep(f["device"], f["batch"], f["name"])) or {}
-        return all(rec.get(k) == v for k, v in _made(f["fingerprint"], f["name"]).items())
+        return all(rec.get(k) == v for k, v in _made(f["stamp"], f["name"]).items())
     return [f for f in drop.whole_files() if (PREP_CLIPS or drop.is_log(f["name"])) and not done(f)]
 
 
@@ -110,38 +118,49 @@ def _clip(own: Path, name: str, work: Path, said) -> dict:
 
 def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
     """One staged file prepared ahead of its batch's commit: its record, or None when there is nothing to prepare
-    (not here whole, no log or clip, no room) or the file was taken back or sent again meanwhile. The record and
-    what was made appear under the file's name together, in one rename, once the file was seen to be the one that
-    was staged or handed in: a preparation cut short is none. `progress` hears what the work says of itself."""
+    (not here whole, no log or clip), the file was taken back or sent again meanwhile, or the disk filled under the
+    work. The record and what was made appear under the file's name together, in one rename, once the file was seen
+    to be the one that was staged or handed in: a preparation cut short is none. NoRoom when its disk is short of
+    room before the work starts. `progress` hears what the work says of itself."""
     src, declared = drop.staged_file(device, batch, name)
     folder = drop.prep(device, batch, name)
     log = drop.is_log(name)
     try:
-        fp = drop.fingerprint(src)
+        stamp = drop.file_stamp(src)
     except OSError:
         return None
-    if not (log or (PREP_CLIPS and intake.CLIP_RE.match(name))) or fp is None or fp[1] != declared or not room(name, fp[1]):
+    if not (log or (PREP_CLIPS and intake.CLIP_RE.match(name))) or stamp is None or stamp[1] != declared:
         return None
-    folder.parent.mkdir(parents=True, exist_ok=True)
+    if not room(name, stamp[1]):
+        raise NoRoom(name)
     # this run's own, so no two ever write the same files; beside where it ends up (one rename away, on one disk) and
     # named after its file, so what a run that was killed left can go with the file (drop.unprepare)
-    work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
+    for again in (True, False):
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            work = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=folder.parent))
+            break
+        except FileNotFoundError:           # the batch's folder went between the two (drop._prune, as another file
+            if not again:                   # of the batch was taken back): made again, once
+                raise
     try:
-        rec = _made(fp, name) | {"name": name}
+        rec = _made(stamp, name) | {"name": name}
         own = work / f"source{src.suffix.lower()}"                      # a clip's bytes under a name nothing else moves
         try:
             if log:
                 blackbox.decode_into(src, work / "arms", progress)
             else:
                 os.link(src, own)
-                if drop.fingerprint(own) != fp:                         # another file came under the name before the link
+                if drop.file_stamp(own) != stamp:                      # another file came under the name before the link
                     return None
                 rec |= _clip(own, name, work, progress or (lambda m: None))
         except Exception as e:  # noqa: BLE001  (not a file this can prepare, or not now: ingest will say what it finds)
+            if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+                return None                 # the disk filled under it: nothing of the file's, and nothing is noted
             rec["error"] = f"{type(e).__name__}: {e}".replace(str(src), name).replace(str(own), name)[:200]
         finally:
             own.unlink(missing_ok=True)
-        if not _still(device, batch, name, fp, moved=not log):          # taken back or sent again: what was read is nobody's
+        if not _still(device, batch, name, stamp, moved=not log):       # taken back or sent again: what was read is nobody's
             return None
         if "error" in rec:
             for left in work.iterdir():
@@ -157,46 +176,48 @@ def prepare(device: str, batch: str, name: str, progress=None) -> dict | None:
         drop._prune(folder.parent)
 
 
-def _still(device: str, batch: str, name: str, fingerprint: list, moved: bool) -> bool:
+def _still(device: str, batch: str, name: str, stamp: list, moved: bool) -> bool:
     """Whether the file a preparation read is still the one staged under its name or, with `moved` (a clip's: it
     was read through a link of its own, wherever the file went), the one its commit put in the inbox."""
     places = [drop.staged_file(device, batch, name)[0]] + ([ingest.INBOX_DIR / batch / name] if moved else [])
     for f in places:
         try:
-            if drop.fingerprint(f) == fingerprint:
+            if drop.file_stamp(f) == stamp:
                 return True
         except OSError:
             pass
     return False
 
 
-def failed(device: str, batch: str, name: str, fingerprint: list, error: str) -> None:
+def failed(device: str, batch: str, name: str, stamp: list, error: str) -> None:
     """The server's own note that preparing a staged file did not end (its child took too long, or was killed):
     the record a failed preparation leaves, so that the file is not tried again, by this server or the next. What
     the child left of its work goes, and with it its link to the file. Nothing is noted of a file that is not
     that one any more."""
     drop.unprepare(device, batch, name)
     try:
-        if drop.fingerprint(drop.staged_file(device, batch, name)[0]) != fingerprint:
+        if drop.file_stamp(drop.staged_file(device, batch, name)[0]) != stamp:
             return
         folder = drop.prep(device, batch, name)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "prep.json").write_text(json.dumps(_made(fingerprint, name) | {"name": name, "error": error[:200]}))
+        (folder / "prep.json").write_text(json.dumps(_made(stamp, name) | {"name": name, "error": error[:200]}))
     except OSError:                                                     # the file or its batch went meanwhile
         drop.unprepare(device, batch, name)
 
 
 def adopt(device: str, batch: str, name: str, dst: Path) -> bool:
     """Ingest took the batch's log `name` to `dst` in blackbox/. When arms were prepared of that very file, they
-    become the cache's arms of the log and True is returned; otherwise nothing changes."""
+    become the cache's arms of the log and True is returned; otherwise nothing changes. An OSError when they are
+    that file's and the cache cannot take them (blackbox.adopt): something to say, not a quiet no."""
     folder = drop.prep(device, batch, name)
     rec = _record(folder)
     if not rec or rec.get("v") != VERSION or "error" in rec:
         return False
     try:
-        if drop.fingerprint(dst) != rec.get("fingerprint"):
-            return False
+        stamp = drop.file_stamp(dst)
     except OSError:
+        return False
+    if stamp is None or stamp != rec.get("stamp"):                      # no plain file has no stamp: never "the same"
         return False
     return blackbox.adopt(folder / "arms", dst)
 
@@ -213,7 +234,7 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
     encode here (prepared when it counted as short) is not taken either."""
     folder = drop.prep(device, batch, name)
     rec = _record(folder)
-    if not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.fingerprint(taken), name).items()):
+    if not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.file_stamp(taken), name).items()):
         return None
     if "broken" in rec:
         return {"error": str(rec["broken"])}
