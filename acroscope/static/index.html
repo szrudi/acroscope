@@ -396,7 +396,9 @@ const passes = m => !filter.size || (m.tags || []).some(t => filter.has(t));
 const pill = t => `<span class="tag" style="--c:${esc(tagColor(t))}">${esc(t)}</span>`;
 const fmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60); return m + ':' + (t - m * 60).toFixed(1).padStart(4, '0'); };
 const parse = s => { s = String(s).trim(); if (s.includes(':')) { const [m, x] = s.split(':'); return +m * 60 + +x; } return +s; };
-const api = (p, o) => fetch(p, o).then(r => r.json());
+// a 401 is the server asking for its token (this browser's cookie gone, or the token changed): the page is opened again,
+// which leads to where it is asked for; nothing waits on the answer
+const api = (p, o) => fetch(p, o).then(r => r.status === 401 ? (location.reload(), new Promise(() => {})) : r.json());
 const asList = x => Array.isArray(x) ? x : [];   // a list endpoint that answered {error} (a log that will not decode): nothing to show
 // a clip's readable name ("2026-10-07_007") and its short form ("007"); the file name on disk is its id
 const clipName = f => (S && S.videos.find(x => x.file === f)?.name) || f.replace(/\.[^.]+$/, '');
