@@ -150,6 +150,9 @@ What `have` means:
 - **Only what ingest took in.** A done batch has the clips its record names. One a failed run left behind, and that
   never came through, is not `have`.
 - **A failed batch has nothing yet**: its clips stay `arriving` until a retry is done with it.
+- **A commit changes nothing of a clip its batch took in.** Should one come under a batch's id again, what is noted
+  of a clip ingest took in stays, and no other file gets a fingerprint under that clip's name: ingest takes no clip
+  twice.
 
 What `arriving` means:
 
@@ -157,6 +160,8 @@ What `arriving` means:
 - **Not before the upload.** A clip another device collected and has not sent yet is not known to the server.
 - **No longer, once it leaves the staging**: taken back, replaced by another file, dropped with a batch nobody
   finished, or gone with its device.
+- **A commit that was cut short** before its batch moved to the inbox leaves the clips staged. They are arriving as
+  staged clips are, and no longer: what that commit noted of them is forgotten at the next question.
 
 Where a fingerprint comes from:
 
@@ -178,6 +183,8 @@ Where a fingerprint comes from:
 The bounds:
 
 - A question has at most 1 MiB: some 15,000 fingerprints.
+- A larger one is refused (413).
+- A fingerprint asked twice is answered once.
 - A fingerprint that is not 64 hex digits in lower case refuses the whole question (400).
 
 ## What a device may do
@@ -207,8 +214,8 @@ A device is trusted like the push user, no further:
   drop keeps, and it gives way to an upload.
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
-- **It asks about any clip it holds**: a fingerprint is made from the clip's bytes, so a device cannot ask about a
-  clip it does not have.
+- **It asks about a clip by its fingerprint**: working one out takes the clip's size, its first MiB and its last.
+  The answer says whether the server has that clip or is getting it, and nothing else of it.
 
 ## What a device hears
 

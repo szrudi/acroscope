@@ -8,8 +8,8 @@ tests/data/fingerprints.json holds the vectors both sides check.
 
 The server works a fingerprint out from bytes that are its own: at a drop's commit, when ingest takes a clip out of
 the inbox, and for the clips it held before it kept fingerprints (`backfill`). They are in the database by the batch
-that brought the clip (the `fingerprints` table) and stay there whatever becomes of the clip: one deleted since, its
-bin emptied, still went up.
+that brought the clip (the `fingerprints` table) and, of a clip its batch took in, stay there whatever becomes of
+the clip: one deleted since, its bin emptied, still went up.
 
 Always from the clip as it came: never from its encode (one made ahead of the commit neither, `prepare`), nor from
 the rebuild of a recording that never finished. It is not `drop.file_stamp` either, which tells a preparation which

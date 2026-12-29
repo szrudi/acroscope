@@ -167,6 +167,9 @@ which clips the server has.
 - A copy pushed over a clip a run failed on has its own: the retry notes that one in place of the first.
 - A clip a failed run had taken and left on the server's side keeps what was noted of it. The retry notes it only
   when nothing was: by then a rebuilt recording may lie under its name.
+- A clip is taken in two steps, with the note between them: out of the inbox into the batch's `taking/`, and on into
+  its `taken/` once the fingerprint is noted. A run that stops before the note leaves the clip in `taking/`, and
+  the retry notes it there, over what was noted of a copy before it.
 - A clip [prepared before its commit](#before-the-commit) is noted like any other: from the staged file at the
   commit, and from the file ingest takes. Never from its encode in `prep/`, nor from a recording as it was rebuilt.
 - The clips held from before get theirs from the nightly housekeeping, each from its original or from the bin's
@@ -174,6 +177,8 @@ which clips the server has.
 - A deleted clip's original is read where the bin keeps it, a clip of a [session deleted whole](bin.md#a-deleted-session) too.
 - A recording that never finished and was too short to keep lies in the trash rebuilt: what came is gone, and it
   gets none from there.
+- One of those brought back from the bin has the rebuild as its original. Held from before, it gets the rebuild's
+  fingerprint from the housekeeping: that matches no clip on a card, so it frees nothing.
 
 It is not the stamp a preparation knows its file by ([Before the commit](#before-the-commit)):
 

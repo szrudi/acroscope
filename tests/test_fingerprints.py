@@ -3,8 +3,10 @@ keeps of the fingerprints and says of them, and the ones worked out for the clip
 else handles a clip's bytes: a clip prepared before its commit (#112: its encode and its rebuild are other bytes), and
 the Bin taking a session whole and giving it back (#23, #18). The drop's question is in tests/test_drop.py and
 tests/test_drop_api.py, ingest's own noting in tests/test_ingest.py."""
+import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,7 +51,12 @@ class OfTest(unittest.TestCase):
         self.assertEqual(VECTORS["piece"], fingerprints.PIECE)
         self.assertGreaterEqual(len(VECTORS["vectors"]), 10)
         for v in VECTORS["vectors"]:
-            self.assertEqual(self.of(pattern(v["size"], v["seed"])), v["fingerprint"], v)
+            data = pattern(v["size"], v["seed"])
+            self.assertEqual(self.of(data), v["fingerprint"], v)
+            # and the rule as it is written, worked out here: the size, the first piece, the last piece or what of
+            # it the first did not hold
+            ends = data[:PIECE] + data[max(PIECE, len(data) - PIECE):]
+            self.assertEqual(hashlib.sha256(struct.pack(">q", len(data)) + ends).hexdigest(), v["fingerprint"], v)
 
     def test_the_two_ends_and_the_size_are_what_counts(self):
         clip = pattern(3 * PIECE + 17, 3)
@@ -168,6 +175,23 @@ class NotedTest(_Store):
         db.set_fingerprints("b1", {"VID0001.mov": self.A, "VID0002.mov": self.B})
         db.set_fingerprints("b1", {"VID0002.mov": self.B})                   # committed again, without the first clip
         self.assertEqual(self.rows(), {("b1", "VID0002.mov"): self.B, ("b2", "VID0001.mov"): self.C})
+
+    def test_a_commit_leaves_what_is_noted_of_a_clip_the_batch_took_in(self):
+        """A batch's id committed again after ingest took a clip of it (its last write failed and its device tried
+        it again: pending with no folder in the inbox, so the id reads as free to that device). Ingest takes no
+        clip twice, so the file now under that name stays where it is and the batch ends done: its fingerprint
+        under the batch's note of the clip it did take would be `have` of a clip the server never took in."""
+        db, D = self.db, "d" * 64
+        db.set_batch("b1", status="pending")
+        db.note_fingerprint("b1", "VID0001.mov", self.A)
+        db.add_batch_clip("b1", "VID0001.mov", "c000000001.mp4", S)          # taken in and filed
+        db.add_batch_clip("b1", "VID0003.mov", "", S, trash=f"trash/2026-10-12/{S}/short/VID0003.mov", length=3.0)   # taken in before fingerprints were kept
+        db.set_fingerprints("b1", {"VID0001.mov": self.B, "VID0002.mov": self.C, "VID0003.mov": D})
+        self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.A, ("b1", "VID0002.mov"): self.C})
+        db.set_batch("b1", status="done")                                    # with nothing to take under a name it has noted
+        self.assertEqual(db.fingerprints([self.A, self.B, self.C, D]), {self.A: "have"})
+        db.set_fingerprints("b1", {})                                        # nor does a commit that names it no more take it out
+        self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.A})
 
     def test_many_are_asked_at_once(self):
         db = self.db
@@ -394,18 +418,59 @@ class AheadTest(_Clips):
 
     def test_a_clip_a_run_took_and_did_not_note_is_noted_by_the_retry(self):
         """A run that stops between taking a clip out of the inbox and noting it leaves the clip as it came on the
-        server's side: the retry notes it then."""
+        server's side, apart from the ones that are noted (taking/, not taken/): the retry notes it then. So it
+        does one that lies among the noted ones with nothing noted of it (taken before fingerprints were kept)."""
+        for batch, among_the_noted in (("pushed", False), ("before", True)):
+            with self.subTest(batch):
+                d = self.inbox / batch
+                d.mkdir(parents=True)
+                (d / "VID0001.mov").write_bytes(clip("GOOD"))
+                (d / ".done").write_text("")
+                came = fingerprints.of(d / "VID0001.mov")
+                with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+                    self.ingest(batch)
+                work = self.data / "originals" / ".ingest" / batch
+                self.assertEqual((self.files(work / "taking"), (work / "taken").exists(), self.rows(batch)), (["VID0001.mov"], False, {}))
+                if among_the_noted:
+                    (work / "taken").mkdir()
+                    os.rename(work / "taking" / "VID0001.mov", work / "taken" / "VID0001.mov")
+                self.db.retry_batch(batch)
+                self.ingest(batch)
+                self.assertEqual((self.db.batch(batch)["status"], self.rows(batch)), ("done", {"VID0001.mov": came}))
+                self.assertFalse(work.exists())                              # nothing left on the server's side
+
+    def test_a_copy_taken_and_not_noted_goes_before_the_one_noted_under_its_name(self):
+        """Both on the server's side under one name: a copy a run noted and stopped on (taken/), and one pushed over
+        it since, which the next run took and did not get to note (taking/). The retry files the later one, under
+        its own fingerprint: never the first copy under what may be the second's."""
         d = self.inbox / "pushed"
         d.mkdir(parents=True)
-        (d / "VID0001.mov").write_bytes(clip("GOOD"))
         (d / ".done").write_text("")
-        came = fingerprints.of(d / "VID0001.mov")
-        with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
-            self.ingest("pushed")
-        self.assertEqual((self.files(self.data / "originals" / ".ingest" / "pushed" / "taken"), self.rows("pushed")), (["VID0001.mov"], {}))
-        self.db.retry_batch("pushed")
+        work = self.data / "originals" / ".ingest" / "pushed"
+        first, second = clip("GOOD", 1), clip("GOOD", 2)
+        for folder, data in (("taken", first), ("taking", second)):
+            (work / folder).mkdir(parents=True)
+            (work / folder / "VID0001.mov").write_bytes(data)
+        came = {folder: fingerprints.of(work / folder / "VID0001.mov") for folder in ("taken", "taking")}
+        self.db.set_batch("pushed", status="pending")
+        self.db.note_fingerprint("pushed", "VID0001.mov", came["taken"])
         self.ingest("pushed")
-        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": came}))
+        self.assertEqual((self.db.batch("pushed")["status"], self.rows("pushed")), ("done", {"VID0001.mov": came["taking"]}))
+        original = self.data / self.db.load(self.db.batch("pushed")["session"])["videos"][0]["original"]
+        self.assertEqual(fingerprints.of(original), came["taking"])
+        self.assertFalse(work.exists())
+
+    def test_a_clip_taken_and_not_noted_is_still_one_of_its_manifests(self):
+        """A device's batch names its files and their sizes, and the retry counts the clip a run took and did not
+        note among them: it is finished, not refused for a file that is missing."""
+        came = self.stage({"VID0001.mov": "GOOD", "VID0002.mov": "GOOD"})
+        self.hand_in(*came)
+        with mock.patch.object(Db, "note_fingerprint", side_effect=RuntimeError("database is locked")), self.assertRaises(RuntimeError):
+            self.ingest()
+        self.assertEqual(self.files(self.data / "originals" / ".ingest" / B / "taking"), ["VID0001.mov"])
+        self.db.retry_batch(B)
+        self.ingest()
+        self.assertEqual((self.db.batch(B)["status"], self.rows()), ("done", came))
 
 
 class BinnedTest(unittest.TestCase):

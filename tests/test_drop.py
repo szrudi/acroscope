@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -1428,6 +1429,111 @@ class KnownTest(_Drop):
         self.assertEqual(drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})["status"], "pending")
         self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
         self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+
+    def test_a_commit_under_an_id_ingest_took_from_changes_nothing_that_is_had(self):
+        """A batch whose last write failed once its folder had left the inbox, tried again by its device, is pending
+        with no folder: to that device its id reads as free (_taken). A commit under it puts no other file's
+        fingerprint under a name the batch took in: ingest takes no clip twice, so the batch would end done and
+        the server would say it has a clip it never took."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        shutil.rmtree(self.inbox / B)                                        # ingest took the clip in, and its folder went
+        self.db.add_batch_clip(B, "VID00001.mov", "c0123456789.mp4", "2026-10-11-park")
+        self.db.set_batch(B, status="pending")                               # failed on its last write, then tried again
+        self.put("VID00001.mov", self.OTHER_CLIP)                            # another recording under the name
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(self.OTHER_CLIP)}})
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
+        self.db.set_batch(B, status="done")                                  # ingest: nothing to take under a name it has noted
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [fp(CLIP)], "arriving": []})
+
+    def test_what_a_commit_cut_short_noted_goes_with_the_staging(self):
+        """A commit stopped between its note and the move leaves the batch noted, pending and still staged. Its
+        clips are arriving as staged clips are, and no longer: one taken back since, or dropped with a batch nobody
+        finished, is not arriving for good (no device would ever send it)."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        both = {"files": {"VID00001.mov": len(CLIP), "VID00002.mov": len(self.OTHER_CLIP)}}
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, both)
+        asked = [fp(CLIP), fp(self.OTHER_CLIP)]
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # both staged, whole
+        drop.terminate(DEV, B, "VID00002.mov")
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertEqual(drop.expire(now=time.time() + 30 * 86400, log=lambda m: None), [f"{DEV}/{B}"])
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": []})
+        self.assertEqual(self.noted(), {})
+        self.assertEqual(self.db.batch(B)["status"], "pending")              # the batch's row stays: its device may send it again
+
+    def test_only_what_a_commit_noted_and_never_moved_is_forgotten(self):
+        """Not what is noted of a batch waiting in the inbox, of one ingest has begun on (whatever became of its
+        folder there), or of one no device handed in: those clips left the staging for the inbox."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, pushed = [fp(CLIP)], "20261011-120000-push"
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # pending, in the inbox
+        shutil.rmtree(self.inbox / B)
+        for status in ("running", "failed"):
+            self.db.set_batch(B, status=status)
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked}, status)
+        self.db.set_batch(pushed, status="pending")                          # a pushed batch, tried again
+        self.db.note_fingerprint(pushed, "VID00009.mov", fp(self.OTHER_CLIP))
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+        self.assertEqual(len(self.noted()), 2)
+
+    def test_an_inbox_that_cannot_be_looked_at_forgets_nothing(self):
+        """A batch waiting in the inbox is told from one that never moved by its folder there. With the inbox not
+        there (the data's disk not mounted) or not to be read, no folder is known to be gone."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, noted = [fp(CLIP)], self.noted()
+        with mock.patch.object(ingest, "INBOX_DIR", self.inbox.parent / "nowhere"):
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.inbox.chmod(0)                                                  # (root looks all the same: the folder is there)
+        self.addCleanup(self.inbox.chmod, 0o755)
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.assertEqual(self.noted(), noted)
+
+    def test_a_forgetting_that_fails_costs_no_answer(self):
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        said = io.StringIO()
+        with mock.patch.object(Db, "forget_fingerprints", side_effect=sqlite3.OperationalError("database is locked")), \
+                mock.patch("sys.stdout", said):
+            self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertIn("database is locked", said.getvalue())                 # into the server's log
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})      # for the next question to forget
+
+    def test_a_staged_clip_gone_from_beside_the_server_holds_no_question_back(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        self.staged("VID00001.mov").unlink()                                 # declared still, and not there
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+
+    @mock.patch.dict(drop._prints, clear=True)
+    def test_what_was_read_for_a_commit_is_not_kept(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP, self.B2, OTHER)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        self.assertEqual(drop._prints, {})                                   # with no question asked meanwhile, too
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)])["arriving"], [fp(self.OTHER_CLIP)])
+        self.assertEqual(list(drop._prints), [self.staged("VID00002.mov", self.B2, OTHER)])
+
+    def test_a_staged_clip_is_read_once_for_as_long_as_it_stays_as_it_is(self):
+        twin = bytes(reversed(CLIP))
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.fingerprints, "of", wraps=drop.fingerprints.of) as of:
+            for _ in range(3):
+                self.assertEqual(drop.known([fp(CLIP)])["arriving"], [fp(CLIP)])
+            self.assertEqual(of.call_count, 1)
+            f = self.staged("VID00001.mov")
+            was = os.stat(f)
+            f.write_bytes(twin)                                              # changed from beside the server, at its length
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 2_000_000_000))    # a step any filesystem keeps
+            self.assertEqual(drop.known([fp(CLIP), fp(twin)])["arriving"], [fp(twin)])
+            self.assertEqual(of.call_count, 2)
 
     def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
         """The clips are read before the commit changes anything: what it would have left out is still staged, and

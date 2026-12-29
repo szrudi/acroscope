@@ -59,14 +59,16 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); the
   one thing it hears of a batch that is not its own is whether the server has a clip whose fingerprint it sends, or is
   getting it (#135, `POST /drop/fingerprints`, `drop.known`: two lists and nothing else, so no batch, device, file or
-  session; `have` only for a clip that a batch which is done noted as its own, so nothing lets a card be freed of a
-  clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
+  session; `have` only for a clip that a batch which is done took in, or one held from before that no batch noted, so
+  nothing lets a card be freed of a clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
   database, since a commit moves a clip from the first into the second); a clip's fingerprint is worked out by the
   server from bytes that are its own (a staged clip once it is whole, the commit, ingest's take, housekeeping's
   backfill; never one a device sent) by hashing two MiB of it, which reads the bytes and makes nothing of them, and
-  its row in the `fingerprints` table is never taken out, whatever becomes of the clip (a session deleted whole and
-  brought back among it); it is of the clip as it came, never of an encode (one prepared ahead neither) or of a rebuilt
-  recording, so a retry keeps what was noted of a clip an earlier run took (`note_fingerprint(over=False)`), and it is
+  the row of a clip its batch took in is never taken out or written over, whatever becomes of the clip (a session
+  deleted whole and brought back among it, a commit under its batch's id too: `Db.set_fingerprints`), while what a
+  commit noted of a batch it never moved goes with the staging (`drop._forget_unmoved`); it is of the clip as it came, never of an encode (one prepared ahead neither) or of a rebuilt
+  recording, so a retry keeps what was noted of a clip an earlier run took (`note_fingerprint(over=False)`; a clip is in the
+  work folder's `taken/` only once it is noted, in `taking/` before), and it is
   not `drop.file_stamp`, which tells a preparation which file on disk it is of without reading it; `ingest/fingerprints.py` and
   the app's `Fingerprint.kt` are one function, changed together, and `tests/data/fingerprints.json` is the vectors
   both sides' tests read; a
