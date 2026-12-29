@@ -476,7 +476,13 @@ class BlackboxTest(Tmp):
                 saved = companion.Blackbox(line, clock=lambda: AT).download(self.root)
                 self.assertEqual(saved.path.read_bytes(), fc.flash)
                 # the line is this run's alone: a second program's bytes would land in the middle of a reply
-                if os.geteuid():                                     # root may open what is another's alone
+                if not sys.platform.startswith("linux"):
+                    # macOS takes the request, and opens a pseudo terminal a second time all the same: what its
+                    # serial port does is for a Mac with a quad on it to show
+                    import fcntl
+                    import termios
+                    fcntl.ioctl(line.fd, termios.TIOCEXCL)
+                elif os.geteuid():                                   # root may open what is another's alone
                     with self.assertRaisesRegex(OSError, "in use"):
                         companion.open_quad(os.ttyname(slave))
             finally:
