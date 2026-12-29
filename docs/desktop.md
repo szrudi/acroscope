@@ -9,8 +9,8 @@ rather not use a phone for this (#136). It is one Python file, run in a terminal
   connection breaks;
 - it offers to delete from the card the clips the server has.
 
-It works on Linux, macOS and Windows. It has been run on Linux only: [what differs](#linux-macos-windows) says
-what that leaves open.
+It is written for Linux, macOS and Windows. A flying day has been run on Linux only:
+[what differs](#linux-macos-windows) says what has been tried on each.
 
 ## What you need
 
@@ -216,8 +216,9 @@ By itself, a card is a plugged-in drive that has a `DCIM` folder with at least o
 | Windows | not read | `--log FILE` |
 
 - `--quad PORT` names the port when it is not found, or when several could be it.
-- The Betaflight Configurator must be disconnected: one program has the port at a time. While the companion reads,
-  the port is its alone.
+- The Betaflight Configurator must be disconnected: one program has the port at a time.
+- While the companion reads, it asks the system for the port for itself alone. Linux then refuses every other
+  program; for macOS see [the known edges](#linux-macos-windows).
 - macOS gives a USB serial port no name that says what is behind it. The one `/dev/cu.usbmodem*` there is taken for
   the quad and asked for its flash: unplug other USB serial devices, or name the port with `--quad`.
 - A log given as a file and the same log on the cable in one run are taken in once.
@@ -284,10 +285,14 @@ What has been tried:
 
 - **Linux**: all of it, against a real server, with a folder standing in for the card and a stand-in for the flight
   controller. Not yet with a real card and a real quad.
-- **macOS and Windows**: not run at all. What they do differently is tested on Linux with stand-ins for the
-  system's answers.
-- **Python**: 3.13 and 3.14. The file is written for 3.11, and a test holds it to 3.11's syntax; it has not run on
-  3.11 or 3.12.
+- **macOS and Windows**: the companion's parts, by its own tests on GitHub's machines of each kind (on macOS both
+  processors): the names and rules, the client, the list of batches, what differs per system.
+- **On macOS** also the quad's line, over a stand-in for the port.
+- **On Windows** five of those tests do not apply and are skipped: links and files' modes as Linux and macOS have
+  them, and the quad's line.
+- **A flying day on macOS or Windows**: never run. No card was found by itself there, nothing uploaded, no card
+  freed.
+- **Python**: 3.11 and 3.13 on all three systems, 3.14 on Linux. Not 3.12.
 
 Known edges:
 
@@ -295,6 +300,9 @@ Known edges:
   run once.
 - A server with a certificate of your own authority: set `SSL_CERT_FILE` to the authority's file.
 - On Windows the quad's cable is not read, because Python has no serial port there without an extra package.
+- On macOS a stand-in for the quad's port could be opened a second time while the companion had it, though macOS
+  took the request for the port for itself alone. What a real port does there has not been tried: keep the
+  Betaflight Configurator disconnected while the companion reads.
 - On macOS a terminal may need leave to read removable volumes (System Settings, Privacy & Security, Files and
   Folders). Without it the companion finds no card. Not tried.
 - With Python from the Microsoft Store, Windows keeps `%LOCALAPPDATA%` for that Python apart from the folder of
@@ -308,6 +316,8 @@ Known edges:
   tests use (`tests/drop_client.py` loads it from the file). The other client is the app's, in Kotlin.
 - The names and rules it shares with the server and the app (what a clip is, a label, a batch's id, a log's name,
   the fingerprint, the pairing code, MSP) are checked against the same vectors as the app's.
+- `.github/workflows/desktop.yml` runs `tests/test_desktop.py` on Linux, macOS and Windows with Python 3.11 and
+  3.13, when the file or those tests change. Nothing is installed for it.
 - `tests/test_desktop_day.py` runs whole days against an `acroscope serve` child: a card pulled out, a clip changed
   after the question, a server that answers late or wrongly, a failed batch, a full disk, a broken connection, a
   run that dies, a second run beside the first.

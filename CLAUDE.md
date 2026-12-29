@@ -176,8 +176,9 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   not the companion's own stops the run (`_listed`); an error that names a file is this computer's and is never told
   as the server's (`local`); what a server says is printed through `plain`. What differs per system is one section of
   the file, tested with stand-ins: only Linux runs here, and `.github/workflows/desktop.yml` runs
-  `tests.test_desktop` (the parts, nothing installed) on Linux, macOS and Windows, so a PR says what the flows were
-  not shown on macOS and Windows.
+  `tests.test_desktop` (the parts, nothing installed) on Linux, macOS (arm64 and Intel) and Windows, so a PR says what
+  the flows were not shown on macOS and Windows. A pseudo terminal on macOS is opened a second time under
+  `TIOCEXCL`, so the line's exclusive use is held by a test on Linux only.
 - OSD reader (`acroscope/sources/osd.py`): every layout is a profile derived from Betaflight's own (#10,
   `sources/osdprofile.py` over `sources/betaflight.py`: the dump's `osd_*_pos`/`osd_tim1`/`osd_tim2`, the `.mcm`
   font rendered into digit templates, the DVR's grid at x 3, y -4, 24 x 36 px; STATS rows found by their labels). The
