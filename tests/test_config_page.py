@@ -1059,7 +1059,9 @@ class ConfigPageTest(unittest.TestCase):
         page.wait_for_selector("#dvLink")
         page.wait_for_selector(".shrow[data-device]")
         self.assertFalse(page.evaluate("() => document.documentElement.scrollWidth > innerWidth"))   # the code and the row stay on the screen
-        box = page.eval_on_selector("#dvLink", "e => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.width]; }")
+        # found and measured in one step: the list's reload draws the code's row again, and a row that was replaced
+        # between the two measures 0 wide
+        box = page.evaluate("() => { const r = document.querySelector('#dvLink').getBoundingClientRect(); return [r.left, r.right, r.width]; }")
         self.assertGreaterEqual(box[0], 0)
         self.assertLessEqual(box[1], 412)
         self.assertGreater(box[2], 100)
