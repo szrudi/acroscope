@@ -141,6 +141,7 @@ A release is made once. To take one back:
 | `_image-smoke.yml` | Called by the two around it. | Builds the image three ways (from the clone through `compose.yaml`, with the commit as a build argument, from the files alone), and runs the first from `compose.example.yaml`: it must say its version and commit, serve its pages, and have ffmpeg. |
 | `release.yml` | After `tests.yml` passed on main. | What is under [Making a release](#making-a-release). |
 | `android.yml` | A change to the app or to the drop. | The companion app's tests and a debug build. |
+| `desktop.yml` | A change to the desktop companion or to its own tests. | The desktop companion's own tests (`tests/test_desktop.py`, nothing installed) on Linux, macOS and Windows, with Python 3.11 and 3.13. |
 
 - **The suite runs in the image's base** (`python:3.13-slim` with the Dockerfile's packages): on the Python and
   the ffmpeg a release ships, not on the runner's own.
