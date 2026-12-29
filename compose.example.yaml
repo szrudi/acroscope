@@ -1,0 +1,37 @@
+# acroscope from its released image: the player and the API on this machine.
+#
+# Save this file as compose.yaml in a folder of its own, then `docker compose up -d`. The player is on
+# http://127.0.0.1:8070/ (Chrome). What the three folders are, every setting, and how releases are numbered:
+# https://github.com/szrudi/acroscope/tree/main/docs (data.md, releases.md).
+services:
+  acroscope:
+    # `latest` is the newest release. To stay on one, name it: ghcr.io/szrudi/acroscope:0.1.0
+    image: ghcr.io/szrudi/acroscope:latest
+    container_name: acroscope
+    restart: unless-stopped
+    ports:
+      # THERE IS NO LOGIN. The server has no authentication of its own yet (only the companion app's upload door
+      # asks for a token): whoever reaches this port can read, change and delete everything in it. So the port is
+      # published on this machine's own address, 127.0.0.1, where no other machine reaches it (with Docker Engine
+      # 28 or newer; before that, machines on the same network segment could). Every program on this machine does
+      # reach it, and a web page open in a browser here can send it requests. A phone does not: the companion
+      # app's uploads need the port opened, or a reverse proxy in front.
+      # "8070:8070" would open it to every machine that can reach this one: do that only on a network you trust,
+      # or put a reverse proxy with a login in front and leave this line as it is.
+      - "127.0.0.1:8070:8070"
+    volumes:
+      # The three folders are made beside this file on the first start. The container runs as root, so what it
+      # writes into them is root's.
+      # the data dir: the clips, the logs, what arrives (inbox/, drop/), the originals, the bin, the shares
+      - ./data:/data
+      # the database: matches, moments, tags, notes. A nightly copy of it goes into the data dir (state/), so a
+      # backup of ./data has both.
+      - ./state:/state
+      # the cache: decoded logs, frames, OSD readings. Made again when missing; delete it any time.
+      - ./cache:/cache
+    # The settings are environment variables (data.md has them all). Two that name an address of yours:
+    # environment:
+    #   # the public address of the share links, when a web server of yours serves ./data/shares (docs/sharing.md)
+    #   ACROSCOPE_SHARE_URL: https://shares.example.org
+    #   # the companion app's upload door, when it has a host name of its own behind a reverse proxy (docs/drop.md)
+    #   ACROSCOPE_DROP_URL: https://drop.example.org

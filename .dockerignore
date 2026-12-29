@@ -1,3 +1,4 @@
 # not part of the image: the companion app builds elsewhere
 android/
 .github/
+# .git stays in the context: the Dockerfile reads off it which commit a build from a clone is

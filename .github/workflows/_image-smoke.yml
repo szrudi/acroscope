@@ -1,0 +1,95 @@
+# The image, built and run: what a pull request's tests end with, and what a release has to pass before anything
+# is pushed or tagged. Three builds: from the clone as it is, through compose.yaml (how a stack that builds this
+# repo builds it: the commit is read off .git), with the commit as a build argument (how a release builds it), and
+# from the files alone (no .git, no argument: it must still build, and names no commit). Docker as the runner has
+# it, nothing set up: the builder a `docker compose build` on any host uses.
+name: image smoke test
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build; the caller's own when empty.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # compose.yaml is the file a stack that builds this repo runs: it has to go on reading, and building
+      - name: build from the clone, as compose.yaml does
+        run: |
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.yaml build acroscope
+          images=$(docker compose -f compose.yaml config --images)
+          docker tag "$(grep -m 1 acroscope <<< "$images")" acroscope:smoke
+
+      # the file other people run, with this build under the name that file pulls
+      - name: start it from compose.example.yaml
+        run: |
+          image=$(docker compose -f compose.example.yaml config --images)
+          docker tag acroscope:smoke "$image"
+          mkdir smoke
+          cp compose.example.yaml smoke/compose.yaml
+          docker compose -f smoke/compose.yaml up -d --pull never
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8070/api/version > /dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          echo "the server did not answer within 30 s"
+          exit 1
+
+      - name: it says which build it is, serves its pages and has its tools
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' acroscope/__init__.py)
+          commit=$(git rev-parse HEAD)
+          in_it() { docker compose -f smoke/compose.yaml exec -T acroscope "$@"; }
+          said=$(curl -sf http://127.0.0.1:8070/api/version)
+          echo "$said"
+          test "$(jq -r .version <<< "$said")" = "$version"
+          test "$(jq -r .commit <<< "$said")" = "$commit"
+          line=$(in_it acroscope --version)
+          echo "$line"
+          test "$line" = "acroscope $version, commit ${commit:0:7} (data /data, cache /cache, store sqlite /state/acroscope.db)"
+          # the copy a child of the server runs (`python -m acroscope.cli`, from /app) says the same
+          test "$(in_it python -m acroscope.cli --version)" = "$line"
+          in_it python -c "from importlib.metadata import version; import acroscope; assert version('acroscope') == acroscope.__version__, version('acroscope')"
+          curl -sf -o /dev/null http://127.0.0.1:8070/
+          curl -sf -o /dev/null http://127.0.0.1:8070/config
+          test "$(curl -sf http://127.0.0.1:8070/api/sessions)" = "[]"
+          in_it sh -c 'ffmpeg -version | head -1 && ffprobe -version | head -1 && python -c "import orangebox"'
+          # the example publishes the port on the machine's own address (the server has no login), and keeps the database in ./state
+          test "$(docker compose -f smoke/compose.yaml port acroscope 8070)" = "127.0.0.1:8070"
+          test -f smoke/state/acroscope.db
+
+      - name: with the commit as a build argument, it says that one
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' acroscope/__init__.py)
+          docker build -t acroscope:smoke-arg --build-arg GIT_SHA=0123456789abcdef0123456789abcdef01234567 .
+          line=$(docker run --rm acroscope:smoke-arg acroscope --version)
+          echo "$line"
+          test "$line" = "acroscope $version, commit 0123456 (data /data, cache /cache, store sqlite /state/acroscope.db)"
+
+      - name: from the files alone it builds, and names no commit
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' acroscope/__init__.py)
+          mkdir bare
+          git archive HEAD | tar -x -C bare
+          docker build -t acroscope:smoke-bare bare
+          line=$(docker run --rm acroscope:smoke-bare acroscope --version)
+          echo "$line"
+          test "$line" = "acroscope $version (data /data, cache /cache, store sqlite /state/acroscope.db)"
+
+      - name: the server's log
+        if: always()
+        run: docker compose -f smoke/compose.yaml logs --no-color || true

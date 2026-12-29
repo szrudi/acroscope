@@ -189,6 +189,37 @@ class ClipMakersTest(unittest.TestCase):
                     self.assertEqual(clip_lengths(clip), {"seconds": float(seconds), "video": seconds * 30, "audio": seconds * 48000})
 
 
+class CutTest(unittest.TestCase):
+    """The cut takes the sound with the picture. Ubuntu's ffmpeg 8.0.1 has an `aselect` that keeps every sample, which
+    left a cut clip as long as before, so CI runs this class on that ffmpeg too (.github/workflows/tests.yml)."""
+    def test_the_sound_is_cut_with_the_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "tone.mov"                 # 13 s, silent but for a tone from 5 s to 8 s
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=13:s=160x120:r=30", "-f", "lavfi", "-i",
+                            "aevalsrc='if(between(t,5,8),sin(2*PI*440*t),0)':s=48000:d=13", "-c:v", "mjpeg", "-c:a",
+                            "pcm_s16le", str(src)], check=True)
+            for segs, kept, tone in (([(0.0, 4.0), (9.0, 13.0)], 8.0, False), ([(0.0, 2.0), (6.0, 7.0), (11.0, 13.0)], 5.0, True),
+                                     ([(9.0, 13.0)], 4.0, False)):
+                with self.subTest(segs=segs):
+                    dst = Path(tmp) / f"cut{len(segs)}.mp4"
+                    encode.encode(src, dst, segs)
+                    for kind in ("v:0", "a:0"):
+                        self.assertAlmostEqual(float(subprocess.run(
+                            ["ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "stream=duration", "-of",
+                             "csv=p=0", str(dst)], capture_output=True, text=True, check=True).stdout), kept, delta=0.1, msg=kind)
+                    said = subprocess.run(["ffmpeg", "-i", str(dst), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                                          capture_output=True, text=True, check=True).stderr
+                    loudest = float(said.split("max_volume:")[1].split()[0])
+                    self.assertEqual(loudest > -20, tone, f"loudest {loudest} dB: the sound is not from the kept stretches")
+
+    def test_a_clip_without_sound_is_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "mute.mov", Path(tmp) / "cut.mp4"
+            make_short_clip(src, 13)
+            encode.encode(src, dst, [(0.0, 4.0), (9.0, 13.0)])
+            self.assertAlmostEqual(video.probe(dst)["duration"], 8.0, delta=0.1)
+
+
 class InboxOrderTest(_Scratch):
     def test_batches_in_the_order_they_came(self):
         """By batch id (the push's timestamp), whatever their state: a finished batch whose folder is gone does not
