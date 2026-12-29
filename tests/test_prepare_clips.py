@@ -16,6 +16,7 @@ import tempfile
 import time
 import types
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -1466,8 +1467,11 @@ class CommandClipTest(_Clips):
         from acroscope.cli import ingest as cli
         self.put("VID0001.mov", clip("GOOD"))
         out, err = [], io.StringIO()
+        # stderr is listened to whole, and Python says there what it collects of a database another test left open:
+        # whenever its collector runs, so in here too. Not this command's words
         with mock.patch.object(cli, "out", out.append), mock.patch.object(cli.sessions, "remote", lambda: False), mock.patch.object(sys, "stderr", err), \
-                mock.patch.object(encode, "compress", side_effect=OSError(5, "Input/output error")):
+                mock.patch.object(encode, "compress", side_effect=OSError(5, "Input/output error")), \
+                warnings.catch_warnings(action="ignore", category=ResourceWarning):
             cli.cmd_prepare(types.SimpleNamespace(device=DEV, batch=B, name="VID0001.mov"))
         why = "OSError: [Errno 5] Input/output error"
         self.assertEqual(out, [{"batch": B, "name": "VID0001.mov", "prepared": False, "error": why}])

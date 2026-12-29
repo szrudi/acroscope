@@ -41,7 +41,7 @@ What it does now (0.3):
   changes (**Allow changes to the card**). While it deletes, the card is not to be ejected and nothing else starts
   on it. A clip deleted on the server since counts as done too: the card's copy only has to last until the server
   has the clip. What it does not reach: clips collected before 0.3.6 (no fingerprint was kept), and clips of batches
-  older than the last 20 the phone remembers. The server keeping the fingerprints would lift both (#94).
+  older than the last 20 the phone remembers. The server keeps each clip's fingerprint now and says which clips it has (#135, `DropClient.known`); the app does not ask it yet (#137), which will lift both.
 - **The log off the quad.** With the quad on USB, **Start** saves its blackbox flash first (MSP, as the
   Configurator's "save flash to file" does: the used part only), named
   `BTFL_BLACKBOX_LOG_<CRAFT>_<date>_<time>_<board>.bbl` with the phone's time. The file is kept only when it is as
@@ -160,6 +160,8 @@ phone without losing what it holds.
 
 - `:core:test`: the logic, and the client against the server (set `ACROSCOPE_PYTHON` to a Python that has
   acroscope's dependencies, else `.venv/bin/python` at the repo's root is used; without one those tests skip).
+  One of them takes a batch through the server's ingest, which looks at every clip with ffprobe: it needs ffprobe
+  on the PATH, as the server does, and fails without it.
 - `:app:testDebugUnitTest`: the screen driven as a pilot drives it, under Robolectric, with stand-ins for the card,
   the quad and the server (`ScreenTest`); the upload by itself (`AutoUploadTest`); the activity started with a link
   and told of a plug (`MainActivityTest`); and the manifest's USB device filter, matched the way Android matches

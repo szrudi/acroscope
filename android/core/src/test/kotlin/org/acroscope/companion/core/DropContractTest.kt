@@ -22,11 +22,15 @@ import kotlin.test.assertTrue
 /**
  * The client against the server it is for: a real `acroscope serve` child on a scratch data dir, a device paired
  * through its API, and what the client sent looked at on the server's disk. Needs the repo's Python
- * (`ACROSCOPE_PYTHON`, else `.venv/bin/python` at the repo's root); skipped where there is none.
+ * (`ACROSCOPE_PYTHON`, else `.venv/bin/python` at the repo's root); skipped where there is none. The test that takes
+ * a batch through ingest needs ffprobe on the PATH too, as the server does wherever it runs: where there is none it
+ * fails, in ingest's own words.
  */
 class DropContractTest {
     companion object {
         private var server: Process? = null
+        private lateinit var python: File
+        private lateinit var env: Map<String, String>
         private lateinit var root: File
         private lateinit var url: String
         private lateinit var device: Pair<String, String>          // id, token
@@ -39,7 +43,7 @@ class DropContractTest {
         fun start() {
             val repo = File("../..").canonicalFile
             val named = System.getenv("ACROSCOPE_PYTHON")
-            val python = when {
+            python = when {
                 named == null -> File(repo, ".venv/bin/python")
                 '/' in named -> File(named)
                 else -> System.getenv("PATH").orEmpty().split(File.pathSeparator).map { File(it, named) }.firstOrNull { it.canExecute() } ?: File(named)
@@ -53,11 +57,10 @@ class DropContractTest {
             url = "http://127.0.0.1:$port"
             val pb = ProcessBuilder(python.path, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", port.toString(), "--no-warm")
                 .redirectErrorStream(true).redirectOutput(File(root, "server.log"))
-            pb.environment().apply {
-                put("PYTHONPATH", repo.path); put("ACROSCOPE_URL", ""); put("ACROSCOPE_DB", File(root, "t.db").path)
-                put("ACROSCOPE_DATA", File(root, "data").path); put("ACROSCOPE_CACHE", File(root, "cache").path)
-                put("ACROSCOPE_DROP_QUOTA", QUOTA.toString()); put("ACROSCOPE_DROP_MIN_FREE", "0")
-            }
+            env = mapOf("PYTHONPATH" to repo.path, "ACROSCOPE_URL" to "", "ACROSCOPE_DB" to File(root, "t.db").path,
+                "ACROSCOPE_DATA" to File(root, "data").path, "ACROSCOPE_CACHE" to File(root, "cache").path,
+                "ACROSCOPE_DROP_QUOTA" to QUOTA.toString(), "ACROSCOPE_DROP_MIN_FREE" to "0")
+            pb.environment().putAll(env)
             server = pb.start()
             val up = (1..100).any {
                 try { http.newCall(Request.Builder().url("$url/api/store").build()).execute().use { it.code == 200 } } catch (e: Exception) { Thread.sleep(100); false }
@@ -81,6 +84,15 @@ class DropContractTest {
             }
 
         fun batch(): String = "20261212-0905%02d-ct%04d".format(n / 100, n++)
+
+        /** The server's ingest of a batch, here and now, in a child of its own as the server runs it: what it said. */
+        fun ingest(batch: String): String {
+            val out = File(root, "ingest-$batch.log")
+            val pb = ProcessBuilder(python.path, "-m", "acroscope.cli", "ingest", batch).redirectErrorStream(true).redirectOutput(out)
+            pb.environment().putAll(env)
+            val exit = pb.start().waitFor()
+            return "exit $exit: " + out.readText().takeLast(2000)
+        }
     }
 
     private val client get() = DropClient(Pairing(url, device.second), piece = 1000)
@@ -290,6 +302,23 @@ class DropContractTest {
         assertEquals(Stage.PENDING, store.now.batch(b)!!.stage)                                // the phone does not know
         val again = Uploader(store) { real }.run()
         assertEquals(Stage.COMMITTED, store.now.batch(b)!!.stage, again.toString())
+    }
+
+    @Test
+    fun `the server says which clips it has and which are on their way, whichever device sent them`() {
+        val b = batch()
+        val clip = file(4_321, seed = 9)                                                      // no other test sends these bytes
+        val mine = Fingerprint.of(clip.length()) { clip.inputStream() }
+        val never = "0".repeat(64)
+        val laptop = DropClient(Pairing(url, pair("contract laptop").second))
+        assertEquals(Known(emptySet(), emptySet()), laptop.known(listOf(mine, never)))
+        client.upload(b, "VID00001.mov", clip)
+        assertEquals(Known(emptySet(), setOf(mine)), laptop.known(listOf(never, mine)))       // staged whole, by another device
+        client.commit(b, mapOf("VID00001.mov" to clip.length()))
+        assertEquals(Known(emptySet(), setOf(mine)), laptop.known(listOf(never, mine)))       // handed in, ingest not done with it
+        val said = ingest(b)                                 // no movie in it: set aside as unreadable, and the batch is done
+        assertEquals(Known(setOf(mine), emptySet()), laptop.known(listOf(never, mine)), said)
+        assertEquals(Known(setOf(mine), emptySet()), client.known(listOf(mine)), said)
     }
 
     @Test

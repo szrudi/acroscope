@@ -25,6 +25,10 @@ log pushed after its clips), replacing the early matches unless they were change
 what it matched and how it ended (the child's own words go to the same log); a whole run that fails puts back the
 early matches of a clip it left with none, and the batch's result says it failed (`automatch`: the exit).
 
+Each clip's fingerprint (`fingerprints`: what the companion app tells a recording by on the card) is noted as the clip
+is taken, from the bytes as they came, so the drop can say which clips the server has (#135). Of the file that came,
+whatever was prepared of it: never of its encode or a rebuild.
+
 A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead, unnumbered. One ffprobe cannot read
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
 its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
@@ -51,7 +55,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock, drop, encode, intake, prepare, repair
+from . import clock, drop, encode, fingerprints, intake, prepare, repair
 from ..sources import blackbox, osd, video
 from ..store import db as dbmod, sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
@@ -231,7 +235,7 @@ def _place(taken: Path, part: Path, dst: Path, orig: Path) -> None:
 
 def _tidy(work: Path) -> None:
     """The batch's work dir goes once nothing is left in it."""
-    for sub in (work / "out", work / "repaired", work / "taken", work / "logs", work):
+    for sub in (work / "out", work / "repaired", work / "taking", work / "taken", work / "logs", work):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
 
@@ -307,9 +311,11 @@ def process_batch(batch: str, log=print) -> dict:
             ahead(prepare.settle)                                        # before any look at the batch's files: see there
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
+        # the clips a run before this one took and stopped on before it had noted their fingerprints
+        taking = {f.name: f for f in intake.batch_entries(work / "taking")} if (work / "taking").is_dir() else {}
         held = _held(work / "logs")
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
-        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
+        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(taking) | set(held))
         plan = batch_plan(db, d, sc)
         says = {k: plan[k] for k in ("place", "tags", "note", "made", "day")}
         session = db.file_batch(batch, plan["session"], plan["place"], says)     # its words kept: the sidecar goes with the batch
@@ -378,15 +384,30 @@ def process_batch(batch: str, log=print) -> dict:
         for half in ("out", "repaired"):                                 # half an encode or a rebuild from a run that died
             shutil.rmtree(work / half, ignore_errors=True)
         (work / "out").mkdir(parents=True)
-        todo = sorted((inbox | set(staged)) - set(done_clips))
+        todo = sorted((inbox | set(staged) | set(taking)) - set(done_clips))
         names = next_numbers(date, len(todo))     # a short clip takes none: the numbers left over are the last ones
         imported = []
         early = {}                       # clip -> its matches as its early automatch left them
         for i, source in enumerate(todo):
             src = d / source
             at()
-            # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
-            taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
+            # out of the push user's reach first (a new push of a staged clip replaces the staged copy), and in two
+            # steps: into taking/, and on into taken/ once its fingerprint is noted
+            fresh = intake._take(src, work / "taking" / source) if source in inbox else taking.get(source)
+            # what tells this recording from every other (#135), from the bytes as they came and before anything is
+            # made of them: noted now, so the clip is known to be on the server while it is compressed. Over what is
+            # noted under its name (another copy this one was pushed over), and a run that stops before this note
+            # leaves the clip in taking/, where the retry notes it over as well. A clip in taken/ is noted, and
+            # keeps what is noted of it: the rebuild of a recording that never finished may lie under its name by
+            # now (_triage, on a short one's way to the trash)
+            if fresh:
+                db.note_fingerprint(batch, source, fingerprints.of(fresh))
+                taken = work / "taken" / source
+                taken.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(fresh, taken)
+            else:
+                taken = staged[source]
+                db.note_fingerprint(batch, source, fingerprints.of(taken), over=False)
             # what was made of this very file while its batch was arriving: the look at it, and its encode moved in here
             ready = ahead(prepare.take, source, taken, work / "out") if device else None
             kept = _triage(batch, source, taken, session, work, db, log, ready)

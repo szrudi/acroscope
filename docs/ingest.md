@@ -99,14 +99,16 @@ put together on the same day (`imported_at`), brings them up to date:
 2. **The logs go first**: moved to `blackbox/`, attached to the session and decoded beside the encodes. A clip that
    fails no longer keeps its log out. See [A log's way in](#a-logs-way-in). A decode has a time limit: see
    [A log that takes too long to decode](#a-log-that-takes-too-long-to-decode).
-3. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
+3. **Each clip's fingerprint is noted** as the clip is taken out of the inbox, from the bytes as they came: see
+   [A clip's fingerprint](#a-clips-fingerprint).
+4. **Each clip is sorted.** One shorter than 8.5 s is [too short to keep](#a-clip-too-short-to-keep). One ffprobe
    cannot read is [rebuilt](#an-unfinished-recording) when it is a recording that never finished, else
    [set aside](#an-unreadable-clip). The other clips go on.
-4. **Numbered** `<date>_NNN`, continuing the day's sequence over all its sessions, in card order.
-5. **Compressed**, the no-signal stretches cut, and verified against the kept stretches: see
+5. **Numbered** `<date>_NNN`, continuing the day's sequence over all its sessions, in card order.
+6. **Compressed**, the no-signal stretches cut, and verified against the kept stretches: see
    [Compression](#compression).
-6. **Re-timed** when the DVR stamped the wrong frame rate: see [A wrong clock](#a-wrong-clock).
-7. **Matched** to the arms in the log: see [Matching](#matching).
+7. **Re-timed** when the DVR stamped the wrong frame rate: see [A wrong clock](#a-wrong-clock).
+8. **Matched** to the arms in the log: see [Matching](#matching).
 
 The session comes with the first clip or log kept, its folders with the first clip: a batch of short clips makes
 none, nor does one whose clips all failed to encode.
@@ -152,6 +154,40 @@ every log the cache has no index of. They meet such a log:
 - after the cache was cleared,
 - after a new version of the index, which reads the old note as none,
 - when the server was restarted before the limit had passed.
+
+## A clip's fingerprint
+
+What tells one recording from every other (#135): SHA-256 over the clip's size, its first MiB and its last MiB, as
+the companion app works it out on the card. With it [the drop](drop.md#which-clips-the-server-has) tells a device
+which clips the server has.
+
+- It is taken from the server's own copy of the clip, before the clip is probed, rebuilt or compressed.
+- It is kept in the database by the batch and the name the clip came under (the `fingerprints` table).
+- It stays when the clip is deleted, when its bin is emptied and when its original goes after its 90 days.
+- A copy pushed over a clip a run failed on has its own: the retry notes that one in place of the first.
+- A clip a failed run had taken and left on the server's side keeps what was noted of it. The retry notes it only
+  when nothing was: by then a rebuilt recording may lie under its name.
+- A clip is taken in two steps, with the note between them: out of the inbox into the batch's `taking/`, and on into
+  its `taken/` once the fingerprint is noted. A run that stops before the note leaves the clip in `taking/`, and
+  the retry notes it there, over what was noted of a copy before it.
+- A clip [prepared before its commit](#before-the-commit) is noted like any other: from the staged file at the
+  commit, and from the file ingest takes. Never from its encode in `prep/`, nor from a recording as it was rebuilt.
+- The clips held from before get theirs from the nightly housekeeping, each from its original or from the bin's
+  copy as it came.
+- A deleted clip's original is read where the bin keeps it, a clip of a [session deleted whole](bin.md#a-deleted-session) too.
+- A recording that never finished and was too short to keep lies in the trash rebuilt: what came is gone, and it
+  gets none from there.
+- One of those brought back from the bin has the rebuild as its original. Held from before, it gets the rebuild's
+  fingerprint from the housekeeping: that matches no clip on a card, so it frees nothing.
+
+It is not the stamp a preparation knows its file by ([Before the commit](#before-the-commit)):
+
+| | The fingerprint | The stamp |
+|---|---|---|
+| Made of | the clip's bytes: its size, its first MiB and its last | the file's inode, length and time of writing: nothing is read |
+| The same | on the card, in the staging, in `originals/` | only while it is that very file on the server's disk |
+| Tells | whether the server has a recording, to a device | which staged file a preparation is of, to ingest |
+| Kept | in the database, for good | in `prep.json`, until the batch is done |
 
 ## A clip too short to keep
 
