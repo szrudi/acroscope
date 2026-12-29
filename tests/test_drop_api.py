@@ -1,5 +1,5 @@
 """The drop's routes (#75) as a device uses them: a real `acroscope serve` child on a scratch data dir, a device
-paired through the API, and the small client in tests/drop_client.py speaking the protocol; then ingest on what
+paired through the API, and the desktop companion's client (tests/drop_client.py) speaking the protocol; then ingest on what
 arrived. The staging rules themselves are in tests/test_drop.py."""
 import base64
 import errno

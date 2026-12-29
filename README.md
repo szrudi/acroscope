@@ -30,17 +30,20 @@ numbers.*
 ## From the field to the server
 
 A flying day comes in as a batch: from the phone through the drop, or from the laptop's import script straight into
-`inbox/`. Ingest files it, and the bin holds what was deleted or set aside on the way.
+`inbox/`. A computer hands one in through the drop too, with the desktop companion. Ingest files it, and the bin
+holds what was deleted or set aside on the way.
 
 1. **[The companion app](android/README.md)** (Android) collects the DVR clips from the goggles' card and the
    blackbox log (off the quad over USB, or a saved file) out in the field, keeps them on the phone, and hands them
    in at home.
-2. **[The drop](docs/drop.md)** is the door it hands them in through: a paired device uploads a batch file by file,
+2. **[The desktop companion](docs/desktop.md)** does the same from a computer, for a pilot without an Android
+   phone: one Python file with nothing to install, on Linux, macOS and Windows.
+3. **[The drop](docs/drop.md)** is the door they hand them in through: a paired device uploads a batch file by file,
    each resumable, and commits it, so the batch reaches the inbox whole.
-3. **[Ingest](docs/ingest.md)** is the server's part, one batch at a time: the logs attached and decoded, the clips
+4. **[Ingest](docs/ingest.md)** is the server's part, one batch at a time: the logs attached and decoded, the clips
    numbered and compressed with the no-signal stretches cut, an unfinished recording rebuilt, a mis-stamped clock
    re-timed, each clip matched to its arms.
-4. **[The Bin](docs/bin.md)** is every clip in `trash/`: deleted, too short to keep, or unreadable. A deleted or a
+5. **[The Bin](docs/bin.md)** is every clip in `trash/`: deleted, too short to keep, or unreadable. A deleted or a
    too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90. A session deleted
    whole waits there too, and comes back with its logs, matches and moments.
 
@@ -78,6 +81,7 @@ Chrome.
 | Page | What is in it |
 |---|---|
 | [The companion app](android/README.md) | The Android app: what it does on the card and the quad, its build. |
+| [The desktop companion](docs/desktop.md) | The same from a computer: getting the one file, pairing, a flying day, what it deletes and when, what differs per system. |
 | [The drop](docs/drop.md) | Pairing a device, the upload protocol, what a device may do and hears, a host of its own behind a reverse proxy. |
 | [Ingest](docs/ingest.md) | What happens to a batch, step by step: short, unfinished and unreadable clips, compression, a wrong clock, failures and retries, the batch's record. |
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
@@ -121,6 +125,8 @@ acroscope/
   static/    the player, the configuration page, the share viewer
 android/     the companion app (Kotlin; its own build, nothing of it in the Python package or
              the server's image)
+desktop/     the desktop companion: one Python file a pilot runs on its own (the standard
+             library only, nothing of the package in it; the tests' drop client is its own)
 ```
 
 A module imports from its own layer or an earlier one, never a later one; `tests/test_layers.py` pins it.
