@@ -407,6 +407,11 @@ class TokenTest(unittest.TestCase):
             answer = raw(self.s.port, request)
             self.assertNotIn(S.encode(), answer, request)
             self.assertNotIn(b" 200 OK\r\nContent-Type: application/json", answer, request)
+        # a request with no version (HTTP/0.9) has no headers, and its answer is a body alone: it is answered like the
+        # rest, whatever the Python (a newer one hands the handler a dict for such a request's headers)
+        for path in ("/api/sessions", "/api/tags", f"/video/{S}/2026-10-04_001.mp4"):
+            self.assertIn("token", json.loads(raw(self.s.port, f"GET {path}\r\n\r\n".encode()))["error"], path)
+        self.assertIn(b'name="token"', raw(self.s.port, b"GET /login\r\n\r\n"))
         self.assertEqual(self.held(), before)
 
     def test_what_a_request_leaves_behind_is_nobodys_next_request(self):
@@ -633,6 +638,7 @@ class OwnMachineTest(unittest.TestCase):
             answer = raw(port, request)
             self.assertEqual(answer[9:12], b"403", request)
             self.assertNotIn(S.encode(), answer)
+        self.assertIn("ACROSCOPE_TOKEN", json.loads(raw(port, b"GET /api/sessions\r\n\r\n"))["error"])    # no version: no headers, so no Host either
         self.assertEqual(self.api.tags(), before)
         self.assertEqual([s["session"] for s in self.api.sessions()], [S])
         # the drop is its own door, as it was: it asks for a device's token under any name
@@ -776,6 +782,7 @@ class OpenTest(unittest.TestCase):
         said = json.loads(ask(self.port, "GET", "/api/version")[2])
         self.assertIs(said["open"], True)
         self.assertEqual(sorted(said), ["commit", "open", "version"])
+        self.assertIs(json.loads(raw(self.port, b"GET /api/version\r\n\r\n"))["open"], True)     # and a request with no version, as it was
 
     def test_a_write_from_another_sites_page_is_refused_there_too(self):
         tag = json.dumps({"name": "planted", "category": "tricks"}).encode()

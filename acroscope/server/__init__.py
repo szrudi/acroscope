@@ -332,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
         """Every request, whatever its method: one whose address cannot be read is turned away, the drop's go to
         its own door (a device's token), then who is answered at all, then the routes. A method gets no way in of
         its own."""
+        if not hasattr(self.headers, "get_all"):
+            self.headers = self.MessageClass()       # a request with no version (HTTP/0.9) has no headers: a newer Python hands over a dict
         if self._misspelt() or self._drop() or self._kept_out():
             return
         self._body_read = False
