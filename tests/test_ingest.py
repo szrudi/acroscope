@@ -222,7 +222,7 @@ class CutTest(unittest.TestCase):
 
 class InboxOrderTest(_Scratch):
     def test_batches_in_the_order_they_came(self):
-        """By batch id (it begins with the batch's time), whatever their state: a finished batch whose folder is gone does not
+        """By batch id (a device's begins with the batch's time), whatever their state: a finished batch whose folder is gone does not
         go after one still arriving (the player shows the list newest first, so new batches went to the bottom and
         jumped to the top when done)."""
         inbox = self.data / "inbox"
@@ -597,6 +597,61 @@ class IngestTest(_Scratch):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("ingest a day", r.stdout)
         self.assertEqual((listed(), sorted(f.name for f in b.iterdir())), ([("a day at the field", "done")], [".done", LOG, "import.json"]))
+
+    def test_what_counts_in_a_folder_put_there_by_hand(self):
+        """docs/ingest.md, "By hand", of what is in the folder: a clip and a log are known by their names, in capitals
+        or small letters, and a file under any other name is left where it is (one that begins with a dot goes with
+        the marker): the batch is done without it and its folder stays. With no sidecar the day is the folder's own,
+        not its name's. A batch that failed is not tried
+        again by itself, put right or not: the retry does that. And what waits under a done batch's name is a new
+        batch under a new one."""
+        b, again = self.data / "inbox" / "20261231-153000", self.data / "inbox" / "20261231-160000"
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True)
+        listed = lambda: [(x["id"], x["status"], x["clips"], x["logs"]) for x in json.loads(self.cli("inbox", "--json").stdout)]
+        files = lambda d: sorted(f.name for f in d.iterdir())
+        clips = ("VID0001.mov", "vid0002.MP4", "Vid0003.avi")
+        others = ["GH010001.MP4", "VID0004.txt", "notes.txt"]                 # another camera's name, another ending, no clip at all
+        b.mkdir(parents=True)
+        for name in (*clips, *others):
+            (b / name).write_bytes(b"what is in it is not asked yet")
+        (b / "FLIGHT.BBL").write_bytes(b"H Product:Blackbox flight data recorder\n")
+        (b / ".DS_Store").write_bytes(b"what a file manager leaves")
+        self.assertEqual(listed(), [("20261231-153000", "arriving", 3, 1)])
+        for name in clips:                                                   # what becomes of a clip is the other tests': the log goes on alone
+            (b / name).unlink()
+        (b / ".done").write_text(json.dumps({"files": {"FLIGHT.BBL": 1}}))  # a manifest that is wrong
+        day = datetime(2026, 10, 11, 12).timestamp()                         # the folder's own day, as the server's clock reads it
+        os.utime(b, (day, day))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((listed(), db.batch("20261231-153000")["error"]),
+                         ([("20261231-153000", "failed", 0, 1)], "ValueError: FLIGHT.BBL: 40 bytes, the manifest says 1"))
+        (b / ".done").write_text("")                                         # put right
+        os.utime(b, (day, day))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ingest 2026", r.stdout)                            # not by itself
+        self.assertEqual((listed(), files(b)), ([("20261231-153000", "failed", 0, 1)], [".DS_Store", ".done", "FLIGHT.BBL", *others]))
+        self.assertTrue(db.retry_batch("20261231-153000"))                   # what the inbox tab's retry asks for
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = db.batch("20261231-153000")
+        self.assertEqual((row["status"], row["session"], db.load(row["session"])["blackbox"]), ("done", "2026-10-11-unsorted", ["FLIGHT.BBL"]))
+        self.assertEqual((listed(), files(b)), ([("20261231-153000", "done", 0, 0)], others))    # left, and nothing said of them
+        (b / "second.bbl").write_bytes(b"H Product:Blackbox flight data recorder\nH another\n")
+        (b / ".done").write_text("")
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((r.stdout, files(b)), ("", [".done", *others, "second.bbl"]))      # under the done batch's name: it waits
+        b.rename(again)
+        os.utime(again, (day + 86400, day + 86400))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = db.batch("20261231-160000")
+        self.assertEqual((row["status"], row["session"], db.load(row["session"])["blackbox"], files(again)),
+                         ("done", "2026-10-12-unsorted", ["second.bbl"], others))
 
     # ---- fingerprints (#135) -----------------------------------------------------------------------------------------
 
@@ -1827,7 +1882,7 @@ db.Db.record_log = record_log""",
 
     def test_a_log_pushed_again_after_the_run_stopped_on_it(self):
         """The run dies on a log, and the batch's log is put there again before the retry. The retry finishes
-        the one the run took, then meets the new push as it meets any log: the same dump again is the one file
+        the one the run took, then meets the new one as it meets any log: the same dump again is the one file
         kept, another dump under that name is kept beside it. No read of a log is dropped for another."""
         first = b"H the first read\n"
         for i, second in enumerate((first, b"H the second read, whole\n")):
