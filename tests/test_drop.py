@@ -463,6 +463,36 @@ class CommitTest(_Drop):
         self.assertEqual((row["status"], row["device"]), ("pending", DEV))
         self.assertEqual(oct((d / "VID00001.mov").stat().st_mode & 0o777), "0o644")
 
+    def test_a_staged_clip_the_server_cannot_read_refuses_the_commit_in_words(self):
+        """The server cannot read a clip it holds staged (its disk gives an error, the file is not its to read): the
+        commit was an error with nothing said, which a device takes for a server to try again later, for days. It is
+        a refusal in the drop's own words, naming the clip and whose trouble it is, with the system's words (they
+        name the server's folders) in the log. Nothing was changed by then, so nothing is: the batch stays staged
+        whole, nothing of it is noted, and the same commit hands it in once the clip can be read."""
+        man = self.whole()
+        before = self.tree(self.staging)
+        real, said = drop.fingerprints.of, []
+
+        def of(f):
+            if f.name == "VID00002.mov":
+                raise OSError(errno.EIO, "Input/output error", str(f))
+            return real(f)
+        with mock.patch.object(drop.fingerprints, "of", of), mock.patch("builtins.print", lambda *a, **k: said.append(" ".join(map(str, a)))):
+            for _ in range(2):                                               # asked again, said again: nothing was kept of the try
+                with self.assertRaises(drop.Refused) as e:
+                    drop.commit(DEV, B, man)
+                self.assertIs(type(e.exception), drop.Refused)               # a plain refusal (400), none of those a device answers by itself
+                self.assertEqual(str(e.exception), "VID00002.mov: the server cannot read the copy it has of this clip, so the batch is not "
+                                                   "handed in. That is the server's trouble, not the clip's, and your copy is untouched: the server's log says why")
+        self.assertEqual(said, [f"drop: {B}/VID00002.mov cannot be read, its commit refused: OSError: [Errno 5] Input/output error: "
+                                f"'{self.staged('VID00002.mov')}'"] * 2)
+        self.assertEqual(self.tree(self.staging), before)                    # staged as it was, the manifest's marker not written
+        self.assertEqual((self.db.batch(B), self.tree(self.inbox), ingest.pending()), (None, [], []))
+        self.assertEqual(self.db.c.execute("SELECT COUNT(*) FROM fingerprints").fetchone()[0], 0)
+        self.assertEqual(drop.offset(DEV, B, "VID00002.mov"), (len(CLIP), len(CLIP)))     # what the device asks next: all of it is here
+        r = drop.commit(DEV, B, man)
+        self.assertEqual((r["status"], r["clips"], ingest.pending()), ("pending", 2, [B]))
+
     def test_only_a_whole_batch_is_committed(self):
         self.put("VID00001.mov", CLIP)
         drop.create(DEV, B, "VID00002.mov", 300)
@@ -1541,8 +1571,8 @@ class KnownTest(_Drop):
         self.put("VID00001.mov", CLIP)
         self.put("VID00002.mov", self.OTHER_CLIP)                            # staged, and not in the manifest
         before = self.tree(self.staging)
-        with mock.patch.object(drop.fingerprints, "of", side_effect=OSError(errno.EIO, "Input/output error")):
-            with self.assertRaises(OSError):
+        with mock.patch.object(drop.fingerprints, "of", side_effect=OSError(errno.EIO, "Input/output error")), mock.patch("builtins.print"):
+            with self.assertRaises(drop.Refused):
                 drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
         self.assertEqual((self.tree(self.inbox), self.db.batch(B), self.noted()), ([], None, {}))
         self.assertEqual(self.tree(self.staging), before)                    # as it was: no file gone, no .done

@@ -894,6 +894,24 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual([code for line, code in seen if line.startswith("PATCH") or code == "logged"], ["204"])     # the piece that went on, and no error
 
+    def test_a_staged_clip_the_server_cannot_read_is_a_refusal_the_device_shows(self):
+        """A commit the server cannot make because it cannot read a staged clip: 400 with the drop's words, which a
+        device shows its pilot, where the 500 it was is tried again in silence for as long as the batch is there.
+        Not 409, which a device reads as "handed in before", and nothing of the server's folders in the answer."""
+        b = "20261011-100000-unread"
+        self.c.upload(b, "VID00001.mov", CLIP)
+        man = {"files": {"VID00001.mov": len(CLIP)}}
+        with mock.patch.object(fingerprints, "of", side_effect=OSError(errno.EIO, "Input/output error", str(self.staged(b, "VID00001.mov")))), \
+                mock.patch("builtins.print", lambda *a, **k: None):
+            status, body = self.c.json("POST", f"/drop/batches/{b}/commit", man)
+        self.assertEqual(status, 400)
+        self.assertTrue(body["error"].startswith("VID00001.mov: the server cannot read the copy it has of this clip, so the batch is not handed in."), body)
+        self.assertNotIn(str(self.root), body["error"])
+        self.assertEqual(self.c.json("GET", "/drop/batches"), (200, []))              # nothing a device could take for handed in
+        self.assertEqual(self.c.offset(upload_url(b, "VID00001.mov")), len(CLIP))     # and its upload is where it was
+        status, body = self.c.json("POST", f"/drop/batches/{b}/commit", man)
+        self.assertEqual((status, body["status"]), (200, "pending"))
+
     def test_a_full_disk_is_said_as_no_room(self):
         """The disk filled up under a piece (the room was there when the file was declared): 507, as when the quota
         is reached, so the app waits instead of taking it for a broken server; and the file is not left busy."""

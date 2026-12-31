@@ -642,7 +642,7 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
         if _taken(batch, device):
             raise Conflict(f"{batch}: a batch by that id was already handed in")
         # read before anything changes: a clip that cannot be read refuses the commit whole
-        prints = {name: _print(files / name) for name in want if intake.CLIP_RE.match(name)}
+        prints = {name: _read(batch, files / name) for name in want if intake.CLIP_RE.match(name)}
         _save_lengths(d, {name: lengths[name] for name in want})     # first: whatever fails next, nothing gone is still declared
         for f in files.iterdir():
             if f.name not in want:
@@ -662,6 +662,19 @@ def commit(device: str, batch: str, manifest: dict) -> dict:
 
 
 # ---- which clips the server has -----------------------------------------------------------------------------------
+
+def _read(batch: str, f: Path) -> str:
+    """A staged clip's fingerprint for its commit. A clip the server cannot read (its disk gives an error, the file
+    is not its to read) is a refusal in the drop's own words, which a device shows its pilot: unsaid, it was a
+    failure the device tries again in silence for as long as the batch is there. The system's words name the
+    server's folders and go to the log."""
+    try:
+        return _print(f)
+    except OSError as e:
+        print(f"drop: {batch}/{f.name} cannot be read, its commit refused: {type(e).__name__}: {e}", flush=True)
+        raise Refused(f"{f.name}: the server cannot read the copy it has of this clip, so the batch is not handed in. That is the server's "
+                      "trouble, not the clip's, and your copy is untouched: the server's log says why") from None
+
 
 def _print(f: Path) -> str:
     """A staged clip's fingerprint, read once for as long as the file stays as it is. Under the lock: create, the one
