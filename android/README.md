@@ -123,8 +123,9 @@ What it does now (0.3):
     like any the phone cuts short, with what went up kept.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
-  - **One run at a time**: a run the phone stopped comes to its end before the next try starts, so the next finds
-    what the stopped one kept. WorkManager itself would start the next without waiting.
+  - **One run at a time**: WorkManager starts the next try of a run the phone stopped without waiting for that
+    run to come to its end. The next try waits for it, so that it finds what the stopped one kept.
+  - **A try that waits** says so in the activity log, and so does one the phone stops while it waits.
   - **Kept when the app is closed**: what the phone did not give is stored with the app's state. A later try for
     which the phone starts the app anew asks for nothing either: the phone would refuse it like the last, and the
     try would be lost to the asking.

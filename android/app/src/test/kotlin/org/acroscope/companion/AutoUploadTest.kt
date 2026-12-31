@@ -384,6 +384,7 @@ class AutoUploadTest {
         val stopped = said.indexOfFirst { it.startsWith("upload by itself: stopped by the phone: ") && it.endsWith("(-128)") }
         val started = said.indexOf("upload by itself: started, try 2, the screen away, $UNASKED")
         assertTrue(stopped in 0 until started, said.toString())                  // one after the other in the log too
+        assertTrue("upload by itself: try 2 waits for the run before it to end" in said.take(stopped), said.toString())
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)             // and it goes up, as the ordinary job
         assertTrue(w.store.now.foregroundRefused)
     }
@@ -566,7 +567,35 @@ class AutoUploadTest {
         assertEquals(listOf("auto anew"), w.runner.ran)
     }
 
-    // Each job waits for a run of its own kind only: the pilot's press is not put behind a run of the upload by itself.
+    // A try that waits for its turn is one WorkManager counts: the log has it, and what became of it.
+    @Test
+    fun `a try that starts while the run before it is still under way says that it waits, and stopped by the phone there, that too`() {
+        val id = pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val first = CoroutineScope(Dispatchers.Default).async { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build().doWork() }
+        val phone = Phone()
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // the first is at its upload
+            val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).setRunAttemptCount(1).build()
+            val second = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+            until { "upload by itself: try 2 waits for the run before it to end" in logged() }
+            worker.stop(WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY)            // as WorkManager stops one: told, then cancelled
+            second.cancel()
+            ended { second.join() }
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { first.await() })
+        val said = logged()
+        assertTrue(said.any { it.startsWith("upload by itself: stopped by the phone while it waited: ") && it.endsWith("(7)") }, said.toString())
+        assertTrue(said.none { "started, try 2" in it }, said.toString())        // it never had its turn
+        assertEquals(emptyList<ForegroundInfo>(), phone.asked.toList())
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
+    // Each job waits for a run of its own kind only: the button's job starts, and says so, beside a run of the upload
+    // by itself. What it sends still waits for that run at the uploader, as ever.
     @Test
     fun `the button's upload starts while a run of the upload by itself is still under way`() {
         val id = pending()

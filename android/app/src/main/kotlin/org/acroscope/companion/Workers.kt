@@ -29,7 +29,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.acroscope.companion.core.Auto
@@ -155,11 +154,28 @@ private const val UPLOADING = "Uploading to acroscope"
  * phone let it into the foreground, that the phone does not hold the app for it, and why the phone stopped it. This
  * is what no screen shows.
  */
-private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: (lost: () -> Boolean) -> T): T =
-    turns.getOrPut(what) { Mutex() }.withLock { inTurn(id, title, what, first, shown, refused, run) }
+private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: (lost: () -> Boolean) -> T): T {
+    val turn = turns.getOrPut(what) { Mutex() }
+    if (!turn.tryLock()) {
+        val log = applicationContext.graph.log
+        log.say("$what: try ${runAttemptCount + 1} waits for the run before it to end")
+        try {
+            turn.lock()
+        } catch (e: CancellationException) {
+            if (isStopped) log.say("$what: stopped by the phone while it waited: ${Stops.say(stopReason)}")
+            throw e
+        }
+    }
+    try {
+        return inTurn(id, title, what, first, shown, refused, run)
+    } finally {
+        turn.unlock()
+    }
+}
 
-/** One run of each job at a time, from its first line in the log to its last word. WorkManager starts the next try
- *  of a job it stopped without waiting for the stopped one to come to its end (one stopped at its upload is still
+/** One run of each job at a time: a try waits until the run before it has come to its end, and the log has that it
+ *  waits, and that the phone stopped it there if it did (WorkManager counts such a try like any other). WorkManager
+ *  starts the next try of a job it stopped without waiting for the stopped one (one stopped at its upload is still
  *  letting go of a piece), and when the job waited longer than its time between tries, nothing else is between the
  *  two. The next has to find what the stopped one kept as it ended ([Session.refused]), or it asks the phone for
  *  what the phone has just taken away, and loses its try to that. */
