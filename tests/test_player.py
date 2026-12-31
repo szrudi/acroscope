@@ -637,6 +637,24 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("automatch failed (exit 1)", rows[b])
         self.assertNotIn("automatch", rows[ok])
 
+    def test_an_empty_inbox_says_how_a_batch_gets_in(self):
+        """No batch at all: the tab says the two ways one gets in, from a paired device and as a folder put into
+        inbox/ with its .done marker, and nothing counts as open. On the desktop and on the phone, where the line
+        wraps inside the tab."""
+        for size in (DESKTOP, PHONE):
+            with self.subTest(size=size["viewport"]["width"]):
+                page = self.open("2026-10-13-phone", size)
+                page.route("**/api/inbox", lambda r: r.fulfill(status=200, body="[]", content_type="application/json"))
+                said = page.evaluate("""async () => {
+                  if (phoneQuery.matches) showMTab('inbox'); else document.querySelector('.tab[data-tab=inbox]').click();
+                  await renderInbox();
+                  const e = document.querySelector('#inbox .empty');
+                  return {text: e.innerText, rows: document.querySelectorAll('#inbox .batch').length, open: $('#inboxCount').textContent,
+                          fits: e.scrollWidth <= e.clientWidth, right: e.getBoundingClientRect().right, inner: innerWidth}; }""")
+                self.assertEqual(said["text"], "inbox empty: a paired device hands batches in, or a folder is put into inbox/<batch>/ with a .done marker")
+                self.assertEqual((said["rows"], said["open"]), (0, ""))
+                self.assertTrue(said["fits"] and said["right"] <= said["inner"] + 0.5, said)
+
     def stage(self, device: str, batch: str, files: dict, quiet: float = 0, sidecar: dict | None = None, lengths: str | None = None) -> None:
         """A batch as the drop stages one, {name: (bytes here, bytes declared)}: sparse files of those sizes and the
         list of what was declared, last touched `quiet` seconds ago."""

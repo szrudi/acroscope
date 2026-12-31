@@ -835,7 +835,7 @@ $('#picker').addEventListener('click', async e => {
   else if (e.target.id === 'pkRename') { const name = PK.edit; pkClose(); if (!S || name !== S.session) await loadSession(name); if (S && S.session === name) await renameSession(); }   // the prompt is about the open session
 });
 
-// ---- the inbox tab: batches the laptop dropped or a device handed in, what the server did with them and what became
+// ---- the inbox tab: the batches (a device's, or a folder put there by hand), what the server did with them and what became
 // of them since, a retry for a failed one; and the batches a device is still sending, before their commit
 // a stretch of time in the unit that says it (12 min, 3 h, 2 days): whole units, the one begun counted with `up`
 function span(seconds, up) {
@@ -880,7 +880,7 @@ async function renderInbox() {
       (b.result?.automatch ? `<div class="err">automatch failed (${esc(b.result.automatch)}): the server's log says why; the logs tab runs it again</div>` : '') +
       (b.retried ? `<div class="st">tried again after: ${esc(b.retried)}</div>` : '') +
       (b.error ? `<div class="err">${esc(b.error)}</div><button class="small" data-retry="${esc(b.id)}">retry</button>` : '') + `</div>`;
-  }).join('') || '<div class="empty">inbox empty: the laptop drops batches into inbox/&lt;batch&gt;/ with a .done marker</div>';
+  }).join('') || '<div class="empty">inbox empty: a paired device hands batches in, or a folder is put into inbox/&lt;batch&gt;/ with a .done marker</div>';
   $('#inbox').querySelectorAll('[data-retry]').forEach(el => el.onclick = async () => { await api(`/api/inbox/${encodeURIComponent(el.dataset.retry)}/retry`, {method: 'POST'}); renderInbox(); });
 }
 setInterval(() => { if ($('#inbox').style.display !== 'none') renderInbox(); }, 10000);
