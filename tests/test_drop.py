@@ -1361,6 +1361,16 @@ class StatusTest(_Drop):
                                          "tags": ["with-friends", "gear-test", "race-practice"]})
 
 
+class WordsTest(unittest.TestCase):
+    def test_the_systems_own_words_with_a_slash_in_them_are_no_folders(self):
+        """A device is told what went wrong without the server's folders. "Input/output error" is no folder: told as
+        "output error" it named nothing a pilot or the server's keeper could look up."""
+        told = lambda error: drop._public({"id": B, "error": error})["error"]
+        self.assertEqual(told("Failed: ffprobe exited 1: VID0001.mov: Input/output error"), "Failed: ffprobe exited 1: VID0001.mov: Input/output error")
+        self.assertEqual(told("OSError: [Errno 121] Remote I/O error: '/srv/data/originals/.ingest/b/taken/VID0001.mov'"), "OSError: [Errno 121] Remote I/O error: 'VID0001.mov'")
+        self.assertEqual(told("ffmpeg exited 1: Input/x.mov: No such file; srv/data/Input/output error.mov; I/O.mov"), "ffmpeg exited 1: x.mov: No such file; output error.mov; O.mov")
+
+
 class KnownTest(_Drop):
     """Which clips the server has (#135): asked by fingerprint, answered whichever device sent the clip."""
     OTHER_CLIP = CLIP + b"another recording"

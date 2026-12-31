@@ -590,6 +590,7 @@ def _manifest(man) -> dict:
 _QUOTED = re.compile(r"""'/[^'\n]*/([^/'\n]*)'|""" + r'"/[^"\n]*/([^/"\n]*)"')
 # the folders of one that stands bare, from where a word starts: after a space, a quote, a bracket or a separator
 _FOLDERS = re.compile(r"""(?<![^\s'"(\[=,|:])(?:~?/)?(?:[^/\s'"|:,()\[\]]+/)+""")
+_NO_FOLDERS = ("Input/output error", "I/O error")     # the system's own words with a / in them
 
 
 def _public(b: dict) -> dict:
@@ -601,7 +602,7 @@ def _public(b: dict) -> dict:
         said = _QUOTED.sub(lambda m: m[0][0] + (m[1] if m[1] is not None else m[2]) + m[0][0], str(told["error"]))
         for root in sorted({str(DATA_DIR), str(CACHE_DIR)}, key=len, reverse=True):     # by name: a space may be in one
             said = said.replace(root + "/", "").replace(root, "")
-        said = _FOLDERS.sub("", said)
+        said = _FOLDERS.sub(lambda m: m[0] if said.startswith(_NO_FOLDERS, m.start()) else "", said)
         told["error"] = said if len(said) <= 300 else said[:300] + "..."
     return told
 

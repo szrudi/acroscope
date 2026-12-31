@@ -43,7 +43,8 @@ def server_side(said: str) -> bool:
     not of the file it was given."""
     return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EROFS, errno.EIO, errno.ENOMEM,
                                                 errno.EMFILE, errno.ENFILE, errno.EACCES, errno.EPERM,
-                                                errno.ENOENT, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT))
+                                                errno.ENOENT, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT,
+                                                errno.EAGAIN))          # no thread to be had: ffmpeg's pthread_create
 
 
 def no_word_on_the_file(code: int, said: str) -> bool:
@@ -55,7 +56,11 @@ def no_word_on_the_file(code: int, said: str) -> bool:
     read, 234 an argument it will not take. Those from 126 to 159 are the system's as well, never a word on the data.
 
     The other way round it is not sure: a clip damaged in its index can make ffprobe say "Cannot allocate memory"
-    (a count in it read as a size no machine has). Told apart it cannot be, and in doubt the file is not judged."""
+    (a count in it read as a size no machine has). Told apart it cannot be, and in doubt the file is not judged.
+
+    And this is not all of the server's trouble. A read that fails after ffprobe's first is not said as one: it
+    comes out in words on the data ("moov atom not found"), or as an answer with a wrong length. So whoever sets a
+    file aside on ffprobe's word checks that word first (ingest._sure)."""
     return code < 0 or 126 <= code <= 159 or (code > 0 and not said.strip()) or server_side(said)
 
 
@@ -78,9 +83,12 @@ def probe(path: Path, cached_only: bool = False) -> dict | None:
     to look (no_word_on_the_file: killed, never started, the server's own trouble), which says nothing of the file
     and is not kept."""
     st = path.stat()
-    cp = cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
+    cp = _kept(path, st)
     if cp.exists():
-        return json.loads(cp.read_text())
+        try:
+            return json.loads(cp.read_text())
+        except ValueError:                          # cut short as it was written (a full disk): no answer, so it is asked again
+            pass
     if cached_only:
         return None
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -100,11 +108,25 @@ def probe(path: Path, cached_only: bool = False) -> dict | None:
         raise Unreadable(0, cmd, r.stdout, f"{path}: no video stream with a duration in it")
     s = j["streams"][0]
     num, _, den = (s.get("r_frame_rate") or "0/1").partition("/")
-    info = {"duration": round(float(j["format"]["duration"]), 3), "codec": s.get("codec_name"),
-            "width": s.get("width"), "height": s.get("height"),
-            "fps": round(float(num) / float(den or 1), 3), "size": st.st_size}
+    try:
+        duration, fps = round(float(j["format"]["duration"]), 3), round(float(num) / float(den or 1), 3)
+    except (TypeError, ValueError, ZeroDivisionError):      # "N/A", a rate of 1/0: an index nothing can be made of
+        raise Unreadable(0, cmd, r.stdout, f"{path}: no length or frame rate that is a number in it (ffprobe says "
+                                           f"{j['format']['duration']} s, {s.get('r_frame_rate')} a second)") from None
+    info = {"duration": duration, "codec": s.get("codec_name"), "width": s.get("width"), "height": s.get("height"),
+            "fps": fps, "size": st.st_size}
     cp.write_text(json.dumps(info))
     return info
+
+
+def _kept(path: Path, st: os.stat_result) -> Path:
+    """Where probe keeps what it found of this file, as it is now: by its folder's name, its own, its size and time."""
+    return cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
+
+
+def forget(path: Path) -> None:
+    """Drop what probe keeps of this file, so that the next probe asks ffprobe again."""
+    _kept(path, path.stat()).unlink(missing_ok=True)
 
 
 def frame(path: Path, t: float, osd: bool = False, scale: int = 1) -> Path:

@@ -275,9 +275,10 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
 
     With the clips switched off (PREP_CLIPS) none is taken, one prepared before that neither.
 
-    Whether a clip is short is ingest's to say as it runs (ingest.SHORT_CLIP). One that is, was rebuilt, and whose
-    rebuild is to go into the trash in its place is not taken: no rebuild is kept here. One that is kept and has no
-    encode here (prepared when it counted as short) is not taken either."""
+    Whether a clip is short is ingest's to say as it runs (ingest.SHORT_CLIP), and of a clip that is, nothing is
+    taken from here either: that word sends a clip into the trash, and a look whose read of the index failed can
+    say it of a good one. Ingest looks itself, and twice (ingest._sure). One that is kept and has no encode here
+    (prepared when it counted as short) is not taken either."""
     folder = drop.prep(device, batch, name)
     rec = _record(folder)
     if not PREP_CLIPS or not rec or "error" in rec or any(rec.get(k) != v for k, v in _made(drop.file_stamp(taken), name).items()):
@@ -286,7 +287,7 @@ def take(device: str, batch: str, name: str, taken: Path, out: Path) -> dict | N
         return None
     seen = {"length": float(rec["length"]), "repair": None if rec["repair"] is None else str(rec["repair"])}
     if seen["length"] < ingest.SHORT_CLIP:
-        return None if seen["repair"] else seen
+        return None
     if not rec.get("clip"):                                             # kept by now, prepared when it counted as short
         return None
     made = folder / intake.plain_name(str(rec["clip"]))

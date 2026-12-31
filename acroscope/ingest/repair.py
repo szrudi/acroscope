@@ -68,6 +68,7 @@ def rebuild(src: Path, dst: Path) -> dict:
             sound = any(m[a:b].count(0) != b - a for (_, a), (b, _) in zip(frames, frames[1:]))
             _write(m, frames, fps, dst)
     try:
+        video.forget(dst)                      # a file made just now: what was found of one before it under its name is not of it
         duration = video.probe(dst)["duration"]
     except video.Unreadable:
         dst.unlink(missing_ok=True)

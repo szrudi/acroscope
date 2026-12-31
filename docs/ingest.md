@@ -195,6 +195,8 @@ A clip shorter than 8.5 s is the DVR started and stopped on the ground. It is ne
 goes into `trash/<today>/<session>/short/` as it came (a rebuilt recording that short, as rebuilt).
 [The Bin](bin.md) brings one back.
 
+That a clip is too short is [checked](#the-word-that-sets-a-clip-aside-is-checked) before it goes there.
+
 ## An unfinished recording
 
 A clip ffprobe cannot read is rebuilt when it is a recording that never finished (#76): the goggles lost power, so
@@ -224,12 +226,13 @@ ffprobe's end is a word on the clip only when ffprobe got to look at it. None of
 | killed by a signal | the server's memory ran out, or the server was stopped |
 | exit 126 to 159 | it never ran, or was killed behind a wrapper: the shell's and the loader's exits |
 | an exit above 0 without a word | nothing said of the file |
-| words of the server's own trouble, with any exit | its memory, its disk, its file handles, its right to read the file, a file or a mount that is gone |
+| words of the server's own trouble, with any exit | its memory, its disk, its file handles, its threads, its right to read the file, a file or a mount that is gone |
 | an end as if all were well, with no answer | it looked at nothing |
 
-- The batch fails at that clip. Its error is ffprobe's words and `<clip>: the server could not look at it, which says
-  nothing of the clip: it is kept, and the next try looks again (a clip that every try ends on like this may be
-  damaged after all)`.
+- The batch fails at that clip. Its error is `<clip>: the server could not look at it, which says nothing of the
+  clip: it is kept, and the next try looks again (a clip that every try ends on like this may be damaged after
+  all)`, and after it ffprobe's own words.
+- That sentence stands first because a device is told the start of a long error only.
 - Nothing goes into the bin. The clip waits on the server's side of the batch, and the retry looks at it again.
 - The server does not say it has the clip: its [fingerprint](#a-clips-fingerprint) is answered as arriving.
 - The clips before it in the batch are in. The ones after it wait in the inbox with it.
@@ -238,6 +241,21 @@ ffprobe's end is a word on the clip only when ffprobe got to look at it. None of
 - In doubt whether a failure is the clip's or the server's, the clip is not judged. A damaged clip can make ffprobe
   speak of memory (`Cannot allocate memory`: a count in its index read as a size), and then every try ends on it.
   Nothing takes such a clip out of its batch yet.
+
+### The word that sets a clip aside is checked
+
+ffprobe names the server's disk only when its first read fails. A read that fails after that comes out as a word on
+the data (`moov atom not found`), or as an answer with a wrong length. So before a clip goes into the bin, as
+[unreadable](#an-unreadable-clip) or as [too short](#a-clip-too-short-to-keep), that word is checked:
+
+- The server reads the file whole. A disk that does not give the bytes fails the batch: `<clip>: Input/output error,
+  as the server read the file whole`.
+- ffprobe is asked a second time, with nothing kept of the first look. Two looks that say two things fail the batch:
+  `<clip>: two looks at it said two things: too short (0.2 s), then kept (600.0 s)`.
+- Either way the clip is one [the server could not look at](#a-clip-the-server-could-not-look-at): kept, not held,
+  looked at again by the retry.
+- A recording that is rebuilt is rebuilt a second time for this check.
+- A clip that is kept is not checked this way: its length is ffprobe's one answer.
 
 ## Compression
 
@@ -321,8 +339,9 @@ device's word for when the batch began, not when it arrived.
   `prepared ahead`, and its progress shows `prepared` for that clip.
 - What the clock step found of such a clip (re-timed, and by how much) is said in the batch's log too, from the
   record.
-- Whether a clip is too short is ingest's to say when it runs. A short clip that was rebuilt is rebuilt again by
-  ingest (a second's work): no rebuild is kept ahead.
+- Whether a clip is too short is ingest's to say when it runs, from its own look: that word is not taken from what
+  was prepared, as it sends a clip into the bin.
+- A short clip that was rebuilt is rebuilt again by ingest (a second's work): no rebuild is kept ahead.
 - That a clip cannot be read is never taken from what was prepared. ffprobe says so too when the server is short
   of memory or of file handles, so ingest looks at that clip itself.
 - Anything else is done by ingest as ever: a clip sent again since, one prepared with other numbers or layouts, a

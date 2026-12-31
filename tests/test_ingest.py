@@ -172,12 +172,16 @@ class _Scratch(unittest.TestCase):
         """An ffprobe of the tests' own, first on the children's PATH. For a file whose path ends in what STANDIN_FOR
         says (in self.env) it says STANDIN_SAYS after the file's path, as ffprobe says what it found, prints
         STANDIN_OUT and ends with STANDIN_EXIT (KILL: by a signal); for every other file, and with none named, it
-        is the real one."""
+        is the real one. With STANDIN_ONCE (a file's path) only until that file is there: a failure that passes."""
         bin_ = self.root / "standin"
         bin_.mkdir(exist_ok=True)
         (bin_ / tool).write_text(f"""#!/bin/sh
 for last; do :; done
 case "$last" in *"${{STANDIN_FOR:-//}}")
+    if [ -n "$STANDIN_ONCE" ]; then
+        [ -e "$STANDIN_ONCE" ] && exec {shutil.which(tool)} "$@"
+        : > "$STANDIN_ONCE"
+    fi
     [ -n "$STANDIN_SAYS" ] && echo "$last: $STANDIN_SAYS" >&2
     printf %s "$STANDIN_OUT"
     [ "$STANDIN_EXIT" = KILL ] && kill -9 $$
@@ -2409,9 +2413,12 @@ video.probe = probe""")
                 rec = db.batch("look")
                 self.assertEqual((rec["status"], rec["result"]), ("failed", None))
                 # in the pilot's words, by the clip's own name: what happened, whose trouble it is, what comes next
-                self.assertTrue(rec["error"].endswith("VID0001.mov: the server could not look at it, which says nothing of the clip: it is kept, and the "
-                                                      "next try looks again (a clip that every try ends on like this may be damaged after all)"), rec["error"])
-                self.assertIn(f"VID0001.mov: {says}; " if says else "ffprobe", rec["error"])
+                self.assertIn("VID0001.mov: the server could not look at it, which says nothing of the clip: it is kept, and the "
+                              "next try looks again (a clip that every try ends on like this may be damaged after all)", rec["error"])
+                self.assertTrue(rec["error"].startswith("Failed: ffprobe") and rec["error"].endswith(f"; VID0001.mov: {says}" if says else ""), rec["error"])
+                # what a device is told of it is the start of it, cut: what it means for the clip is said whole
+                from acroscope.ingest import drop
+                self.assertIn("VID0001.mov: " + ingest.NOT_LOOKED_AT, drop._public({"error": rec["error"] + " and more of ffprobe's own words" * 20})["error"])
                 self.assertNotIn(str(self.root), rec["error"])
                 self.assertEqual(sorted((self.data / "trash").rglob("*")) if (self.data / "trash").exists() else [], [])
                 self.assertEqual(taken.read_bytes(), clip)
@@ -2445,6 +2452,55 @@ video.probe = probe""")
         self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [],
                                                                     "broken": ["VID0001.mov"], "repaired": ["VID0002.mov"]}))
 
+    def test_a_word_that_sets_a_clip_aside_is_checked_before_it_is_acted_on(self):
+        """ffprobe names the server's trouble only when its first read fails. A read that fails after that comes out
+        as a word on the data ("moov atom not found") or as an answer with a wrong length, and a good clip went into
+        broken/ or short/ on it, its batch done and the clip said to be held. Such a word is checked first: the
+        server reads the file whole, and looks a second time. A failure that passed says another thing then, and a
+        disk that does not give the bytes says so to the server's own read. Either fails the batch, the clip kept."""
+        short = json.dumps({"streams": [{"codec_name": "mjpeg", "width": 320, "height": 240, "r_frame_rate": "90000/1"}], "format": {"duration": "0.200000"}})
+        bad_disk = """real = open
+class Bad:
+    def __init__(self, f): self.f = f
+    def __enter__(self): return self
+    def __exit__(self, *a): self.f.close()
+    def read(self, n=-1): raise OSError(5, "Input/output error")
+ingest.open = lambda p, *a, **k: Bad(real(p, *a, **k)) if str(p).endswith("/taken/VID0001.mov") else real(p, *a, **k)"""
+        self.standin()
+        for i, (case, (code, says, out, once, patch, why, trash)) in enumerate({
+                "unreadable, said once": ("1", "Invalid data found when processing input", "{}", True, "", "two looks at it said two things: cannot be read, then kept (LONG s)", "broken"),
+                "too short, said once": ("0", "", short, True, "", "two looks at it said two things: too short (0.2 s), then kept (LONG s)", "short"),
+                "unreadable every time, on a disk that does not give the bytes": ("1", "Invalid data found when processing input", "{}", False, bad_disk,
+                                                                                    "Input/output error, as the server read the file whole", "broken"),
+                "too short every time, on such a disk": ("0", "", short, False, bad_disk, "Input/output error, as the server read the file whole", "short")}.items()):
+            with self.subTest(case):
+                batch = f"sure{i}"
+                b = self.data / "inbox" / batch
+                b.mkdir(parents=True)
+                make_clip(b / "VID0001.mov")
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": batch}))
+                (b / ".done").write_text("")
+                clip, mine = (b / "VID0001.mov").read_bytes(), fingerprints.of(b / "VID0001.mov")
+                self.env.update(ACROSCOPE_DB=str(self.root / f"s{i}.db"), STANDIN_FOR="/taken/VID0001.mov", STANDIN_EXIT=code, STANDIN_SAYS=says, STANDIN_OUT=out,
+                                STANDIN_ONCE=str(self.root / f"once{i}") if once else "")
+                r = self.run_patched(batch, patch)
+                db = Db(self.root / f"s{i}.db")
+                rec = db.batch(batch)
+                self.assertEqual((r.returncode != 0, rec["status"], rec["result"]), (True, "failed", None), r.stdout + r.stderr)
+                import re
+                self.assertRegex(rec["error"], re.escape(f"VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: {why}").replace("LONG", r"13\.\d+"))
+                self.assertNotIn(str(self.root), rec["error"])
+                self.assertFalse((self.data / "trash").exists())                 # not into {trash}/, where it went
+                self.assertEqual((self.data / "originals" / ".ingest" / batch / "taken" / "VID0001.mov").read_bytes(), clip)
+                self.assertEqual((db.batch_clips(batch), db.fingerprints([mine])), ({}, {mine: "arriving"}))
+                self.env["STANDIN_FOR"] = ""                                     # the disk is well again
+                r = self.cli("ingest", batch)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                rec = Db(self.root / f"s{i}.db").batch(batch)                    # and nothing of the wrong word was kept for this try
+                self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": []}))
+                shutil.rmtree(self.data / "originals")
+                shutil.rmtree(self.data / "videos")
+
     def test_a_clip_no_try_can_look_at_holds_back_what_comes_after_it(self):
         """The price of not judging in doubt: a clip damaged so that ffprobe speaks of the server's memory (a count
         in its index read as a size no machine has) ends every try this way. The clips before it are in, it and the
@@ -2463,7 +2519,7 @@ video.probe = probe""")
             db = Db(self.root / "t.db")
             rec = db.batch("held")
             self.assertEqual((rec["status"], rec["result"]), ("failed", {"clips": ["2026-10-11_001"], "logs": []}))
-            self.assertEqual(rec["error"], "Failed: ffprobe exited 1: VID0002.mov: Cannot allocate memory; VID0002.mov: " + ingest.NOT_LOOKED_AT)
+            self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0002.mov: {ingest.NOT_LOOKED_AT}; VID0002.mov: Cannot allocate memory")
             self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "VID0003.mov", "import.json"])
             self.assertEqual(sorted(db.batch_clips("held")), ["VID0001.mov"])
             self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})    # the first is in, its batch not done: not had yet
@@ -2484,7 +2540,7 @@ video.probe = probe""")
         self.assertNotEqual(r.returncode, 0)
         rec = Db(self.root / "t.db").batch("again")
         self.assertEqual((rec["status"], rec["result"]), ("failed", None))
-        self.assertEqual(rec["error"], "Failed: ffprobe exited 1: VID0001.mov: Cannot allocate memory; VID0001.mov: " + ingest.NOT_LOOKED_AT)
+        self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: Cannot allocate memory")
         self.assertFalse((self.data / "trash").exists())
         self.env["STANDIN_FOR"] = ""
         r = self.cli("ingest", "again")
@@ -2764,6 +2820,9 @@ class RepairTest(unittest.TestCase):
                 "not allowed to read it": (1, "{}", f"{clip}: Permission denied"),
                 "the file is not there": (1, "{}", f"{clip}: No such file or directory"),
                 "a mount that went": (1, "{}", f"{clip}: Stale file handle"),
+                "a mount that does not answer": (1, "{}", f"{clip}: Connection timed out"),
+                "a mount cut off": (1, "{}", f"{clip}: Transport endpoint is not connected"),
+                "no thread to be had": (245, "", "[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable"),
                 "not a word": (1, "{}", ""),
                 "only an empty line": (1, "{}", " \n"),
                 "not to be run": (126, "", ""),
@@ -2788,6 +2847,8 @@ class RepairTest(unittest.TestCase):
                 "no index": (1, "{}", f"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n{clip}: Invalid data found when processing input"),
                 "ends too soon": (1, "{}", f"{clip}: End of file"),
                 "an index nothing can be made of": (0, json.dumps(nothing), ""),
+                "a frame rate of 1/0": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}), ""),
+                "a length that is no number": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "30/1"}], "format": {"duration": "N/A"}}), ""),
                 "the last exit below the shell's": (125, "{}", f"{clip}: Invalid data found when processing input"),
                 "the first above them": (160, "{}", f"{clip}: Invalid data found when processing input"),
                 "ffmpeg's own exit for data it cannot read": (183, "{}", f"{clip}: Invalid data found when processing input")}.items():
@@ -2797,6 +2858,49 @@ class RepairTest(unittest.TestCase):
                     video.probe(clip)
         ends(0, "", "")
         self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: it ended without an answer")
+        ends(0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}))
+        self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: no length or frame rate that is a number in it (ffprobe says 2.0 s, 1/0 a second)")
+
+    def test_what_is_kept_of_a_look_can_be_dropped_and_is_not_believed_when_it_is_cut_short(self):
+        """probe keeps its answer by the file's name, size and time. One written onto a full disk is half an answer:
+        it failed every batch that met it, in words nobody could read. It is asked again. And forget drops what is
+        kept, for the look that has to be ffprobe's own (the check before a clip is set aside, a file made anew)."""
+        clip = self.root / "c.mov"
+        make_short_clip(clip, 2)
+        kept, asked = video.cache, []
+        self.addCleanup(setattr, video, "cache", kept)
+        real = video.subprocess.run
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video.cache = lambda *parts: self.root.joinpath("cache", *parts)
+        video.subprocess.run = lambda cmd, **k: asked.append(1) or real(cmd, **k)
+        (self.root / "cache" / "probe" / self.root.name).mkdir(parents=True)
+        first = video.probe(clip)
+        self.assertEqual((first["duration"], video.probe(clip), len(asked)), (2.0, first, 1))     # kept: asked once
+        [entry] = (self.root / "cache").rglob("*.json")
+        entry.write_text(entry.read_text()[:20])
+        self.assertEqual((video.probe(clip), len(asked)), (first, 2))
+        self.assertEqual(json.loads(entry.read_text()), first)                # and kept whole again
+        entry.write_text(json.dumps(dict(first, duration=0.2)))              # an answer that was wrong
+        self.assertEqual(video.probe(clip)["duration"], 0.2)
+        video.forget(clip)
+        self.assertEqual((video.probe(clip), len(asked)), (first, 3))
+        video.forget(clip)
+        video.forget(clip)                                                    # nothing kept is nothing to drop
+
+    def test_a_file_rebuilt_anew_is_looked_at_anew(self):
+        """The rebuilt file is read back by ffprobe each time it is made: what was kept of a file made before it,
+        under its name, with its size and in the same second, is not of this one (the second look that checks a
+        clip before it is set aside rebuilds it again)."""
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        kept, real, asked = video._kept, video.subprocess.run, []
+        self.addCleanup(setattr, video, "_kept", kept)
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video._kept = lambda path, st: self.root / f"kept.{path.name}.{st.st_size}.json"      # as if all were made in one second
+        video.subprocess.run = lambda cmd, **k: asked.append(cmd[-1]) or real(cmd, **k)
+        for _ in range(3):
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertEqual(asked, [str(self.root / "out.mov")] * 3)
 
     def failed(self, do) -> video.Failed:
         with self.assertRaises(video.Failed) as e:
@@ -2814,7 +2918,8 @@ class RepairTest(unittest.TestCase):
         path = os.environ["PATH"]
         self.addCleanup(os.environ.__setitem__, "PATH", path)
         os.environ["PATH"] = f"{bin_}:{path}"
-        for case, script in {"never started": "exit 127", "killed behind a wrapper": "exit 137", "not a word": "exit 1"}.items():
+        for case, script in {"never started": "exit 127", "killed behind a wrapper": "exit 137", "not a word": "exit 1",
+                             "no thread to be had": "echo '[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable' >&2; exit 245"}.items():
             with self.subTest(case):
                 (bin_ / "ffmpeg").write_text(f"#!/bin/sh\ncat > /dev/null\n{script}\n")
                 (bin_ / "ffmpeg").chmod(0o755)

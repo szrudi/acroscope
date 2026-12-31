@@ -621,11 +621,12 @@ class TakeTest(_Clips):
         self.assertEqual(ahead["result"], {"clips": 4, "logs": [], "short": ["VID0002.mov", "VID0006.mov"], "broken": ["VID0004.mov"],
                                            "repaired": ["VID0003.mov", "VID0006.mov"]})
         self.assertEqual([len(v["reading"]) for v in ahead["clips"]], [1, 1, 0, 1])          # a re-timed clip's reading is of a file that is no more
-        # and of the work, two looks were left to ingest: at the clip that cannot be read (that word is never taken
-        # from what was prepared) and at the unfinished short one, whose rebuild is not kept ahead (a second or two)
+        # and of the work, the looks at the clips that go into the trash were left to ingest, each made twice: a
+        # word that sets a clip aside (it cannot be read, it is too short) is never taken from what was prepared,
+        # and is checked by a second look before it is acted on. The unfinished short one is rebuilt for each
         compressed, probed, clocked, rebuilt = self.at_ingest
         self.assertEqual((compressed, clocked, [p.name for p in rebuilt], [p.name for p in probed]),
-                         ([], [], ["VID0004.mov", "VID0006.mov"], ["VID0004.mov", "VID0006.mov"]))
+                         ([], [], ["VID0004.mov"] * 2 + ["VID0006.mov"] * 2, ["VID0002.mov"] * 2 + ["VID0004.mov"] * 2 + ["VID0006.mov"] * 2))
 
     def test_that_a_clip_cannot_be_read_is_never_taken_from_what_was_prepared(self):
         """ffprobe ending above 0 for the server's own reasons (no memory, no file handles, while an encode runs
@@ -802,6 +803,18 @@ class TakeTest(_Clips):
         g.write_bytes(b"")
         with mock.patch.object(drop, "file_stamp", lambda p: rec["stamp"]):
             self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", g, self.data / "out")["codec"])
+
+    def test_that_a_clip_is_too_short_is_never_taken_from_what_was_prepared(self):
+        """A look whose read of the index failed can call a ten-minute clip 0.2 s long, and ffprobe ends well with it.
+        Taken from here that word sent the good clip into the trash days later, with no ffprobe asked again; ingest
+        looks itself, and checks what it finds before a clip is set aside."""
+        f = self.put("VID0001.mov", clip("GOOD"))
+        with mock.patch.object(video, "probe", lambda path, cached_only=False: {"duration": 0.2, "codec": "mjpeg"}):
+            self.assertEqual(prepare.prepare(DEV, B, "VID0001.mov")["length"], 0.2)
+        self.assertIsNone(prepare.take(DEV, B, "VID0001.mov", f, self.data / "out"))
+        self.hand_in("VID0001.mov")
+        self.ingest()                                                       # and through ingest: kept, by its own look
+        self.assertEqual(([v["name"] for v in self.db.load("2026-10-11-park")["videos"]], sorted(self.db.short_clips(B))), (["2026-10-11_001"], []))
 
     def test_a_clip_a_higher_bar_calls_short_goes_to_the_trash_with_its_encode_left_behind(self):
         """What counts as short is ingest's to say when it runs: a clip prepared as one to keep and short by then is
