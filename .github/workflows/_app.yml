@@ -1,0 +1,104 @@
+# The companion app, built and tested: called for a pull request and for main (android.yml), and for a release
+# (release.yml), so that a release builds the app the way every pull request before it did. No secret comes here.
+# The release build comes out of Gradle unsigned, and its signing is rehearsed with a key made in the run and thrown
+# away: the same two scripts the release runs, asked for that key's certificate instead of the release key's.
+name: app
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: the commit to build (the one the caller runs on, when empty)
+        type: string
+        default: ""
+      cache:
+        description: whether Gradle may use what earlier runs cached (a release's build may not)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The two APKs, from a job that runs the JDK and Gradle on the commit and nothing else: what a release signs is
+  # made here. The tests need more (a Python with the server's dependency, ffmpeg, both fetched as the job runs), so
+  # they are a job of their own, and nothing they fetch is near the APK. Its actions are named by their commits: a
+  # tag can be moved.
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262             # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # before anything is built: an app that changed since the last release needs a higher number than that one's
+      - name: the app's versionCode, against the last release's
+        run: bash .github/scripts/app-version.sh
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3           # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      # the cache of earlier runs, for a pull request and for main. A release is built from the commit and what Gradle
+      # fetches for it, by the wrapper in the repository (its distribution is pinned by its SHA-256)
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a   # v4.4.3
+        if: inputs.cache
+      - name: a debug build and the release build
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+      # sign-apk.sh and check-apk.sh on the release build, with a throwaway key, and everything they must refuse: the
+      # debug key, another key, no key, the debug build, a debuggable one. The APK signed here is not kept
+      - name: the release build's signing, rehearsed with a throwaway key
+        working-directory: android
+        run: scripts/test-signing.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02      # v4.6.2
+        with:
+          name: acroscope-companion-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      # unsigned, so no phone installs it: what a release's `sign` job signs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02      # v4.6.2
+        with:
+          name: acroscope-companion-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # the client is tested against a real `acroscope serve`; orangebox's wheel exits 1 after installing (see the Dockerfile)
+      - run: pip install orangebox==0.5.0 || true; python -c "import orangebox"
+      # one of those tests takes a batch through the server's ingest, which looks at every clip with ffprobe: the server
+      # has ffmpeg wherever it runs (the Dockerfile installs it), the runner's image has none
+      - name: ffmpeg, as the server has it
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffprobe -hide_banner -version
+      - uses: gradle/actions/setup-gradle@v4
+        if: inputs.cache
+      - name: tests
+        working-directory: android
+        env:
+          ACROSCOPE_PYTHON: python
+        run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest
+      # the client's tests against the server skip where there is no Python: here there is one, so none may. A folder
+      # without reports fails too (a glob that matches nothing would make grep fail, and that is no pass)
+      - name: no test was skipped
+        run: |
+          reports="android/core/build/test-results/test android/app/build/test-results/testDebugUnitTest"
+          for d in $reports; do
+            ls "$d"/TEST-*.xml > /dev/null 2>&1 || { echo "no test reports in $d"; exit 1; }
+          done
+          status=0
+          grep -l 'skipped="[1-9]' $(for d in $reports; do echo "$d"/TEST-*.xml; done) || status=$?
+          if [ "$status" -ne 1 ]; then echo "a test was skipped, or the reports could not be read"; exit 1; fi

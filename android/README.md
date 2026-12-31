@@ -166,6 +166,76 @@ What it does now (0.3):
 
 Not yet: a QR code for pairing.
 
+## Installing
+
+The app is not in the Play Store. Every release of acroscope carries its APK:
+[The companion app](../docs/releases.md#the-companion-app) says how it is installed, what the phone asks on the way,
+and how to check whose key signed it.
+
+| Build | Its id | Signed with | Where it comes from |
+|---|---|---|---|
+| The release app | `org.acroscope.companion` | acroscope's release key | a release's `acroscope-companion-<version>.apk` |
+| A debug build | `org.acroscope.companion.debug` | the debug key in this folder, which anyone has | a checkout, or a pull request's run |
+
+- **The release key's certificate** has this SHA-256: `7A:D8:28:8C:AC:4C:74:C7:05:BE:13:77:A4:FC:11:5F:AA:4E:F4:8F:B0:8B:F6:95:41:E2:96:97:AE:8C:54:9F`.
+- **As `apksigner` prints it**: `7ad8288cac4c74c705be1377a4fc115faa4ef48fb08bf69541e29697ae8c549f`.
+- **The two are two apps to the phone.** They install side by side, and each has its own pairing, batches, settings
+  and log.
+- **Both are called acroscope.** The last line of the screen tells them apart: a debug build's version ends in
+  `-debug`.
+- **An update goes over the app that is there** and keeps what it holds. The phone takes it only when the same key
+  signed it and its number (`versionCode`) is not lower.
+- **The app does not look for updates.** A newer one is on the
+  [releases page](https://github.com/szrudi/acroscope/releases).
+
+## Moving from a debug build to the release app
+
+Nothing moves by itself: the phone gives one app nothing of another's. What stays behind in the debug build:
+
+| What | In the release app |
+|---|---|
+| The pairing (the server's address and this device's token) | It is paired anew, as a device of its own. |
+| The batches that wait to go up, and their copies on the phone | They go up from the debug build, before it is removed. |
+| What was collected from the card already | Not known: see below. |
+| The place, the tags and the note, the recent ones, the switches in Settings | Set again. |
+| What the phone was asked: notifications, running in the background, the card's folder, the quad on USB | Asked again. |
+| The activity log | Starts empty. Share the old one first if it is wanted. |
+
+- **A new install collects the whole card again.** The app skips a clip it remembers collecting, and a new install
+  remembers none.
+- **The server does not stop it.** It can say which clips it has ([Which clips the server has](../docs/drop.md#which-clips-the-server-has)),
+  but the app does not ask before a collect yet (#137).
+- **A clip sent again is filed again**, as one more clip of its day: the server takes a batch's clips as they come.
+- **A blackbox log sent again is kept once**: the server knows a log it holds, byte for byte.
+- **The release app frees only what it sent itself.** A clip the debug build sent stays on the card until that
+  build frees it, or until it went up a second time.
+
+So the card is emptied with the debug build first:
+
+1. In the debug build, **Upload** what is pending, and wait until the server has finished every batch: nothing is
+   left under **Waiting to go up**, and under **With the server** no batch is still worked on or failed (**Check
+   now** asks the server). A failed batch is tried again from the app that sent it (**Try again on the server**).
+2. With the card in, **Start** once more, upload that too, and then **Free the card…**: what the server has is
+   deleted from the card. What is left on it is no clip, or one the server does not have.
+3. With the quad on USB, **Erase the quad's flash** if its log went up. The release app erases only a log it saved
+   itself; a log it saves again does no harm.
+4. Install the release app ([Installing it](../docs/releases.md#installing-it)).
+5. On the server's configuration page, devices tab, pair a device under a name of its own. Paste the code into
+   the release app (Settings, **Pair**). The code's link is no help here: Android offers it to both apps, and both
+   are called acroscope.
+6. In the release app's Settings: the switches again, and with **Upload in the background** the phone's question
+   whether the app may always run in the background. Allow its notifications when the phone asks.
+7. Open the release app, plug in the card, and **Allow the card** there. Should Android ask which app to open for
+   the card, both are on its list under the same name: choose **Just once**, and go back to the release app if the
+   other one opened. The same with the quad (**Allow the quad**).
+8. With a clip on the card that the server does not have, **Start** and **Upload** in the release app show that
+   it works.
+9. Remove the debug build from the phone. Its token, its log and whatever it still held go with it.
+10. On the devices tab, revoke the device the debug build was paired as.
+
+- **After the debug build is gone** the plug's question has one acroscope on it, and **Always** opens it from then
+  on.
+
 ## Pairing
 
 On the server's configuration page, devices tab: pair a device. Open the code's link on the phone, or paste the code
@@ -203,6 +273,44 @@ stays behind, and do not run it next to the Python suite. The debug build instal
 beside a release build, and is signed with the keystore in this folder (`debug.keystore`, the standard debug
 password: it is not a secret and signs nothing else), so a build from any machine or from CI updates the one on the
 phone without losing what it holds.
+
+### The release build
+
+```
+./gradlew --no-daemon :app:assembleRelease :app:assembleDebug
+scripts/test-signing.sh
+```
+
+- **Gradle never signs it.** `:app:assembleRelease` makes `app/build/outputs/apk/release/app-release-unsigned.apk`
+  and says so. No phone installs an unsigned APK.
+- **A signing config on the release build type stops the build**: the debug key under the release app's id would
+  be an app anyone can replace.
+- **`scripts/sign-apk.sh <unsigned.apk> <signed.apk>`** signs it, with the SDK's `apksigner` and the key the
+  environment hands it: `ANDROID_KEYSTORE_BASE64` (a PKCS12 key store, base64, the key under the alias `acroscope`)
+  and `ANDROID_KEY_PASSWORD` (the store's and the key's).
+- **Without both it stops** and signs nothing. It never falls back to another key.
+- **The key store is written to a folder of its own** under the temp dir, readable by the user alone, and removed
+  when the script ends. Nothing of the key or its password is printed.
+- **`scripts/check-apk.sh <signed.apk> <a certificate's SHA-256>`** passes when the APK verifies, one key signed it
+  and that key's certificate is the one named and not the debug key's, its id is `org.acroscope.companion`, it is
+  not debuggable, its version is a plain `X.Y.Z`, and it is aligned.
+- **`scripts/test-signing.sh`** rehearses the two with a key it makes and throws away, shaped like the release key
+  (PKCS12, the alias `acroscope`, one password, RSA 4096), and tries everything the two must refuse. Every pull
+  request's run does this, so the path is known to work before a release needs it.
+- **The release key is in no checkout** and on no dev machine: [The app's signing key](../docs/releases.md#the-apps-signing-key).
+- **Not minified.** The release build is the debug build's code, not debuggable: an APK of about 28 MB.
+- **R8 would make it about 3.5 MB.** No test here runs what R8 makes of the code, and the app's own lines name an
+  exception by its class, which R8 renames.
+
+### The version
+
+`versionCode` and `versionName` are in `app/build.gradle.kts`, the app's own and not acroscope's.
+
+- **A pull request that changes the app raises both.**
+- **Since the last release `versionCode` must have risen** if anything that goes into the APK changed: all of
+  `android/` but this README, `scripts/` and the tests. `.github/scripts/app-version.sh` says so on every pull
+  request that touches the app, and again before a release is built.
+- **A phone goes by `versionCode` alone**: it refuses an APK with a lower one than the app it has.
 
 ## Tests
 

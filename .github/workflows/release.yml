@@ -1,8 +1,14 @@
 # A release, by itself: when main's tests have passed and the version (acroscope/__init__.py) is a plain X.Y.Z, newer
-# than every release, the image is smoke-tested, built for amd64 and arm64 and pushed to ghcr.io as <version> and
-# `latest`, and then the tag v<version> and the GitHub release are made, in one step and last: a build or a smoke
-# test that fails leaves no tag and no release behind, and the failed job can simply be run again. A version in the
-# making (X.Y.Z.devN) and a version that is out already release nothing. docs/releases.md has the pilot's side of it.
+# than every release, the image is smoke-tested and the companion app is built, signed with its release key and
+# checked; then the image is built for amd64 and arm64 and pushed to ghcr.io as <version> and `latest`; and then the
+# tag v<version> and the GitHub release are made, with the app's APK, in one step and last. A build, a smoke test or
+# a signing that fails leaves no image, no tag and no release behind, and the failed job can simply be run again. A
+# version in the making (X.Y.Z.devN) and a version that is out already release nothing. docs/releases.md has the
+# pilot's side of it.
+#
+# The app's key is a secret of the Actions environment `release`, which only main may use. One job is handed it,
+# `sign`: it may read the repository and nothing more, runs no build, and what it runs from outside is GitHub's own
+# actions, each at a commit. tests/test_version.py holds that to these lines.
 name: release
 
 on:
@@ -59,8 +65,71 @@ jobs:
     with:
       ref: ${{ github.event.workflow_run.head_sha }}
 
+  # The companion app as every pull request builds it: its tests, the release build, unsigned (no key comes near
+  # Gradle and what it loads), and the signing rehearsed with a throwaway key. From the commit alone: no cache.
+  app:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_app.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha }}
+      cache: false
+
+  # The one job that is handed the app's release key. It signs the APK the `app` job built with the SDK's apksigner
+  # (the runner's own), and then asks whether what came out is the release app signed with the release key: by the
+  # certificate's SHA-256, which is public and written here, so a key that was swapped in the environment signs
+  # nothing that goes out. The key store lies in a folder of its own under the runner's temp dir while apksigner
+  # reads it, and nowhere after (android/scripts/sign-apk.sh). It waits for the image's smoke test as well as for
+  # the app: the key is not used for a release that would not go out anyway.
+  sign:
+    needs: [version, smoke, app]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      apk: ${{ steps.apk.outputs.apk }}
+      sha256: ${{ steps.apk.outputs.sha256 }}
+      version: ${{ steps.apk.outputs.versionName }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262             # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093    # v4.3.0
+        with:
+          name: acroscope-companion-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - name: signed, with the key this step alone is handed
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: android/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed.apk"
+      - name: the release app, signed with the release key
+        id: apk
+        env:
+          CERTIFICATE: 7A:D8:28:8C:AC:4C:74:C7:05:BE:13:77:A4:FC:11:5F:AA:4E:F4:8F:B0:8B:F6:95:41:E2:96:97:AE:8C:54:9F
+        run: |
+          facts=$(android/scripts/check-apk.sh "$RUNNER_TEMP/signed.apk" "$CERTIFICATE")
+          echo "$facts"
+          apk="acroscope-companion-$(sed -n 's/^versionName=//p' <<< "$facts").apk"
+          mkdir "$RUNNER_TEMP/release"
+          mv "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/release/$apk"
+          { echo "$facts"; echo "apk=$apk"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02      # v4.6.2
+        with:
+          name: acroscope-companion-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  # Nothing is pushed before the app is signed and checked: an app that does not build, or a key that is not there,
+  # leaves no image behind.
   image:
-    needs: [version, smoke]
+    needs: [version, smoke, sign]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -106,9 +175,9 @@ jobs:
             GIT_SHA=${{ github.event.workflow_run.head_sha }}
 
   # Last, a job of its own (the one that may write to the repository runs no build), and one call: the release makes
-  # its tag, on the commit that was tested and built.
+  # its tag, on the commit that was tested and built, and carries the app's APK from its first moment.
   release:
-    needs: [version, image]
+    needs: [version, image, sign]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -119,19 +188,33 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      # Under GitHub's generated notes (the pull requests since the release before), or under a hand-written start
-      # when .github/release-notes/<tag>.md is there.
-      - name: the tag and the release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093    # v4.3.0
+        with:
+          name: acroscope-companion-release
+          path: ${{ runner.temp }}/release
+      # The APK is the one the `sign` job checked, by the SHA-256 that job said; that line goes beside it as a file,
+      # for whoever downloads the two. The notes: a hand-written start when .github/release-notes/<tag>.md is there,
+      # the app's line, and under them GitHub's generated ones (the pull requests since the release before). Given
+      # its files, `gh release create` makes the release as a draft, puts them up and only then brings it out with
+      # its tag: nobody sees a release without its APK, and a release is made once.
+      - name: the tag and the release, with the app's APK
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
+          APK: ${{ needs.sign.outputs.apk }}
+          SHA256: ${{ needs.sign.outputs.sha256 }}
+          APP: ${{ needs.sign.outputs.version }}
         run: |
-          options=(--repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "$TAG" --generate-notes)
+          notes="$RUNNER_TEMP/notes.md"
+          : > "$notes"
           if [ -f ".github/release-notes/$TAG.md" ]; then
-            options+=(--notes-file ".github/release-notes/$TAG.md")
+            cat ".github/release-notes/$TAG.md" > "$notes"
+            echo >> "$notes"
           fi
-          gh release create "$TAG" "${options[@]}"
-
-      # The companion app's APK is not part of a release yet: it waits for a signing key that is not the public
-      # debug one (#95). Its place is here, after the release is made: `gh release upload "$TAG" <the signed APK>`.
+          page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/docs/releases.md#the-companion-app"
+          echo "**The companion app $APP** for Android is \`$APK\` below, SHA-256 \`$SHA256\`. [Installing it, and whose key signed it]($page)." >> "$notes"
+          cd "$RUNNER_TEMP/release"
+          echo "$SHA256  $APK" > "$APK.sha256"
+          sha256sum --check "$APK.sha256"
+          gh release create "$TAG" "$APK" "$APK.sha256" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "$TAG" --generate-notes --notes-file "$notes"
