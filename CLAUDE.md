@@ -172,8 +172,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   config (the build stops on one), `android/scripts/sign-apk.sh` signs with the key the environment hands it and with
   nothing else, and `check-apk.sh` says whether what came out is the release app under the certificate named. The key
   is a secret of the Actions environment `release` (main only), handed to one job, `sign` in `release.yml`: that job
-  builds nothing, may only read, and runs GitHub's own actions at commits; `tests/test_version.py` (`SigningKeyTest`)
-  holds the workflows to that, so a change there changes the test in the same PR. Never read, ask for or look for the
+  builds nothing, may only read, runs main's own scripts and GitHub's own actions at commits; `tests/test_version.py`
+  (`SigningKeyTest`) holds that job, the job that builds the APK, the trigger and the two scripts beside the key
+  (`sign-apk.sh`, `tools.sh`, by their SHA-256) word for word, so a change there changes the test in the same PR, and
+  is read as what runs with the key. Never read, ask for or look for the
   key: `android/scripts/test-signing.sh` rehearses the path with a throwaway key, as every pull request's run does.
   `versionCode` rises with every PR that changes the app (`.github/scripts/app-version.sh` fails a run whose app
   changed since the last release under the old number).

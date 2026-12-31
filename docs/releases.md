@@ -206,6 +206,7 @@ When something fails:
 | The smoke test, or a build | Nothing: no image, no tag, no release. | The same, or run the failed job again. |
 | The app's tests or its build, or its `versionCode` did not rise | The same nothing. | Fix it on main. The next green run there releases. |
 | The app's signing, or the check of what was signed | The same nothing. | Put the key right in the environment, then run the failed job again. |
+| Anything after the signing | The signed APK among the run's files, for as long as GitHub keeps those. It is the APK the release would have carried. | Nothing. |
 | Making the release, after the image was pushed | The image under both names, no tag and no release. Should the job stop while the APK goes up, a draft of the release may be left, which only those who may write to the repository see. | Delete the draft if there is one, then run the failed job again: the tag and the release are made. |
 | A failed job run again after the version came out from a later commit | Nothing changes: the job stops at its question. | Nothing. |
 
@@ -221,10 +222,19 @@ The release key signs every APK a release carries. A phone that has the app take
 
 - **The environment is main's alone**: its rule lets only a run on main use it. A pull request's run gets no
   secret, a fork's neither.
+- **That rule keeps branches out, not what is merged.** Whatever is on main runs with the key at the next
+  release: a change to the workflows, to `android/scripts/` or to what Gradle loads is read with that in mind.
+- **A release is of a commit on main.** The workflow asks git whether the commit it was started for is on main,
+  before anything of that commit runs: a tag called `main` carries the branch's name too, and its commit is
+  whatever was pushed.
 - **One job is handed the key**, `sign` in `release.yml`. It may read the repository and nothing more.
 - **That job builds nothing.** It takes the unsigned APK the job before it built, and runs the runner's own
   `apksigner` on it (`android/scripts/sign-apk.sh`). Gradle, its plugins and the app's libraries never run beside
   the key.
+- **The scripts beside the key are main's own**, as main was when the run started: nothing of the commit being
+  released runs in that job.
+- **It signs the APK that was built**, by the SHA-256 the building job said. An artifact goes by its name, and
+  another job of the run could put another file under it.
 - **The job that builds the APK** runs the JDK and Gradle on the commit and nothing else. The app's tests, which
   fetch a Python package and ffmpeg as they run, are a job of their own.
 - **What it runs from outside** is GitHub's own actions (checkout, and the two that pass a file between jobs),
@@ -236,11 +246,27 @@ The release key signs every APK a release carries. A phone that has the app take
 - **The release carries the APK that was checked**: the job that makes the release compares it with the SHA-256
   the `sign` job said.
 - **A pull request signs with a throwaway key** made in its run, through the same two scripts
-  (`android/scripts/test-signing.sh`). That APK is not kept.
-- **`tests/test_version.py` holds the workflows to this**: which job names the environment and its secrets, what
-  that job may do and run, and what waits for it.
+  (`android/scripts/test-signing.sh`), in a job shaped like the one that signs a release: the runner's own JDK and
+  build tools. That APK is not kept.
+- **`tests/test_version.py` holds the workflows to this**, word for word where it matters: the job with the key,
+  the job that builds the APK, the trigger and the first job's conditions, and the two scripts that run beside the
+  key. A change to any of them changes the test in the same pull request.
 - **The key cannot be replaced.** An app signed with another key does not install over this one: a lost key means
   a new app, installed beside the old one or after it.
+
+Setting the environment up, once, before the first release:
+
+1. Make the environment `release` (the repository's settings, Environments) before any workflow that names it
+   runs: a run that names an environment that is not there makes it, with no rule.
+2. Under its deployment branches and tags, choose **Selected branches and tags** and add one rule: the branch
+   `main`. Not "Protected branches only", and no rule for a tag.
+3. Add the repository's owner as a required reviewer, if each release should wait for a yes.
+4. Only then add the two secrets, to the environment. The key store as one line of base64 (`base64 -w0`).
+5. Read it back: the environment's page shows the one branch rule and the two secrets' names.
+
+- **Not as the repository's secrets**: those reach every workflow on every branch, and the signing would work all
+  the same.
+- **A rule on tags** for the repository that lets nobody make a tag called `main` closes that door a second time.
 
 A release is made once. To take one back:
 
@@ -257,7 +283,7 @@ A release is made once. To take one back:
 | `_image-smoke.yml` | Called by the two around it. | Builds the image three ways (from the clone through `compose.yaml`, with the commit as a build argument, from the files alone), and runs the first from `compose.example.yaml`: it must say its version and commit, serve its pages, and have ffmpeg. |
 | `release.yml` | After `tests.yml` passed on main. | What is under [Making a release](#making-a-release). |
 | `android.yml` | A change to the app, to how it is built or to the drop. | Calls `_app.yml`. |
-| `_app.yml` | Called by the two above. | The companion app, in two jobs. One checks its `versionCode` against the last release's, makes a debug build and the release build (unsigned), and rehearses that one's signing with a throwaway key. The other runs its tests. |
+| `_app.yml` | Called by the two above. | The companion app, in three jobs. One checks its `versionCode` against the last release's and makes a debug build and the release build (unsigned). One rehearses the release build's signing with a throwaway key. One runs the app's tests. |
 
 - **The suite runs in the image's base** (`python:3.13-slim` with the Dockerfile's packages): on the Python and
   the ffmpeg a release ships, not on the runner's own.

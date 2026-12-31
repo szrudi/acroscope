@@ -36,8 +36,9 @@ fi
 if ! "$apksigner" sign --ks "$dir/key.p12" --ks-type PKCS12 --ks-key-alias acroscope \
     --ks-pass env:ANDROID_KEY_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
     --v4-signing-enabled false --out "$dir/signed.apk" "$unsigned" > "$dir/said" 2>&1; then
-  # apksigner's own words name the key store's file and can run to a stack trace: the first line says what it was
-  echo "apksigner did not sign $unsigned: $(head -n 1 "$dir/said"). Nothing is signed." >&2
+  # apksigner's own words name the key store's file and can run to a stack trace: its first line that is no
+  # warning of the JVM's says what it was
+  echo "apksigner did not sign $unsigned: $(grep -v -m 1 '^WARNING' "$dir/said"). Nothing is signed." >&2
   exit 1
 fi
 umask 022

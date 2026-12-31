@@ -295,8 +295,8 @@ scripts/test-signing.sh
   and that key's certificate is the one named and not the debug key's, its id is `org.acroscope.companion`, it is
   not debuggable, its version is a plain `X.Y.Z`, and it is aligned.
 - **`scripts/test-signing.sh`** rehearses the two with a key it makes and throws away, shaped like the release key
-  (PKCS12, the alias `acroscope`, one password, RSA 4096), and tries everything the two must refuse. Every pull
-  request's run does this, so the path is known to work before a release needs it.
+  (PKCS12, the alias `acroscope`, one password, RSA 4096), and tries everything the two must refuse. The run of
+  every pull request that touches the app does this, so the path is known to work before a release needs it.
 - **The release key is in no checkout** and on no dev machine: [The app's signing key](../docs/releases.md#the-apps-signing-key).
 - **Not minified.** The release build is the debug build's code, not debuggable: an APK of about 28 MB.
 - **R8 would make it about 3.5 MB.** No test here runs what R8 makes of the code, and the app's own lines name an

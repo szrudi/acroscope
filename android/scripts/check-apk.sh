@@ -20,12 +20,14 @@ apk=$1 want=$(plain "$2")
 no() { echo "check-apk: $*" >&2; exit 1; }
 [ -f "$apk" ] || no "no APK at $apk"
 [[ $want =~ ^[0-9a-f]{64}$ ]] || no "'$2' is no SHA-256 of a certificate: 64 hex digits, with or without colons"
-apksigner=$(build_tool apksigner) aapt2=$(build_tool aapt2) zipalign=$(build_tool zipalign)
+apksigner=$(build_tool apksigner)
+aapt2=$(build_tool aapt2)
+zipalign=$(build_tool zipalign)
 
 verified=$("$apksigner" verify --print-certs "$apk" 2>&1) || no "$apk does not verify: $(head -n 2 <<< "$verified" | tr '\n' ' ')"
 signers=$(sed -n 's/^Signer .*certificate SHA-256 digest: //p' <<< "$verified")
 [ "$(grep -c . <<< "$signers")" = 1 ] || no "one signer was expected: $(grep -c . <<< "$signers") signed $apk"
-debug=$(DEBUG_KEY_PASSWORD=android certificate_of "$here/../debug.keystore" androiddebugkey DEBUG_KEY_PASSWORD)
+debug=$(DEBUG_KEY_PASSWORD=android certificate_of "$here/../debug.keystore" androiddebugkey DEBUG_KEY_PASSWORD) || debug=
 [[ $debug =~ ^[0-9a-f]{64}$ ]] || no "the debug key's certificate could not be read, to tell it from this APK's"
 [ "$signers" != "$debug" ] || no "$apk is signed with the debug key, which is in the repository for anyone to use"
 [ "$signers" = "$want" ] || no "$apk is signed with another key: its certificate is $signers, not $want"

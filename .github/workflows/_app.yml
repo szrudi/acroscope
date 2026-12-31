@@ -15,6 +15,10 @@ on:
         description: whether Gradle may use what earlier runs cached (a release's build may not)
         type: boolean
         default: true
+    outputs:
+      unsigned:
+        description: the SHA-256 of the unsigned release APK the apk job built, for the job that signs it
+        value: ${{ jobs.apk.outputs.unsigned }}
 
 permissions:
   contents: read
@@ -22,11 +26,13 @@ permissions:
 jobs:
   # The two APKs, from a job that runs the JDK and Gradle on the commit and nothing else: what a release signs is
   # made here. The tests need more (a Python with the server's dependency, ffmpeg, both fetched as the job runs), so
-  # they are a job of their own, and nothing they fetch is near the APK. Its actions are named by their commits: a
-  # tag can be moved.
+  # they are a job of their own. Its actions are named by their commits: a tag can be moved. It says the unsigned
+  # APK's SHA-256 as its output, which no other job can change: the artifact itself goes by a name.
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      unsigned: ${{ steps.unsigned.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262             # v4.4.0
         with:
@@ -46,11 +52,9 @@ jobs:
       - name: a debug build and the release build
         working-directory: android
         run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
-      # sign-apk.sh and check-apk.sh on the release build, with a throwaway key, and everything they must refuse: the
-      # debug key, another key, no key, the debug build, a debuggable one. The APK signed here is not kept
-      - name: the release build's signing, rehearsed with a throwaway key
-        working-directory: android
-        run: scripts/test-signing.sh
+      - name: the unsigned APK's SHA-256
+        id: unsigned
+        run: echo "sha256=$(sha256sum android/app/build/outputs/apk/release/app-release-unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02      # v4.6.2
         with:
           name: acroscope-companion-debug
@@ -62,6 +66,34 @@ jobs:
           name: acroscope-companion-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+
+  # The signing, rehearsed where a release signs: a job that sets nothing up, with the runner's own JDK and build
+  # tools, on the APK as it comes back from the artifacts. sign-apk.sh and check-apk.sh with a throwaway key, and
+  # everything they must refuse: the debug key, another key, no key, the debug build, a debuggable one. The APK
+  # signed here is not kept.
+  rehearse:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262             # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093    # v4.3.0
+        with:
+          name: acroscope-companion-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093    # v4.3.0
+        with:
+          name: acroscope-companion-debug
+          path: ${{ runner.temp }}/debug
+      - name: the APK the apk job built, and no other
+        env:
+          SHA256: ${{ needs.apk.outputs.unsigned }}
+        run: echo "$SHA256  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum --check
+      - name: the release build's signing, with a throwaway key
+        run: android/scripts/test-signing.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/debug/app-debug.apk"
 
   test:
     runs-on: ubuntu-latest
