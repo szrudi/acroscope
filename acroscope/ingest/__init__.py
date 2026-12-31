@@ -33,7 +33,9 @@ A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
 its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
 ffprobe said (kept upkeep.BROKEN_DAYS), and the rest of the batch goes on. A failure that a later try may not meet
-(the disk, the encoder, ffprobe killed) still fails the batch. The batch row in the
+(the disk, the encoder, an ffprobe that did not get to look: killed, never started, the server's memory or disk in
+its words) still fails the batch, and a clip it could not look at waits on root's side for the next try: in doubt
+whether a failure is the clip's or the server's, nothing is set aside and nothing is said to be held. The batch row in the
 database carries the status, the progress and any error; a failed batch stays in inbox/ for a retry. Everything
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
@@ -68,6 +70,11 @@ ORIGINAL_DAYS = 90         # an original is kept this long after its compressed 
                            # October's into January, past December's dev time)
 SHORT_CLIP = 8.5           # seconds (Rudi's number): a clip shorter than this is the DVR started and stopped on the
                            # ground; it goes into trash/ unnumbered instead of being compressed (the trash keeps it its days)
+
+
+# what a batch's error says of a clip ffprobe did not get to look at, after ffprobe's own words (_look)
+NOT_LOOKED_AT = ("the server could not look at it, which says nothing of the clip: it is kept, and the next try looks again "
+                 "(a clip that every try ends on like this may be damaged after all)")
 
 
 def now() -> datetime:
@@ -530,18 +537,25 @@ def process_batch(batch: str, log=print) -> dict:
 def _look(clip: Path, source: str, rebuilt: Path) -> dict:
     """What a clip is, by ffprobe: {length, repair: None}; one it cannot read, rebuilt into `rebuilt` when it is a
     recording that never finished: {length, repair: how}; one that cannot be: {error: what ffprobe said and why
-    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe killed, the disk) is
-    raised, as it is no word on the clip."""
+    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe or the rebuild's ffmpeg
+    killed or never started, the server's memory, its disk: video.no_word_on_the_file) is raised, as it is no word
+    on the clip: by the clip's own name, with what it means for the clip said after the tool's own words, for
+    whoever reads the batch's error."""
     try:
-        return {"length": video.probe(clip)["duration"], "repair": None}
-    except video.Unreadable as e:
-        e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
-        said = str(e)                                             # before its lines are cut to length
         try:
-            r = repair.rebuild(clip, rebuilt)
-        except repair.NotRepairable as why:
-            return {"error": f"{said} ({why})"}
-        return {"length": r["duration"], "repair": repair.said(r)}
+            return {"length": video.probe(clip)["duration"], "repair": None}
+        except video.Unreadable as e:
+            e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
+            said = str(e)                                             # before its lines are cut to length
+            try:
+                r = repair.rebuild(clip, rebuilt)
+            except repair.NotRepairable as why:
+                return {"error": f"{said} ({why})"}
+            return {"length": r["duration"], "repair": repair.said(r)}
+    except video.Failed as e:
+        e.stderr = (e.stderr or "").replace(str(rebuilt), source).replace(str(clip), source).rstrip("\n")
+        e.stderr += f"\n{source}: {NOT_LOOKED_AT}"
+        raise
 
 
 def _encoded(use: Path, part: Path, log, pct=None, clocking=None) -> dict:

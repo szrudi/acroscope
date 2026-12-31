@@ -215,6 +215,30 @@ ffprobe said. It is kept 90 days, and the rest of the batch goes on.
 A failure a retry may not meet again (the disk, the encoder, ffprobe killed, the rebuild's write) still
 [fails the batch](#when-a-batch-fails).
 
+### A clip the server could not look at
+
+ffprobe's end is a word on the clip only when ffprobe got to look at it. None of these sets a clip aside:
+
+| ffprobe's end | What it is |
+|---|---|
+| killed by a signal | the server's memory ran out, or the server was stopped |
+| exit 126 to 159 | it never ran, or was killed behind a wrapper: the shell's and the loader's exits |
+| an exit above 0 without a word | nothing said of the file |
+| words of the server's own trouble, with any exit | its memory, its disk, its file handles, its right to read the file, a file or a mount that is gone |
+| an end as if all were well, with no answer | it looked at nothing |
+
+- The batch fails at that clip. Its error is ffprobe's words and `<clip>: the server could not look at it, which says
+  nothing of the clip: it is kept, and the next try looks again (a clip that every try ends on like this may be
+  damaged after all)`.
+- Nothing goes into the bin. The clip waits on the server's side of the batch, and the retry looks at it again.
+- The server does not say it has the clip: its [fingerprint](#a-clips-fingerprint) is answered as arriving.
+- The clips before it in the batch are in. The ones after it wait in the inbox with it.
+- The rebuild of an [unfinished recording](#an-unfinished-recording) is held to the same: its ffmpeg, and ffprobe's
+  look at the rebuilt file.
+- In doubt whether a failure is the clip's or the server's, the clip is not judged. A damaged clip can make ffprobe
+  speak of memory (`Cannot allocate memory`: a count in its index read as a size), and then every try ends on it.
+  Nothing takes such a clip out of its batch yet.
+
 ## Compression
 
 - No-signal runs of 5 s or more are cut, with 1 s of padding. Static is a flat frame that changes like noise; a flat
