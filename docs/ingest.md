@@ -28,10 +28,39 @@ A folder put into `inbox/` is a batch like one a device hands in.
 2. Copy the clips and the logs into it, and the sidecar when there is one.
 3. Write `.done` last: an empty file, or the manifest.
 
+Where the folder goes:
+
+- `inbox/` is in the data dir. With [a released image](releases.md#running-a-released-version) that is
+  `data/inbox/` beside the compose file.
+- The server makes `inbox/` only when a device hands its first batch in. Make it when it is not there.
+- A data dir that Docker made is root's, unless Docker itself runs without root: making a folder in it takes root
+  too (`sudo`).
+- A server that runs as root, as the image does, takes the files whoever owns them. What it files is root's.
+- A server that runs as another user has to own the folder: it moves the files out of it and removes it.
+- The inbox lists the batches by name, in the player the last one first. A name that begins as a device's batch
+  id does, `20261231-153000`, keeps a batch in the order it came.
+
+What counts in it:
+
+- A clip is a file whose name begins with `VID` and ends in `.mov`, `.mp4` or `.avi`.
+- A log is a file whose name ends in `.bbl`.
+- Capitals and small letters are the same in both.
+- A file under any other name is left in the folder, and nothing says so: the batch is `done` without it.
+- One whose name begins with a dot is removed with the marker instead.
+- With a manifest every size it names is checked before anything is taken: a copy cut short fails the batch. A file
+  it does not name is not checked.
+- Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time: the day the folder was last changed,
+  on the server's clock. The day flown is for [the sidecar](#the-sidecar) to say.
+
+What becomes of it:
+
 - Without `.done` the folder is listed as `arriving`, and nothing is taken out of it.
-- With a manifest every size is checked before anything is taken: a copy cut short fails the batch.
-- Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time.
-- A folder under the name of a batch that is done is taken for that batch, and waits.
+- The server looks every 20 s. The batch is `pending` until its turn, `running` with the clip it is at, and `done`
+  with its session.
+- A folder with nothing left in it goes.
+- A batch that fails is `failed` with its error, and stays until it is [tried again](#when-a-batch-fails).
+- A folder under the name of a batch that is done is taken for that batch, and waits. Under a new name it is a
+  new batch.
 - Nothing of it is [prepared before the commit](#before-the-commit): it has no commit.
 - [The inbox's rules](#the-inboxs-rules) hold for it as for every batch.
 
@@ -39,7 +68,8 @@ A folder put into `inbox/` is a batch like one a device hands in.
 
 Ingest reads every batch as anyone's, whoever put it there:
 
-- Only regular files with one name count: a link, a folder or a file with a second name fails the batch.
+- Only regular files with one name count: a link, a folder or a file with a second name (a hard link) fails the
+  batch.
 - A name is one path component, in the folder and in the manifest.
 - `.done` and the sidecar are read without following a link.
 - A file is taken by a rename, and looked at again on the server's side before anything is made of it.
@@ -62,9 +92,16 @@ a folder put there by hand.
 | `imported_at` | when the batch was made, with its offset; its day stands in for a missing `date` |
 | `host` | the machine it came from |
 
+One written by hand, for a folder put there [by hand](#by-hand):
+
+```json
+{"date": "2026-10-04", "place": "park", "tags": ["cruising"], "note": "new props"}
+```
+
 - A place or a tag that could not be a name (more than 40 characters, a comma, more than one line) is left out. The
   batch is filed all the same.
 - A field of another type than the table's is left out the same way.
+- A sidecar that is no JSON object fails the batch.
 
 ## The session a batch joins
 
@@ -451,6 +488,8 @@ What it rests on:
 ## When a batch fails
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
+- It is not tried again by itself. Once what failed is put right, **retry** on its row in the player's inbox tab
+  tries it again, and so does `acroscope ingest <batch>` on the server.
 - A retry does not import a clip or a log twice, and keeps the failure it answers (`retried`, which the inbox shows).
 - A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
   the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,
