@@ -648,13 +648,14 @@ class PlayerTest(unittest.TestCase):
                 said = page.evaluate("""async () => {
                   if (phoneQuery.matches) showMTab('inbox'); else document.querySelector('.tab[data-tab=inbox]').click();
                   await renderInbox();
-                  const e = document.querySelector('#inbox .empty');
+                  const e = document.querySelector('#inbox .empty'), r = e.getBoundingClientRect();
                   return {text: e.innerText, rows: document.querySelectorAll('#inbox .batch').length, open: $('#inboxCount').textContent,
-                          wide: e.clientWidth, fits: e.scrollWidth <= e.clientWidth, right: e.getBoundingClientRect().right, inner: innerWidth}; }""")
+                          top: r.top, bottom: r.bottom, high: innerHeight, fits: e.scrollWidth <= e.clientWidth, right: r.right, inner: innerWidth}; }""")
                 self.assertEqual(said["text"], "inbox empty: a paired device hands batches in, or a folder is put into inbox/<batch>/ with a .done marker")
                 self.assertEqual((said["rows"], said["open"]), (0, ""))
-                # shown, and then inside its tab: a line that is not on the screen has no width, and fits anything
-                self.assertTrue(0 < said["wide"] and said["fits"] and said["right"] <= said["inner"] + 0.5, said)
+                # on the screen, and then inside its tab: a line in a pane that is not shown has no size, and fits anything
+                self.assertTrue(0 <= said["top"] < said["bottom"] <= said["high"], said)
+                self.assertTrue(said["fits"] and said["right"] <= said["inner"] + 0.5, said)
 
     def stage(self, device: str, batch: str, files: dict, quiet: float = 0, sidecar: dict | None = None, lengths: str | None = None) -> None:
         """A batch as the drop stages one, {name: (bytes here, bytes declared)}: sparse files of those sizes and the
