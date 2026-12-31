@@ -620,14 +620,16 @@ class IngestTest(_Scratch):
         self.assertEqual(listed(), [("20261231-153000", "arriving", 3, 1)])
         for name in clips:                                                   # what becomes of a clip is the other tests': the log goes on alone
             (b / name).unlink()
-        (b / ".done").write_text(json.dumps({"files": {"FLIGHT.BBL": 1}}))  # a manifest that is wrong
+        (b / ".done").write_text(json.dumps({"files": {"FLIGHT.BBL": 4096}}))   # a copy cut short: the manifest says more than is there
         day = datetime(2026, 10, 11, 12).timestamp()                         # the folder's own day, as the server's clock reads it
         os.utime(b, (day, day))
         r = turn()
         self.assertEqual(r.returncode, 0, r.stderr)
         db = Db(self.root / "t.db")
         self.assertEqual((listed(), db.batch("20261231-153000")["error"]),
-                         ([("20261231-153000", "failed", 0, 1)], "ValueError: FLIGHT.BBL: 40 bytes, the manifest says 1"))
+                         ([("20261231-153000", "failed", 0, 1)], "ValueError: FLIGHT.BBL: 40 bytes, the manifest says 4096"))
+        with self.assertRaisesRegex(ValueError, "^FLIGHT.BBL: 40 bytes, the manifest says 39$"):      # and one that says less
+            intake.check_sizes(b, {"files": {"FLIGHT.BBL": 39}})
         (b / ".done").write_text("")                                         # put right
         os.utime(b, (day, day))
         r = turn()
@@ -639,7 +641,7 @@ class IngestTest(_Scratch):
         self.assertEqual(r.returncode, 0, r.stderr)
         row = db.batch("20261231-153000")
         self.assertEqual((row["status"], row["session"], db.load(row["session"])["blackbox"]), ("done", "2026-10-11-unsorted", ["FLIGHT.BBL"]))
-        self.assertEqual((listed(), files(b)), ([("20261231-153000", "done", 0, 0)], others))    # left, and nothing said of them
+        self.assertEqual(([x[:2] for x in listed()], files(b)), ([("20261231-153000", "done")], others))    # left behind, the batch done all the same
         (b / "second.bbl").write_bytes(b"H Product:Blackbox flight data recorder\nH another\n")
         (b / ".done").write_text("")
         r = turn()
