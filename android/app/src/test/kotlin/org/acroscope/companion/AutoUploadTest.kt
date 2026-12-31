@@ -660,6 +660,39 @@ class AutoUploadTest {
         assertEquals(listOf("follow"), w.runner.ran)                             // no third job: this one was held
     }
 
+    @Test
+    fun `held at its first look and no longer at a later one, the upload by itself still sees it and starts itself anew`() {
+        val id = pending()
+        assertEquals(Result.retry(), heldUp<AutoUploadWorker> {
+            if (w.looks.get() > 0) w.held = false                                // given back after the job has looked once
+            logged().any { it.endsWith(NOT_HELD) }
+        })
+        assertTrue(w.looks.get() >= 2, w.looks.get().toString())                 // seen at a later look, not at the first
+        assertEquals(listOf("auto anew"), w.runner.ran)
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+    }
+
+    @Test
+    fun `in the foreground from its start in the background, a run does not ask again when the screen comes`() {
+        val id = pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way, in the foreground
+            w.session.watched.value = true                                       // the pilot opens the app
+            Thread.sleep(300)                                                    // time for a second ask from beside the run
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { run.await() })
+        assertEquals(1, phone.asked.size)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
     // WorkManager may start a job in the app a moment before the phone's own job for it is there, and the one it gives
     // back it gives back a moment after the start: what the phone says at a job's start is not yet so.
     @Test
@@ -728,6 +761,41 @@ class AutoUploadTest {
         assertTrue(heldByThePhone())
         app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE)
         assertTrue(heldByThePhone())
+        app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_TOP_SLEEPING)  // the app open, the phone asleep
+        assertTrue(heldByThePhone())
+        app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CANT_SAVE_STATE)   // the last below "kept for later"
+        assertTrue(heldByThePhone())
+        app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE)
+        assertFalse(heldByThePhone())
+    }
+
+    // What a job asks of the phone is handed to it by the app itself, in one line: without it every other test here is
+    // green, and a job in an app the phone holds for nothing runs on until the phone stops the app.
+    @Test
+    fun `the app as the phone starts it hands the jobs its own looks at the phone`() {
+        (context as App).graph = null                                            // no stand-in: the app's own, built at the first use
+        val g = context.graph!!
+        val phone = shadowOf(context.getSystemService(android.app.ActivityManager::class.java))
+        fun app(importance: Int) = phone.setProcesses(listOf(android.app.ActivityManager.RunningAppProcessInfo().also {
+            it.pid = android.os.Process.myPid()
+            it.importance = importance
+        }))
+        val jobs = android.app.ActivityManager.RunningServiceInfo().also {
+            it.service = android.content.ComponentName(context.packageName, "androidx.work.impl.foreground.SystemForegroundService")
+            it.foreground = true
+        }
+        app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+        phone.setServices(listOf(jobs))
+        assertFalse(g.held())                                                    // each look is its own: kept for later,
+        assertTrue(g.foreground())                                               // whatever is said of the jobs' service
+        app(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE)
+        phone.setServices(emptyList())
+        assertTrue(g.held())
+        assertFalse(g.foreground())
+        assertFalse(g.background())
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(context.packageName, true)
+        assertTrue(g.background())                                               // asked each time: the pilot changes it in the phone's settings
+        assertTrue(g.runner is WorkRunner)
     }
 
     @Test
@@ -752,6 +820,10 @@ class AutoUploadTest {
         assertEquals(Result.success(), ended { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(phone).build().doWork() })
         assertEquals(1, phone.asked.size)
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)             // the pilot pressed it: it is not put off
+        pending2()
+        val next = Phone()                                                       // would let it in: the refusal is kept for the upload by itself too
+        assertEquals(Result.success(), auto(next))
+        assertEquals(emptyList<ForegroundInfo>(), next.asked.toList())
     }
 
     @Test
@@ -941,7 +1013,7 @@ class AutoUploadTest {
         val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
         try {
             until { w.drop.calls.isNotEmpty() }
-            Thread.sleep(1300)                                                   // past the second its notification is brought up to date in
+            Thread.sleep(3300)                                                   // past the three seconds its notification is brought up to date in
             assertEquals(emptyList(), notes())
             w.session.watched.value = true                                       // the screen comes before the run has a line of its own
             until { phone.asked.size == 1 }

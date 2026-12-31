@@ -11,6 +11,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -69,6 +70,14 @@ class MainActivityTest {
         w.background = true
         Robolectric.buildActivity(MainActivity::class.java).setup()
         until { w.session.background.value }
+    }
+
+    @Test
+    fun `opening the app lifts a refusal of the foreground that was kept`() {
+        w.store.update { it.copy(foregroundRefused = true) }                   // as a job left it, the app closed since
+        Robolectric.buildActivity(MainActivity::class.java).setup()
+        assertFalse(w.store.now.foregroundRefused)
+        assertTrue(w.session.watched.value)
     }
 
     @Test
