@@ -25,8 +25,11 @@ aapt2=$(build_tool aapt2)
 zipalign=$(build_tool zipalign)
 
 verified=$("$apksigner" verify --print-certs "$apk" 2>&1) || no "$apk does not verify: $(head -n 2 <<< "$verified" | tr '\n' ' ')"
-signers=$(sed -n 's/^Signer .*certificate SHA-256 digest: //p' <<< "$verified")
-[ "$(grep -c . <<< "$signers")" = 1 ] || no "one signer was expected: $(grep -c . <<< "$signers") signed $apk"
+# Each signer's certificate is in a line that ends "certificate SHA-256 digest: <64 hex digits>". How the line begins
+# differs between apksigner's versions ("Signer #1", "V2 Signer:"), and a newer one says a signer once for each
+# signature scheme: so every certificate it names, each counted once.
+signers=$({ grep -o 'certificate SHA-256 digest: [0-9a-f]\{64\}$' <<< "$verified" || true; } | sed 's/.*: //' | sort -u)
+[ "$(grep -c . <<< "$signers")" = 1 ] || no "one signer was expected: $(grep -c . <<< "$signers") signed $apk (apksigner said: $(head -n 3 <<< "$verified" | tr '\n' ' '))"
 debug=$(DEBUG_KEY_PASSWORD=android certificate_of "$here/../debug.keystore" androiddebugkey DEBUG_KEY_PASSWORD) || debug=
 [[ $debug =~ ^[0-9a-f]{64}$ ]] || no "the debug key's certificate could not be read, to tell it from this APK's"
 [ "$signers" != "$debug" ] || no "$apk is signed with the debug key, which is in the repository for anyone to use"

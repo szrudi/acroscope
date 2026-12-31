@@ -386,7 +386,7 @@ class SigningKeyTest(unittest.TestCase):
         "_app.yml, the job apk": "6d74f3c2055b9d66aa49ad721e94e5661462f50b993855ed5bec23a95f32b905",
         "android/scripts/sign-apk.sh": "623be46288838e3e828df5e08a8cec5e87a69e48521bc08ed3e4adc732d0bc81",
         "android/scripts/tools.sh": "ffba66134a702274006058f64a119bc2afefb3d4ab292632e4dc9f98d10aae07",
-        "android/scripts/check-apk.sh": "1b7a164139aa3d72da64c8418d84f7d50969ea4cc397424362f29702663c2561",
+        "android/scripts/check-apk.sh": "cd2670890ef1fae5fe1f291c551af1f0f804c676983922fd277bf0a9a0d0355a",
     }
 
     def test_what_runs_with_the_key_is_as_it_was_read(self):

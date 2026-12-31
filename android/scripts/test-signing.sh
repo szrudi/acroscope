@@ -103,15 +103,22 @@ fails "the release build signed with two keys, the right one among them" "one si
   --v4-signing-enabled false --out "$work/debug-build.apk" "$debug_apk" > /dev/null 2>&1
 fails "the debug build signed with the right key" "its id is" "$here/check-apk.sh" "$work/debug-build.apk" "$certificate"
 
-# one fact wrong at a time: the SDK's tools with an aapt2 that reads the signed APK and changes one thing it says
+# one fact wrong at a time: the SDK's tools with an aapt2 and an apksigner that read the signed APK and change one
+# thing they say
 mkdir -p "$work/sdk/build-tools/1"
-for tool in apksigner zipalign; do
-  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(build_tool $tool)" > "$work/sdk/build-tools/1/$tool"
-done
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$zipalign" > "$work/sdk/build-tools/1/zipalign"
 printf '#!/bin/sh\n"%s" "$@" | sed "$SAID_OTHERWISE"\n' "$aapt2" > "$work/sdk/build-tools/1/aapt2"
+printf '#!/bin/sh\nsaid=$("%s" "$@" 2>&1); code=$?\nprintf "%%s\\n" "$said" | sed "$SIGNERS_SAID_OTHERWISE"\nexit $code\n' "$apksigner" > "$work/sdk/build-tools/1/apksigner"
 chmod +x "$work/sdk/build-tools/1/"*
-otherwise() { SAID_OTHERWISE=$1 ANDROID_HOME=$work/sdk "$here/check-apk.sh" "$work/signed.apk" "$certificate"; }
+otherwise() { SAID_OTHERWISE=$1 SIGNERS_SAID_OTHERWISE=${2:-} ANDROID_HOME=$work/sdk "$here/check-apk.sh" "$work/signed.apk" "$certificate"; }
 passes "(the stand-in tools, with nothing changed, pass)" otherwise ''
+# apksigner's versions name a signer in two ways: the build tools up to 36 as "Signer #1 certificate …", those from
+# 37 on as "V2 Signer: certificate …", once for each signature scheme. Whichever this machine has, both are read.
+digest='certificate SHA-256 digest: '
+passes "a signer named as the older apksigner names one" otherwise '' "s/^.*$digest/Signer #1 $digest/"
+passes "a signer named as the newer one does, once for each signature scheme" otherwise '' "s/^.*\($digest.*\)$/V2 Signer: \1\nV3 Signer: \1/"
+fails "a second certificate among the signers" "one signer was expected: 2" otherwise '' "\$a V3 Signer: $digest$another"
+fails "no certificate among what apksigner says" "one signer was expected: 0" otherwise '' "/$digest/d"
 fails "the debug build's id" "its id is" otherwise "s/^package: name='org.acroscope.companion'/package: name='org.acroscope.companion.debug'/"
 fails "another app's id" "its id is" otherwise "s/^package: name='org.acroscope.companion'/package: name='org.acroscope.companionx'/"
 fails "a debuggable build" "debuggable" otherwise '$a application-debuggable'
