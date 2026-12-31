@@ -168,6 +168,30 @@ class _Scratch(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=self.env, capture_output=True, text=True)
 
+    def standin(self, tool: str = "ffprobe") -> None:
+        """An ffprobe of the tests' own, first on the children's PATH. For a file whose path ends in what STANDIN_FOR
+        says (in self.env) it says STANDIN_SAYS after the file's path, as ffprobe says what it found, prints
+        STANDIN_OUT and ends with STANDIN_EXIT (KILL: by a signal); for every other file, and with none named, it
+        is the real one. With STANDIN_ONCE (a file's path) only until that file is there: a failure that passes."""
+        bin_ = self.root / "standin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / tool).write_text(f"""#!/bin/sh
+for last; do :; done
+case "$last" in *"${{STANDIN_FOR:-//}}")
+    if [ -n "$STANDIN_ONCE" ]; then
+        [ -e "$STANDIN_ONCE" ] && exec {shutil.which(tool)} "$@"
+        : > "$STANDIN_ONCE"
+    fi
+    [ -n "$STANDIN_SAYS" ] && echo "$last: $STANDIN_SAYS" >&2
+    printf %s "$STANDIN_OUT"
+    [ "$STANDIN_EXIT" = KILL ] && kill -9 $$
+    exit "${{STANDIN_EXIT:-0}}"
+esac
+exec {shutil.which(tool)} "$@"
+""")
+        (bin_ / tool).chmod(0o755)
+        self.env["PATH"] = f"{bin_}:{self.env['PATH']}"
+
 
 def clip_lengths(path: Path) -> dict:
     """What ffprobe counts in a clip: its length in seconds, the picture's frames and the sound's samples (PCM)."""
@@ -274,6 +298,42 @@ class IngestTest(_Scratch):
         today = f"acroscope-{datetime.now(timezone.utc):%Y-%m-%d}.db"
         self.assertEqual(Path(json.loads(r.stdout)["backup"]).name, today)
         self.assertEqual(sorted(p.name for p in state.iterdir()), [*old[3:], today])
+
+    def test_housekeeping_goes_on_past_a_step_that_fails(self):
+        """The night's run is a row of steps, and one that failed took every step after it down with it: the note of
+        the fingerprints is the first, the backup of the database nearly the last. Each step that fails is said, in
+        the result and on stderr, and the rest still run; the run ends 1, so whoever started it hears."""
+        S = "2026-10-11-x"
+        db = Db(self.root / "t.db")
+        # a note of a clip in the trash that the fingerprints' step cannot read (no path has a NUL in it)
+        db.set_batch("old", status="done")
+        db.add_batch_clip("old", "VID0009.mov", "", S, trash="trash/2026-10-11/x\0y/short/VID0009.mov", length=2.0)
+        # an original past its date that will not go: a folder where the file should be, which no unlink takes
+        db.upsert_video(S, "c1.mp4", 12.0, "h264", name="2026-10-11_001")
+        db.set_video_fields(S, "c1.mp4", original=f"originals/{S}/c1.mov", original_until="2000-01-01T00:00:00+00:00")
+        db.note_fingerprint("", "c1.mp4", "a" * 64)
+        (self.data / "originals" / S / "c1.mov").mkdir(parents=True)
+        week_old = self.data / "trash" / "2026-01-01" / S
+        week_old.mkdir(parents=True)
+        (week_old / "c0.mp4").write_bytes(b"x")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(sorted(out["failed"]), ["fingerprints_noted", "originals_removed"])
+        self.assertIn("null", out["failed"]["fingerprints_noted"])
+        self.assertRegex(out["failed"]["originals_removed"], "^(IsADirectory|Permission)Error: ")     # Linux's word, and the BSDs'
+        for step in out["failed"]:                                           # no result of a step that had none
+            self.assertNotIn(step, out)
+            self.assertIn(f"housekeeping: {step}: {out['failed'][step]}", r.stderr)
+        self.assertEqual(out["trash_emptied"], ["2026-01-01"])               # the steps after them ran
+        self.assertFalse(week_old.exists())
+        self.assertEqual([p.name for p in (self.data / "state").iterdir()], [Path(out["backup"]).name])
+        self.assertEqual(out["staged_dropped"], [])
+        # a night with nothing wrong says no such thing, and ends well
+        shutil.rmtree(self.data / "originals" / S)
+        db.c.execute("DELETE FROM batch_clips WHERE batch = 'old'")
+        r = self.cli("housekeeping")
+        self.assertEqual((r.returncode, "failed" in json.loads(r.stdout)), (0, False), r.stderr)
 
     def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
         """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
@@ -1187,6 +1247,69 @@ db.Db.add_batch_clip = add"""
         r = self.cli("ingest", "late")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_consistent(self.root / "t.db", "late", 2)
+
+    def test_a_batch_whose_last_write_failed_is_finished_by_the_retry(self):
+        """The database refuses the batch's last write, the one that says done ("database is locked"). Its folder
+        had left the inbox by then: failed, tried again and pending, with no folder for a run to take up, the batch
+        stayed pending and its clips on their way for good. Done is said while the folder and its marker are still
+        there: a write that fails leaves both, and the retry finds a batch with nothing left to take and says it."""
+        b = self.two_clip_batch("last")
+        mine = fingerprints.of(b / "VID0001.mov")
+        r = self.run_patched("last", """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    if fields.get("status") == "done":
+        raise sqlite3.OperationalError("database is locked")
+    return real(self, batch, **fields)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0""")
+        self.assertIn("database is locked", r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("failed", "OperationalError: database is locked"))
+        self.assertEqual(sorted(p.name for p in b.iterdir()), [".done"])     # its clips are in; what a run looks for is still there
+        self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})
+        self.assertTrue(db.retry_batch("last"))                              # the player's retry, a device's
+        r = self.cli("ingest")                                               # and the server's turn takes it up: every pending batch
+        self.assertEqual((r.returncode, json.loads(r.stdout or "{}").get("batch")), (0, "last"), r.stdout + r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("done", None))
+        self.assertEqual(db.fingerprints([mine]), {mine: "have"})
+        self.assert_consistent(self.root / "t.db", "last", 2)
+
+    def test_a_done_batch_stays_done_whatever_becomes_of_its_folder(self):
+        """Once done is said, what is left of the batch in the inbox is only cleared away: a folder that cannot be
+        cleared is said in the log and changes nothing, and a run that stops right after it said done leaves a done
+        batch that no run takes up again."""
+        for i, (case, patch) in enumerate({
+                "the folder cannot be cleared": """real = ingest.intake.batch_entries
+def entries(d):
+    if not any(f.name.lower().endswith(".mov") for f in d.iterdir()):
+        raise OSError(30, "Read-only file system", str(d))
+    return real(d)
+ingest.intake.batch_entries = entries
+ingest._cli = lambda *a: 0""",
+                "the run stops as soon as it has said done": """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    real(self, batch, **fields)
+    if fields.get("status") == "done":
+        os._exit(9)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0"""}.items()):
+            with self.subTest(case):
+                batch = f"left{i}"
+                shutil.rmtree(self.data / "inbox", ignore_errors=True)       # the case before left its folder, as it should
+                b = self.two_clip_batch(batch)
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": f"left {i}"}))
+                self.env["ACROSCOPE_DB"] = str(self.root / f"l{i}.db")
+                shutil.rmtree(self.data / "originals", ignore_errors=True)
+                r = self.run_patched(batch, patch)
+                self.assertEqual(r.returncode, 9 if i else 0, r.stderr)
+                db = Db(self.root / f"l{i}.db")
+                self.assertEqual((db.batch(batch)["status"], db.batch(batch)["error"]), ("done", None))
+                self.assertEqual(len(db.load(f"2026-10-11-left-{i}")["videos"]), 2)
+                self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "import.json"])
+                if not i:
+                    self.assertIn(f"{batch}: done; its folder in the inbox could not be cleared (OSError: [Errno 30] Read-only file system", r.stdout)
+                self.assertEqual(self.cli("ingest").stdout.strip(), "nothing to ingest")
 
     def test_retry_with_a_manifest(self):
         """The first clip went in, the second was bad; the laptop pushes a good second clip and a new manifest. The
@@ -2259,6 +2382,172 @@ video.probe = probe""")
         self.assertEqual(Db(self.root / "t.db").batch("pass")["result"],
                          {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [], "repaired": ["VID0002.mov"]})
 
+    def test_a_clip_ffprobe_could_not_look_at_stays_in_its_batch(self):
+        """ffprobe ends above 0 for the server's own reasons too (no memory, a disk that gives an error, an ffprobe
+        that never started), and a good clip was set aside as unreadable for it: its batch done, the server said to
+        have the clip, the trash letting it go 90 days on. Such an end says nothing of the clip. The batch fails and
+        says so by the clip's name, nothing is set aside, the clip waits on the server's side of the batch and is
+        on its way, not had; the try that finds ffprobe well brings it in."""
+        b = self.data / "inbox" / "look"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "look"}))
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        clip, mine = (b / "VID0001.mov").read_bytes(), fingerprints.of(b / "VID0001.mov")
+        taken = self.data / "originals" / ".ingest" / "look" / "taken" / "VID0001.mov"
+        self.standin()
+        ends = {"no memory": ("1", "Cannot allocate memory", "{}"),
+                "a disk that gives an error": ("1", "Input/output error", "{}"),
+                "an error said, and an end as if all were well": ("0", "Input/output error", '{"streams": [], "format": {}}'),
+                "never started": ("127", "", ""),
+                "killed behind a wrapper": ("137", "", ""),
+                "an end above 0 without a word": ("1", "", "{}"),
+                "killed": ("KILL", "", ""),
+                "an end that looks well with nothing said at all": ("0", "", "")}
+        for case, (code, says, out) in ends.items():
+            with self.subTest(case):
+                self.env.update(STANDIN_FOR="VID0001.mov", STANDIN_EXIT=code, STANDIN_SAYS=says, STANDIN_OUT=out)
+                r = self.cli("ingest", "look")
+                self.assertNotEqual(r.returncode, 0)
+                db = Db(self.root / "t.db")
+                rec = db.batch("look")
+                self.assertEqual((rec["status"], rec["result"]), ("failed", None))
+                # in the pilot's words, by the clip's own name: what happened, whose trouble it is, what comes next
+                self.assertIn("VID0001.mov: the server could not look at it, which says nothing of the clip: it is kept, and the "
+                              "next try looks again (a clip that every try ends on like this may be damaged after all)", rec["error"])
+                self.assertTrue(rec["error"].startswith("Failed: ffprobe") and rec["error"].endswith(f"; VID0001.mov: {says}" if says else ""), rec["error"])
+                # what a device is told of it is the start of it, cut: what it means for the clip is said whole
+                from acroscope.ingest import drop
+                self.assertIn("VID0001.mov: " + ingest.NOT_LOOKED_AT, drop._public({"error": rec["error"] + " and more of ffprobe's own words" * 20})["error"])
+                self.assertNotIn(str(self.root), rec["error"])
+                self.assertEqual(sorted((self.data / "trash").rglob("*")) if (self.data / "trash").exists() else [], [])
+                self.assertEqual(taken.read_bytes(), clip)
+                self.assertEqual((db.batch_clips("look"), db.fingerprints([mine])), ({}, {mine: "arriving"}))
+        self.env["STANDIN_FOR"] = ""
+        r = self.cli("ingest", "look")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("look")["status"], db.batch("look")["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": []}))
+        [v] = db.load("2026-10-11-look")["videos"]
+        self.assertEqual((self.data / v["original"]).read_bytes(), clip)
+        self.assertEqual(db.fingerprints([mine]), {mine: "have"})
+        self.assertFalse((self.data / "trash").exists())
+
+    def test_a_clip_ffprobe_cannot_read_is_still_set_aside_and_an_unfinished_one_rebuilt(self):
+        """What ffprobe says of the clip itself stands, through the same stand-in: a file that is no video goes into
+        broken/, a recording that never finished is rebuilt, the good clip beside them comes in, the batch is done."""
+        b = self.data / "inbox" / "kinds"
+        b.mkdir(parents=True)
+        (b / "VID0001.mov").write_text("not a video")
+        make_unfinished(b / "VID0002.mov", 10)
+        make_clip(b / "VID0003.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "kinds"}))
+        (b / ".done").write_text("")
+        self.standin()
+        # ffprobe's own words for a file with no index, by the stand-in: the end a damaged clip gets
+        self.env.update(STANDIN_FOR="VID0001.mov", STANDIN_EXIT="1", STANDIN_SAYS="Invalid data found when processing input", STANDIN_OUT="{}")
+        r = self.cli("ingest", "kinds")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = Db(self.root / "t.db").batch("kinds")
+        self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [],
+                                                                    "broken": ["VID0001.mov"], "repaired": ["VID0002.mov"]}))
+
+    def test_a_word_that_sets_a_clip_aside_is_checked_before_it_is_acted_on(self):
+        """ffprobe names the server's trouble only when its first read fails. A read that fails after that comes out
+        as a word on the data ("moov atom not found") or as an answer with a wrong length, and a good clip went into
+        broken/ or short/ on it, its batch done and the clip said to be held. Such a word is checked first: the
+        server reads the file whole, and looks a second time. A failure that passed says another thing then, and a
+        disk that does not give the bytes says so to the server's own read. Either fails the batch, the clip kept."""
+        short = json.dumps({"streams": [{"codec_name": "mjpeg", "width": 320, "height": 240, "r_frame_rate": "90000/1"}], "format": {"duration": "0.200000"}})
+        bad_disk = """real = open
+class Bad:
+    def __init__(self, f): self.f = f
+    def __enter__(self): return self
+    def __exit__(self, *a): self.f.close()
+    def read(self, n=-1): raise OSError(5, "Input/output error")
+ingest.open = lambda p, *a, **k: Bad(real(p, *a, **k)) if str(p).endswith("/taken/VID0001.mov") else real(p, *a, **k)"""
+        self.standin()
+        for i, (case, (code, says, out, once, patch, why, trash)) in enumerate({
+                "unreadable, said once": ("1", "Invalid data found when processing input", "{}", True, "", "two looks at it said two things: cannot be read, then kept (LONG s)", "broken"),
+                "too short, said once": ("0", "", short, True, "", "two looks at it said two things: too short (0.2 s), then kept (LONG s)", "short"),
+                "unreadable every time, on a disk that does not give the bytes": ("1", "Invalid data found when processing input", "{}", False, bad_disk,
+                                                                                    "Input/output error, as the server read the file whole", "broken"),
+                "too short every time, on such a disk": ("0", "", short, False, bad_disk, "Input/output error, as the server read the file whole", "short")}.items()):
+            with self.subTest(case):
+                batch = f"sure{i}"
+                b = self.data / "inbox" / batch
+                b.mkdir(parents=True)
+                make_clip(b / "VID0001.mov")
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": batch}))
+                (b / ".done").write_text("")
+                clip, mine = (b / "VID0001.mov").read_bytes(), fingerprints.of(b / "VID0001.mov")
+                self.env.update(ACROSCOPE_DB=str(self.root / f"s{i}.db"), STANDIN_FOR="/taken/VID0001.mov", STANDIN_EXIT=code, STANDIN_SAYS=says, STANDIN_OUT=out,
+                                STANDIN_ONCE=str(self.root / f"once{i}") if once else "")
+                r = self.run_patched(batch, patch)
+                db = Db(self.root / f"s{i}.db")
+                rec = db.batch(batch)
+                self.assertEqual((r.returncode != 0, rec["status"], rec["result"]), (True, "failed", None), r.stdout + r.stderr)
+                import re
+                self.assertRegex(rec["error"], re.escape(f"VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: {why}").replace("LONG", r"13\.\d+"))
+                self.assertNotIn(str(self.root), rec["error"])
+                self.assertFalse((self.data / "trash").exists())                 # not into {trash}/, where it went
+                self.assertEqual((self.data / "originals" / ".ingest" / batch / "taken" / "VID0001.mov").read_bytes(), clip)
+                self.assertEqual((db.batch_clips(batch), db.fingerprints([mine])), ({}, {mine: "arriving"}))
+                self.env["STANDIN_FOR"] = ""                                     # the disk is well again
+                r = self.cli("ingest", batch)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                rec = Db(self.root / f"s{i}.db").batch(batch)                    # and nothing of the wrong word was kept for this try
+                self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": []}))
+                shutil.rmtree(self.data / "originals")
+                shutil.rmtree(self.data / "videos")
+
+    def test_a_clip_no_try_can_look_at_holds_back_what_comes_after_it(self):
+        """The price of not judging in doubt: a clip damaged so that ffprobe speaks of the server's memory (a count
+        in its index read as a size no machine has) ends every try this way. The clips before it are in, it and the
+        ones after it wait, the batch stays failed and says which clip, and nothing is called held that is not."""
+        b = self.data / "inbox" / "held"
+        b.mkdir(parents=True)
+        for n in (1, 2, 3):
+            make_clip(b / f"VID000{n}.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "held"}))
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        mine = fingerprints.of(b / "VID0001.mov")                            # the three are one recording, copied
+        self.standin()
+        self.env.update(STANDIN_FOR="VID0002.mov", STANDIN_EXIT="1", STANDIN_SAYS="Cannot allocate memory", STANDIN_OUT="{}")
+        for _ in range(2):
+            self.assertNotEqual(self.cli("ingest", "held").returncode, 0)
+            db = Db(self.root / "t.db")
+            rec = db.batch("held")
+            self.assertEqual((rec["status"], rec["result"]), ("failed", {"clips": ["2026-10-11_001"], "logs": []}))
+            self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0002.mov: {ingest.NOT_LOOKED_AT}; VID0002.mov: Cannot allocate memory")
+            self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "VID0003.mov", "import.json"])
+            self.assertEqual(sorted(db.batch_clips("held")), ["VID0001.mov"])
+            self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})    # the first is in, its batch not done: not had yet
+        self.assertFalse((self.data / "trash").exists())
+
+    def test_an_unfinished_recording_ffprobe_could_not_check_rebuilt_is_no_broken_clip(self):
+        """A recording that never finished is rebuilt, and the rebuilt file read back by ffprobe. When that look fails
+        for the server's reasons the recording was set aside ("ffprobe cannot read it rebuilt"), the only copy of a
+        flight among what nobody looks at. It fails the batch like the first look does, and the retry rebuilds it."""
+        b = self.data / "inbox" / "again"
+        b.mkdir(parents=True)
+        make_unfinished(b / "VID0001.mov", 10)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "again"}))
+        (b / ".done").write_text("")
+        self.standin()
+        self.env.update(STANDIN_FOR="/repaired/VID0001.mov", STANDIN_EXIT="1", STANDIN_SAYS="Cannot allocate memory", STANDIN_OUT="{}")
+        r = self.cli("ingest", "again")
+        self.assertNotEqual(r.returncode, 0)
+        rec = Db(self.root / "t.db").batch("again")
+        self.assertEqual((rec["status"], rec["result"]), ("failed", None))
+        self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: Cannot allocate memory")
+        self.assertFalse((self.data / "trash").exists())
+        self.env["STANDIN_FOR"] = ""
+        r = self.cli("ingest", "again")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = Db(self.root / "t.db").batch("again")
+        self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": [], "repaired": ["VID0001.mov"]}))
+
     def test_a_long_named_unreadable_clip_is_noted_without_the_servers_folders(self):
         """ffprobe's lines are cut to a length before they are noted: the clip's path is replaced by its name before
         that, so a long name leaves none of the server's folders in the note."""
@@ -2506,6 +2795,140 @@ class RepairTest(unittest.TestCase):
         self.assertNotIn("exited 0", str(e.exception))
         self.assertTrue(video.server_side("[out#0/mov] Error writing trailer: No space left on device"))
         self.assertFalse(video.server_side("[mov @ 0x1] dimensions not set; Could not write header"))
+
+
+    def test_an_end_that_says_nothing_of_the_file(self):
+        """ffprobe's end is a word on the file only when it looked at it. Killed, never started (the shell's and the
+        loader's exits, 126 to 159), an end above 0 without a word, words that name the server's own trouble (its
+        memory, its disk, its file handles, a mount that went), or an end as if all were well with no answer in it:
+        each is a failure, never an unreadable file. Its own words on what is in the file make it unreadable, with
+        whatever exit of its own: ffmpeg's are an error's number cut to a byte."""
+        clip = self.root / "c.mov"
+        clip.write_bytes(b"x")
+        real, kept = video.subprocess.run, video.cache
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        self.addCleanup(setattr, video, "cache", kept)
+        video.cache = lambda *parts: self.root.joinpath("cache", *parts)     # what a look keeps, where the test sees it
+
+        def ends(code: int, out: str = "{}", said: str = ""):
+            video.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, code, out, said)
+        nothing = {"streams": [], "format": {}}
+        for case, end in {
+                "no memory": (1, "{}", f"{clip}: Cannot allocate memory"),
+                "a disk error": (1, "{}", f"{clip}: Input/output error"),
+                "no file handle left": (1, "{}", f"{clip}: Too many open files"),
+                "not allowed to read it": (1, "{}", f"{clip}: Permission denied"),
+                "the file is not there": (1, "{}", f"{clip}: No such file or directory"),
+                "a mount that went": (1, "{}", f"{clip}: Stale file handle"),
+                "a mount that does not answer": (1, "{}", f"{clip}: Connection timed out"),
+                "a mount cut off": (1, "{}", f"{clip}: Transport endpoint is not connected"),
+                "no thread to be had": (245, "", "[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable"),
+                "not a word": (1, "{}", ""),
+                "only an empty line": (1, "{}", " \n"),
+                "not to be run": (126, "", ""),
+                "never started": (127, "", "ffprobe: error while loading shared libraries: libavdevice.so.61: failed to map segment from shared object"),
+                "killed behind a wrapper": (137, "", ""),
+                "the last of the shell's exits": (159, "{}", f"{clip}: Invalid data found when processing input"),
+                "killed": (-9, "", ""),
+                "no answer": (0, "", ""),
+                "half an answer": (0, '{"streams": [', ""),
+                "an answer that is no object": (0, "[]", ""),
+                "the server's trouble said, and an end as if all were well": (0, json.dumps(nothing), f"{clip}: Input/output error"),
+                "the same, with a picture found": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "width": 1, "height": 1, "r_frame_rate": "30/1"}],
+                                                                  "format": {"duration": "2.0"}}), f"{clip}: Input/output error")}.items():
+            with self.subTest(case):
+                ends(*end)
+                with self.assertRaises(video.Failed) as e:
+                    video.probe(clip)
+                self.assertNotIsInstance(e.exception, video.Unreadable)
+                self.assertIsInstance(e.exception, subprocess.CalledProcessError)   # what the scan takes for a clip not there yet
+                self.assertFalse((self.root / "cache").exists())              # and nothing is kept of such a look
+        for case, end in {
+                "no index": (1, "{}", f"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n{clip}: Invalid data found when processing input"),
+                "ends too soon": (1, "{}", f"{clip}: End of file"),
+                "an index nothing can be made of": (0, json.dumps(nothing), ""),
+                "a frame rate of 1/0": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}), ""),
+                "a length that is no number": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "30/1"}], "format": {"duration": "N/A"}}), ""),
+                "the last exit below the shell's": (125, "{}", f"{clip}: Invalid data found when processing input"),
+                "the first above them": (160, "{}", f"{clip}: Invalid data found when processing input"),
+                "ffmpeg's own exit for data it cannot read": (183, "{}", f"{clip}: Invalid data found when processing input")}.items():
+            with self.subTest(case):
+                ends(*end)
+                with self.assertRaises(video.Unreadable):
+                    video.probe(clip)
+        ends(0, "", "")
+        self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: it ended without an answer")
+        ends(0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}))
+        self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: no length or frame rate that is a number in it (ffprobe says 2.0 s, 1/0 a second)")
+
+    def test_what_is_kept_of_a_look_can_be_dropped_and_is_not_believed_when_it_is_cut_short(self):
+        """probe keeps its answer by the file's name, size and time. One written onto a full disk is half an answer:
+        it failed every batch that met it, in words nobody could read. It is asked again. And forget drops what is
+        kept, for the look that has to be ffprobe's own (the check before a clip is set aside, a file made anew)."""
+        clip = self.root / "c.mov"
+        make_short_clip(clip, 2)
+        kept, asked = video.cache, []
+        self.addCleanup(setattr, video, "cache", kept)
+        real = video.subprocess.run
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video.cache = lambda *parts: self.root.joinpath("cache", *parts)
+        video.subprocess.run = lambda cmd, **k: asked.append(1) or real(cmd, **k)
+        (self.root / "cache" / "probe" / self.root.name).mkdir(parents=True)
+        first = video.probe(clip)
+        self.assertEqual((first["duration"], video.probe(clip), len(asked)), (2.0, first, 1))     # kept: asked once
+        [entry] = (self.root / "cache").rglob("*.json")
+        entry.write_text(entry.read_text()[:20])
+        self.assertEqual((video.probe(clip), len(asked)), (first, 2))
+        self.assertEqual(json.loads(entry.read_text()), first)                # and kept whole again
+        entry.write_text(json.dumps(dict(first, duration=0.2)))              # an answer that was wrong
+        self.assertEqual(video.probe(clip)["duration"], 0.2)
+        video.forget(clip)
+        self.assertEqual((video.probe(clip), len(asked)), (first, 3))
+        video.forget(clip)
+        video.forget(clip)                                                    # nothing kept is nothing to drop
+
+    def test_a_file_rebuilt_anew_is_looked_at_anew(self):
+        """The rebuilt file is read back by ffprobe each time it is made: what was kept of a file made before it,
+        under its name, with its size and in the same second, is not of this one (the second look that checks a
+        clip before it is set aside rebuilds it again)."""
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        kept, real, asked = video._kept, video.subprocess.run, []
+        self.addCleanup(setattr, video, "_kept", kept)
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video._kept = lambda path, st: self.root / f"kept.{path.name}.{st.st_size}.json"      # as if all were made in one second
+        video.subprocess.run = lambda cmd, **k: asked.append(cmd[-1]) or real(cmd, **k)
+        for _ in range(3):
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertEqual(asked, [str(self.root / "out.mov")] * 3)
+
+    def failed(self, do) -> video.Failed:
+        with self.assertRaises(video.Failed) as e:
+            do()
+        return e.exception
+
+    def test_an_ffmpeg_that_never_wrote_is_no_broken_clip(self):
+        """The rebuild's ffmpeg never started, was killed behind a wrapper, or ended above 0 without a word: nothing
+        said of the clip's frames, so the batch's retry rebuilds it. What it says of the frames it was given is the
+        clip's."""
+        bin_ = self.root / "bin"
+        bin_.mkdir()
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = f"{bin_}:{path}"
+        for case, script in {"never started": "exit 127", "killed behind a wrapper": "exit 137", "not a word": "exit 1",
+                             "no thread to be had": "echo '[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable' >&2; exit 245"}.items():
+            with self.subTest(case):
+                (bin_ / "ffmpeg").write_text(f"#!/bin/sh\ncat > /dev/null\n{script}\n")
+                (bin_ / "ffmpeg").chmod(0o755)
+                e = self.failed(lambda: repair.rebuild(src, self.root / "out.mov"))
+                self.assertNotIsInstance(e, repair.NotRepairable)
+        (bin_ / "ffmpeg").write_text("#!/bin/sh\ncat > /dev/null\necho 'pipe:0: Invalid data found when processing input' >&2\nexit 1\n")
+        with self.assertRaises(repair.NotRepairable) as e:
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertIn("Invalid data found when processing input", str(e.exception))
 
 
 class HostileInboxTest(_Scratch):

@@ -17,8 +17,8 @@ a request thread. The file is the push user's: the scan's work and memory are bo
 frame at least MIN_FRAME bytes, false starts in proportion to the file, only the settings' first numbers read), so
 no file holds the batches up for long.
 
-A failure to write the rebuilt file that is the server's (a full disk: video.server_side) is video.Failed, so the
-batch fails and its retry rebuilds it; any other is the clip's.
+A failure to write the rebuilt file that is the server's (a full disk, an ffmpeg killed or never started:
+video.no_word_on_the_file) is video.Failed, so the batch fails and its retry rebuilds it; any other is the clip's.
 """
 import mmap
 import struct
@@ -68,6 +68,7 @@ def rebuild(src: Path, dst: Path) -> dict:
             sound = any(m[a:b].count(0) != b - a for (_, a), (b, _) in zip(frames, frames[1:]))
             _write(m, frames, fps, dst)
     try:
+        video.forget(dst)                      # a file made just now: what was found of one before it under its name is not of it
         duration = video.probe(dst)["duration"]
     except video.Unreadable:
         dst.unlink(missing_ok=True)
@@ -216,6 +217,6 @@ def _write(m, frames: list[tuple[int, int]], fps: int, dst: Path) -> None:
             err.seek(0)
             dst.unlink(missing_ok=True)
             said = err.read()
-            if p.returncode < 0 or video.server_side(said):              # killed (the OOM killer), or the system's
-                raise video.Failed(p.returncode, cmd, stderr=said)     # a full disk: the batch's retry rebuilds it
+            if video.no_word_on_the_file(p.returncode, said):            # killed (the OOM killer), never started, or the
+                raise video.Failed(p.returncode, cmd, stderr=said)     # system's (a full disk): the batch's retry rebuilds it
             raise NotRepairable(f"ffmpeg could not write its frames: {str(video.Failed(p.returncode, cmd, stderr=said.replace(str(dst), dst.name)))}")

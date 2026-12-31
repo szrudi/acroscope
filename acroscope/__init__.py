@@ -5,7 +5,7 @@ from pathlib import Path
 # The version, written here and nowhere else: pyproject.toml takes it from this line, and so does the release
 # workflow, by the line's shape (.github/scripts/release-version.sh). A plain X.Y.Z on main is released once its
 # tests have passed; X.Y.Z.devN is the next one in the making and releases nothing (docs/releases.md).
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 
 def commit_of(package: Path) -> str:

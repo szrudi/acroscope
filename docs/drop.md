@@ -59,6 +59,15 @@ Until the commit the files are staged under `drop/<device>/<batch>/`, outside th
 against the manifest, writes `.done` with it and renames the folder to `inbox/<batch>/`. Nothing half-arrived is
 ever in the `inbox/` folder.
 
+A commit reads each clip for its [fingerprint](#which-clips-the-server-has) before it changes anything. A staged clip
+the server cannot read (its disk gives an error) refuses the commit:
+
+- The answer is 400 and names the clip: `<clip>: the server cannot read the copy it has of this clip, so the batch is
+  not handed in. That is the server's trouble, not the clip's, and your copy is untouched: the server's log says why`.
+- A device shows its pilot a 400. A 5xx it tries again by itself, without a word.
+- Nothing is changed: the batch stays staged whole, and the same commit hands it in once the clip can be read.
+- The system's own words are in the server's log, as they name its folders.
+
 ## An upload in the inbox
 
 A batch on its way shows in the inbox's list before its commit, as `uploading` (#112): on the player's **inbox**

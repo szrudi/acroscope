@@ -33,7 +33,10 @@ A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
 its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
 ffprobe said (kept upkeep.BROKEN_DAYS), and the rest of the batch goes on. A failure that a later try may not meet
-(the disk, the encoder, ffprobe killed) still fails the batch. The batch row in the
+(the disk, the encoder, an ffprobe that did not get to look: killed, never started, the server's memory or disk in
+its words) still fails the batch, and a clip it could not look at waits on root's side for the next try: in doubt
+whether a failure is the clip's or the server's, nothing is set aside and nothing is said to be held. So the word
+that sets a clip aside, unreadable or too short, is checked first: the file read whole, and looked at twice. The batch row in the
 database carries the status, the progress and any error; a failed batch stays in inbox/ for a retry. Everything
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
@@ -68,6 +71,11 @@ ORIGINAL_DAYS = 90         # an original is kept this long after its compressed 
                            # October's into January, past December's dev time)
 SHORT_CLIP = 8.5           # seconds (Rudi's number): a clip shorter than this is the DVR started and stopped on the
                            # ground; it goes into trash/ unnumbered instead of being compressed (the trash keeps it its days)
+
+
+# what a batch's error says of a clip ffprobe did not get to look at, after ffprobe's own words (_look)
+NOT_LOOKED_AT = ("the server could not look at it, which says nothing of the clip: it is kept, and the next try looks again "
+                 "(a clip that every try ends on like this may be damaged after all)")
 
 
 def now() -> datetime:
@@ -508,18 +516,18 @@ def process_batch(batch: str, log=print) -> dict:
                 if back:
                     names = {v["file"]: v.get("name") or v["file"] for v in after["videos"]}
                     log(f"{batch}: the early matches put back: {', '.join(names.get(c, c) for c in back)}")
-        for f in intake.batch_entries(d):
-            if f.name.startswith(".") or f.name == "import.json":
-                f.unlink()
-        if not any(d.iterdir()):
-            d.rmdir()
         # what the batch brought, over every run, as the record reads it: a retry with nothing left to do still names the clips
         result = db.batch(batch)["result"] or {"clips": [], "logs": []}
         if rc:                               # the batch says its automatch failed (the log has the child's own words)
             result["automatch"] = f"exit {rc}"
         if device:
             ahead(prepare.clear)             # taken or not: nothing looks for it any more (a batch that failed keeps it for its retry)
+        # done is said while the batch's folder and its marker are still in the inbox: a write that fails here leaves
+        # what a run looks for (pending), and the retry of the failed batch finds one with nothing left to take and
+        # says it then. The other way round, a batch that had let go of its folder and then failed to say done was
+        # taken up by no run again: pending for good, its clips on their way for good
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
+        _let_go(d, batch, log)
         return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
         _tidy(work)
@@ -527,21 +535,77 @@ def process_batch(batch: str, log=print) -> dict:
         raise
 
 
+def _let_go(d: Path, batch: str, log) -> None:
+    """A done batch's marker and sidecar out of the inbox, and its folder when nothing else is in it. The batch is
+    done by now, so whatever keeps this from happening is said and changes nothing: a done batch whose folder stays
+    is taken up by no run (pending), and its id stays taken."""
+    try:
+        for f in intake.batch_entries(d):
+            if f.name.startswith(".") or f.name == "import.json":
+                f.unlink()
+        if not any(d.iterdir()):
+            d.rmdir()
+    except Exception as e:  # noqa: BLE001  (the disk, something in the folder that is no plain file: none undoes a done batch)
+        log(f"{batch}: done; its folder in the inbox could not be cleared ({type(e).__name__}: {e})")
+
+
 def _look(clip: Path, source: str, rebuilt: Path) -> dict:
     """What a clip is, by ffprobe: {length, repair: None}; one it cannot read, rebuilt into `rebuilt` when it is a
     recording that never finished: {length, repair: how}; one that cannot be: {error: what ffprobe said and why
-    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe killed, the disk) is
-    raised, as it is no word on the clip."""
+    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe or the rebuild's ffmpeg
+    killed or never started, the server's memory, its disk: video.no_word_on_the_file) is raised, as it is no word
+    on the clip (_not_looked_at)."""
     try:
-        return {"length": video.probe(clip)["duration"], "repair": None}
-    except video.Unreadable as e:
-        e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
-        said = str(e)                                             # before its lines are cut to length
         try:
-            r = repair.rebuild(clip, rebuilt)
-        except repair.NotRepairable as why:
-            return {"error": f"{said} ({why})"}
-        return {"length": r["duration"], "repair": repair.said(r)}
+            return {"length": video.probe(clip)["duration"], "repair": None}
+        except video.Unreadable as e:
+            e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
+            said = str(e)                                             # before its lines are cut to length
+            try:
+                r = repair.rebuild(clip, rebuilt)
+            except repair.NotRepairable as why:
+                return {"error": f"{said} ({why})"}
+            return {"length": r["duration"], "repair": repair.said(r)}
+    except video.Failed as e:
+        raise _not_looked_at(e, source, (e.stderr or "").replace(str(rebuilt), source).replace(str(clip), source))
+
+
+def _not_looked_at(e: video.Failed, source: str, said: str) -> video.Failed:
+    """`e` as a batch's error says it: what it means for the clip first, by the clip's name, and after it the last of
+    the tool's own words. In that order because a device is told the start of a long error only (drop._public)."""
+    e.stderr = "\n".join([f"{source}: {NOT_LOOKED_AT}", *[x for x in said.splitlines() if x.strip()][-2:]])
+    return e
+
+
+def _sure(clip: Path, source: str, rebuilt: Path, first: dict) -> dict:
+    """The check of a look that would set a clip aside, as unreadable or as too short: the look again, when it holds.
+
+    ffprobe names the server's trouble only when its first read fails. A read that fails later comes out as words on
+    the data, or as an answer with a wrong length, and a good clip would go into the trash on that, its batch done.
+    So before that is done the server reads the file whole itself: a disk that does not give the bytes says so
+    there. And it looks a second time, asking ffprobe anew: a failure that passed gives another word then. Either
+    is no word on the clip, and raised like one (_look). What the first look left for a later one to read is
+    dropped before anything else, so that no try after this one starts from it."""
+    video.forget(clip)
+    try:
+        with open(clip, "rb") as f:
+            while f.read(1 << 20):
+                pass
+    except OSError as e:
+        why = f"{source}: {os.strerror(e.errno) if e.errno else type(e).__name__}, as the server read the file whole"
+        raise _not_looked_at(video.Failed(0, "the server's read"), source, why) from None
+    second = _look(clip, source, rebuilt)
+    if _word(second) != _word(first):
+        why = f"{source}: two looks at it said two things: {_word(first, True)}, then {_word(second, True)}"
+        raise _not_looked_at(video.Failed(0, "ffprobe"), source, why)
+    return second
+
+
+def _word(seen: dict, said: bool = False) -> str:
+    """What a look means for the clip: it cannot be read, it is too short to keep, or it is kept. `said`: with its length."""
+    if "error" in seen:
+        return "cannot be read"
+    return ("too short" if seen["length"] < SHORT_CLIP else "kept") + (f" ({seen['length']} s)" if said else "")
 
 
 def _encoded(use: Path, part: Path, log, pct=None, clocking=None) -> dict:
@@ -560,12 +624,13 @@ def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, 
     """What a clip goes on as: (the file to compress, how it was rebuilt or None), or None when it went into the
     trash. One ffprobe cannot read is rebuilt when it is a recording that never finished, and set aside into broken/
     with what ffprobe said when it cannot be; one under SHORT_CLIP seconds goes into short/ (a rebuilt one as
-    rebuilt: it plays there and can come back, the DVR's bytes go). `seen`: the look at it, when that was taken
-    ahead (prepare.take: never of a rebuilt clip that is short, so there is no rebuild to put in its place, and
-    never of one that cannot be read)."""
+    rebuilt: it plays there and can come back, the DVR's bytes go). Either word is checked before it is acted on
+    (_sure). `seen`: the look at it, when that was taken ahead (prepare.take: only of a clip that is kept)."""
     use = taken
     if seen is None:
         seen = _look(taken, source, work / "repaired" / source)
+        if _word(seen) != "kept":            # into the trash on this word: checked first
+            seen = _sure(taken, source, work / "repaired" / source, seen)
         if seen.get("repair"):
             use = work / "repaired" / source
     if "error" in seen:
