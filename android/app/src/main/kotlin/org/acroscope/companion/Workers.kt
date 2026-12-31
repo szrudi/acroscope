@@ -114,7 +114,8 @@ private const val SHOW_MS = 3000L
 private const val GIVEN_MS = 2000L
 private const val LOOK_MS = 50L
 /** How often a job looks whether the phone holds the app for it, and how long after its start it first does: well
- *  inside the ten seconds the phone leaves an app it holds for nothing. */
+ *  inside the ten seconds the phone leaves an app it holds for nothing (Android's own number, which a phone's maker
+ *  may set lower). */
 private const val HELD_MS = 2000L
 private const val UPLOADING = "Uploading to acroscope"
 

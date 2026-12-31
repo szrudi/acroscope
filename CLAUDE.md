@@ -106,7 +106,9 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   no to `Service.startForeground` to itself, and one the phone stopped with -128, the day's `dataSync` time over by
   its count, which Android 15 to 17 gets wrong after an ask with the app in front: PR 148 has the trace; the jobs
   stay `dataSync` all the same, Rudi, 2026-12-26: `specialUse` has no time limit, and Google Play asks for a reason
-  before it takes an app with it; a job also looks every two seconds whether the phone holds the app's process for
+  before it takes an app with it; each job runs one run at a time, `turns` in `Workers.kt`, since WorkManager starts
+  the next try of a job it stopped before the stopped one has come to its end, and the next has to find what that
+  one kept; a job also looks every two seconds whether the phone holds the app's process for
   anything, `Graph.held`, since WorkManager 2.12.0, in an app the phone starts for a job after a swipe ended the
   last one, takes the swipe for a force stop, schedules its jobs again and ends up giving back the phone's job
   while the work runs on, and the phone freezes such an app ten seconds later: an upload by itself seen so sends

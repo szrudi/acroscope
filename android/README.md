@@ -118,6 +118,9 @@ What it does now (0.3):
     started with the screen there.
   - **Not given all the same**: the app looks whether the phone really has the run in the foreground. One that is
     not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
+  - **The ordinary job's time**: the phone ends an ordinary job after half an hour, and after ten minutes once
+    three of the app's jobs ran out of their time within a day (Android's own numbers). Such a run is tried again
+    like any the phone cuts short, with what went up kept.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
   - **One run at a time**: a run the phone stopped comes to its end before the next try starts, so the next finds
@@ -166,7 +169,7 @@ What it does now (0.3):
   - **A batch is said by its id**, as the server's own log says it: never by its place, tags or note.
   - **Bounded**: 100 000 characters, some thousand lines; past that the oldest lines go. It is one file in the
     app's own storage, beside the state.
-- **The version** is the last line of the screen (`version 0.3.21-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.25-debug` on a debug build, for one), taken from the build.
 
 Not yet: a QR code for pairing.
 
