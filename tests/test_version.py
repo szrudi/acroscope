@@ -469,16 +469,18 @@ class SigningKeyTest(unittest.TestCase):
         what it downloaded with that before the key is used."""
         apk = jobs("_app.yml")["apk"]
         self.assertIn("    outputs:\n      unsigned: ${{ steps.unsigned.outputs.sha256 }}\n", apk)
-        said = next(s for s in steps(apk) if "id: unsigned\n" in s)
-        self.assertIn('sha256sum android/app/build/outputs/apk/release/app-release-unsigned.apk', said)
+        said = [s for s in steps(apk) if "id: unsigned\n" in s]
+        self.assertEqual(len(said), 1)
+        self.assertIn('sha256sum android/app/build/outputs/apk/release/app-release-unsigned.apk', said[0])
         self.assertRegex(head("_app.yml"), r"    outputs:\n      unsigned:\n(        description: .+\n)?        value: \$\{\{ jobs\.apk\.outputs\.unsigned \}\}\n")
         for job, built in ((jobs("release.yml")["sign"], "needs.app.outputs.unsigned"), (jobs("_app.yml")["rehearse"], "needs.apk.outputs.unsigned")):
             named = [s.split("\n", 1)[0] for s in steps(job)]
-            compared = next(s for s in steps(job) if "sha256sum --check" in s)
-            self.assertIn(f"          SHA256: ${{{{ {built} }}}}\n", compared)
-            self.assertIn('run: echo "$SHA256  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum --check\n', compared)
-            signs = next(i for i, s in enumerate(steps(job)) if "scripts/sign-apk.sh" in s or "scripts/test-signing.sh" in s)
-            self.assertLess(named.index(compared.split("\n", 1)[0]), signs, named)
+            compared = [i for i, s in enumerate(steps(job)) if "sha256sum --check" in s]
+            signs = [i for i, s in enumerate(steps(job)) if "scripts/sign-apk.sh" in s or "scripts/test-signing.sh" in s]
+            self.assertEqual((len(compared), len(signs)), (1, 1), named)
+            self.assertIn(f"          SHA256: ${{{{ {built} }}}}\n", steps(job)[compared[0]])
+            self.assertIn('run: echo "$SHA256  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum --check\n', steps(job)[compared[0]])
+            self.assertLess(compared[0], signs[0], named)
 
     @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the workflow's own lines need git and bash")
     def test_a_version_that_is_out_is_not_signed_again(self):
@@ -486,7 +488,9 @@ class SigningKeyTest(unittest.TestCase):
         with the key asks before the key is used, and not knowing is no yes."""
         sign = jobs("release.yml")["sign"]
         named = [s.split("\n", 1)[0] for s in steps(sign)]
-        self.assertLess(named.index("name: still a version to release"), named.index("name: signed, with the key this step alone is handed"))
+        first, then = "name: still a version to release", "name: signed, with the key this step alone is handed"
+        self.assertLessEqual({first, then}, set(named))
+        self.assertLess(named.index(first), named.index(then))
         self.assertIn("          TAG: ${{ needs.version.outputs.tag }}\n", sign)
         lines = said_to_run(sign, "still a version to release")
         with tempfile.TemporaryDirectory() as tmp:
