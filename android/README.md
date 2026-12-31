@@ -176,7 +176,7 @@ Not yet: a QR code for pairing.
 
 ## Installing
 
-The app is not in the Play Store. Every release of acroscope carries its APK:
+The app is not in the Play Store. Every release of acroscope after 0.1.0 carries its APK:
 [The companion app](../docs/releases.md#the-companion-app) says how it is installed, what the phone asks on the way,
 and how to check whose key signed it.
 
@@ -318,6 +318,8 @@ scripts/test-signing.sh
 - **Since the last release `versionCode` must have risen** if anything that goes into the APK changed: all of
   `android/` but this README, `scripts/` and the tests. `.github/scripts/app-version.sh` says so on every pull
   request that touches the app, and again before a release is built.
+- **The last release is acroscope's newest**, whether it carried the app or not. 0.1.0 did not: the app is
+  compared with its source as it was at that tag.
 - **A phone goes by `versionCode` alone**: it refuses an APK with a lower one than the app it has.
 
 ## Tests

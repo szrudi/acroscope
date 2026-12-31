@@ -18,7 +18,7 @@ a GitHub release, made by a workflow when the version on main becomes a plain `X
   workflow read it from there.
 - **The companion app** has a version number of its own (see [its README](../android/README.md#the-version)). A
   release of acroscope does not change it.
-- **Every release carries the app** as it is at that commit: [The companion app](#the-companion-app).
+- **Every release after 0.1.0 carries the app** as it is at that commit: [The companion app](#the-companion-app).
 - **The formats** have theirs too, and those are not this one: the tricks file's `version`, the OSD profiles'.
 
 ## Which build is running
@@ -105,13 +105,14 @@ To open it to the other machines of a network:
 
 ## The companion app
 
-Every release has the [companion app](../android/README.md) for Android among its files:
+Every release after 0.1.0 has the [companion app](../android/README.md) for Android among its files:
 
 | File | What it is |
 |---|---|
 | `acroscope-companion-<version>.apk` | The app, signed with acroscope's release key. `<version>` is the app's own. |
 | `acroscope-companion-<version>.apk.sha256` | That file's SHA-256, as `sha256sum --check` reads it. |
 
+- **0.1.0 has no APK.** It went out before the app was signed with a key of its own.
 - **The app's version is not the release's.** The release's notes name the app's version and the APK's SHA-256.
 - **A release whose app did not change** carries the same version of it again. A phone that has it needs nothing.
 - **The app is not in the Play Store**, and it does not look for updates.
@@ -153,8 +154,10 @@ On a computer with the Android SDK's build tools:
 apksigner verify --print-certs acroscope-companion-<version>.apk
 ```
 
-- **It prints the certificate** after `Signer #1 certificate SHA-256 digest:`, the same digits in lower case and
-  without the colons: `7ad8288cac4c74c705be1377a4fc115faa4ef48fb08bf69541e29697ae8c549f`
+- **It prints the certificate** in a line that ends with `certificate SHA-256 digest:` and the same digits in
+  lower case, without the colons: `7ad8288cac4c74c705be1377a4fc115faa4ef48fb08bf69541e29697ae8c549f`
+- **How that line begins** depends on the build tools' version (`Signer #1`, or `V2 Signer:`), and a newer one
+  prints it once for each way the APK is signed. It is the same certificate each time.
 - **Another digest is another key**: not acroscope's APK, whatever it is called.
 - **Once the app is installed, the phone checks every update by itself**: it installs only what the same key
   signed.
@@ -254,7 +257,7 @@ The release key signs every APK a release carries. A phone that has the app take
 - **The key cannot be replaced.** An app signed with another key does not install over this one: a lost key means
   a new app, installed beside the old one or after it.
 
-Setting the environment up, once, before the first release:
+Setting the environment up, once, before the first release that carries the app:
 
 1. Make the environment `release` (the repository's settings, Environments) before any workflow that names it
    runs: a run that names an environment that is not there makes it, with no rule.
