@@ -1,13 +1,13 @@
 """The drop (#75): a paired device hands a batch in over HTTP, file by file, and the inbox gets it whole.
 
-A phone has no rsync. Its app sends a batch's files one at a time, each resumable from where it stopped, and then
+A device's app sends a batch's files one at a time, each resumable from where it stopped, and then
 commits the batch with its manifest. Until the commit the files are staged under drop/<device>/<batch>/files/:
-outside inbox/ and out of the push user's reach, so nothing half-arrived is ever in the inbox. The commit checks
-every file against the manifest, writes the .done marker and renames the folder to inbox/<batch>/: what the laptop's
-push leaves there, appearing in one step. Ingest and its rules for the inbox are untouched.
+outside inbox/, so nothing half-arrived is ever in the inbox. The commit checks
+every file against the manifest, writes the .done marker and renames the folder to inbox/<batch>/: a batch as
+ingest takes one, appearing in one step. Ingest and its rules for the inbox are untouched.
 
-A device is trusted no further than the push user. It names the batch and the files, so a batch id has the shape of
-the laptop's (a time and a suffix: ids sort in the order the batches were made) and a file is one ingest would take
+A device is trusted to hand batches in, and no further. It names the batch and the files, so a batch id has one
+shape (a time and a suffix: ids sort in the order the batches were made) and a file is one ingest would take
 (a clip, a log, the sidecar) under a plain name. It declares each file's length before sending it; the declared
 lengths of everything staged are held against a quota and against the room left on the disk, so a device cannot fill
 the data dir. It reaches only its own staging: every path here starts at drop/<device>/. And a batch id is used once:

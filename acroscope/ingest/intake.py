@@ -1,6 +1,6 @@
-"""Taking a batch out of the inbox: the inbox is hostile ground (the push user owns everything in a batch), so only
-regular files with plain names are read or moved, a sidecar and a manifest are read without following a link, and a
-file is taken by a rename that cannot be swapped underneath.
+"""Taking a batch out of the inbox. A batch is read as anyone's, whoever put it there (a second wall behind the
+drop's own checks): only regular files with plain names are read or moved, a sidecar and a manifest are read without
+following a link, and a file is taken by a rename that cannot be swapped underneath.
 """
 import json
 import os
@@ -12,7 +12,7 @@ CLIP_RE = re.compile(r"^vid.*\.(mov|mp4|avi)$", re.I)
 
 
 def plain_name(name: str) -> str:
-    """A file name as the push user may give one: one path component, nothing hidden behind it."""
+    """A plain file name: one path component, nothing hidden behind it."""
     if not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name or name != os.path.basename(name):
         raise ValueError(f"{name!r}: not a plain file name")
     return name
@@ -33,7 +33,7 @@ def _read_nofollow(p: Path, limit: int = 1 << 20) -> str:
 
 def batch_entries(d: Path) -> list[Path]:
     """The regular files of a batch dir. Anything else there (a link, a directory, a file with several links, a
-    name that is not plain) fails the batch: the push user put it there, and this runs as root."""
+    name that is not plain) fails the batch, whoever put it there: this runs as root."""
     out = []
     with os.scandir(d) as it:
         for e in it:
@@ -93,8 +93,8 @@ def check_sizes(d: Path, man: dict, taken: set[str] = frozenset()) -> None:
 
 
 def _take(src: Path, dst: Path) -> Path:
-    """Move a batch file into a root-owned place, then make sure it is still a plain file there (the push user
-    could have swapped it for a link between the look and the move), and give it to root."""
+    """Move a batch file into a root-owned place, then make sure it is still a plain file there (it could have
+    been swapped for a link between the look and the move), and give it to root."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(src, dst)                                   # same filesystem; renames a link as a link, never follows
     st = os.lstat(dst)

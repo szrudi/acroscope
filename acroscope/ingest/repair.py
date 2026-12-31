@@ -13,7 +13,7 @@ frames' own, and only when the audio's clock agrees with it (the gaps between th
 many as the frames' time takes); otherwise nothing is guessed and the file is not rebuilt.
 
 The frames are found with mmap and bytes.find (C, seconds for 400 MB) in the process that runs the batch, never in
-a request thread. The file is the push user's: the scan's work and memory are bounded (HEAD markers a frame, a
+a request thread. The file may hold anything: the scan's work and memory are bounded (HEAD markers a frame, a
 frame at least MIN_FRAME bytes, false starts in proportion to the file, only the settings' first numbers read), so
 no file holds the batches up for long.
 
