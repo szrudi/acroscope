@@ -120,7 +120,7 @@ A taller screen (a tablet) and a desktop window keep their own layouts.
 | `i` `o` | the in and the out point |
 | `t` | tag from in to out |
 | `n` `p` | the next, the previous moment |
-| `l` | loop the current moment |
+| `l` | loop the current moment, on or off. The loop goes along to the next moment you jump to; a jump to a spot outside the moment ends it |
 | `s` | the virtual sticks on, off |
 
 ## The tabs
