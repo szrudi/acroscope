@@ -106,6 +106,18 @@ write is refused with a 403, with a token or without.
 - **So is a body sent with a `GET` or a `HEAD`.** No route reads one, and behind a reverse proxy what is left unread
   would be taken for the start of the next request, which is somebody else's.
 
+## In a frame
+
+- **Every page the server sends says who may show it in a frame**: a page of its own origin, and no other
+  (`Content-Security-Policy: frame-ancestors 'self'`).
+- **Why:** another site's page could show the player in a frame under something of its own, and have a click meant
+  for that land on the player. From another port of the same host, the browser's cookie would go along.
+- **It holds with a token and without**: the player, the configuration page, the page that asks for the token,
+  and the share preview's page.
+- **The player's own frame shows as before**: the share preview in its panel is of the player's origin.
+- **A published share is not the server's page**: its bundle is served elsewhere and is not changed
+  ([Sharing a trick](sharing.md)).
+
 ## Under a name
 
 - **A server on its own machine with no token answers by address or as `localhost`**, and under no other name: a
@@ -139,5 +151,3 @@ write is refused with a 403, with a token or without.
 - **No accounts and no passwords**: who has the token may do everything.
 - **No limit on wrong tokens.** A long random token is what stands against trying.
 - **No button to sign out**: the cookie is deleted in the browser.
-- **Nothing stops another site's page from showing the player in a frame.** On a server with a token the frame gets
-  the page that asks for it: the cookie does not go along. On one without, it gets the player.

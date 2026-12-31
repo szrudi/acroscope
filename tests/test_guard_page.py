@@ -241,6 +241,57 @@ class TokenPageTest(unittest.TestCase):
             self.assertNotIn(" 200 ", said)
             self.assertIn("OPTIONS /api/tags", said)                          # the two a browser asks about first were never sent
 
+    def shown(self, page, src: str) -> tuple[str, list]:
+        """What a frame with that address comes to hold in `page`: the address its document has, and which of the
+        pages' own parts are in it (the token's field, the player's clip, the configuration page's tabs, the share
+        viewer's clip)."""
+        name = f"f{time.monotonic_ns()}"
+        page.evaluate("([u, n]) => new Promise(r => { const f = document.createElement('iframe'); f.name = n; f.onload = () => r(); f.src = u; document.body.append(f); setTimeout(r, 4000); })",
+                      [src, name])
+        frame = page.frame(name=name)
+        try:
+            parts = frame.evaluate("() => ['#token', 'video#v', '#tabs', '#moments'].filter(q => document.querySelector(q))")
+        except Exception:                                               # a document the browser put there instead, closed to scripts
+            parts = []
+        return frame.url, parts
+
+    def test_no_other_origins_page_shows_these_pages_in_a_frame_and_the_players_own_preview_still_shows(self):
+        """A page from somewhere else puts the player, the configuration page and the page that asks into a frame of
+        its own, to have a click meant for something of its own land on them. From another site the frame would hold
+        the page that asks; from another port of the same host the browser's cookie goes along and it would hold the
+        player itself. Neither shows: each page says that only a page of its own origin may frame it. The player's
+        own frame, the share preview in its panel, is of that origin and shows as before."""
+        player = self.signed_in(f"/?session={S}")
+        port = self.elsewhere.server_address[1]
+        for site, cookie_travels in ((f"http://localhost:{port}/", False), (f"http://127.0.0.1:{port}/", True)):
+            other = self.page(player.context)
+            other.goto(site)
+            for path in ("/", f"/?session={S}", "/config", "/login", "/login?next=%2Fconfig", "/static/index.html", "/static/config.html", "/static/login.html"):
+                url, parts = self.shown(other, self.s.url + path)
+                self.assertEqual(parts, [], (site, path, url))
+                if cookie_travels or not path.startswith("/static/"):    # a page was sent, and the browser put it away (without the cookie /static/ is the 401)
+                    self.assertFalse(url.startswith(self.s.url), (site, path, url))
+        # of its own origin: the configuration page in a frame on the player (nothing does this; it is what 'self' says)
+        url, parts = self.shown(player, self.s.url + "/config")
+        self.assertEqual((url.split("#")[0], parts), (self.s.url + "/config", ["#tabs"]))
+        # and what the player does frame: the share preview, in its panel
+        player.wait_for_selector("#moments .m[data-id=m01] [data-share]")
+        player.click("#moments .m[data-id=m01] [data-share]")
+        player.wait_for_selector("#sharebox.open")
+        player.click("#shPreview")
+        player.wait_for_selector("#shOut iframe", timeout=60000)
+        src = player.get_attribute("#shOut iframe", "src")
+        self.assertRegex(src, r"^/share-preview/[a-z0-9]+/$")
+        player.frame_locator("#shOut iframe").locator("#v").wait_for(timeout=20000)
+        player.wait_for_function("() => { const d = document.querySelector('#shOut iframe').contentDocument, x = d && d.querySelector('#v'); return x && x.readyState >= 1 && x.duration > 0; }", timeout=20000)
+        self.assertEqual(player.evaluate("(u) => fetch(u).then(r => r.headers.get('content-security-policy'))", src), "frame-ancestors 'self'")   # the preview's page is the server's too
+        # which another origin's page does not get to show either
+        other = self.page(player.context)
+        other.goto(f"http://127.0.0.1:{port}/")
+        url, parts = self.shown(other, self.s.url + src)
+        self.assertEqual(parts, [], url)
+        self.assertFalse(url.startswith(self.s.url), url)
+
     def test_under_a_name_over_plain_http_the_pages_own_writes_are_taken_and_no_others(self):
         """The player opened as a phone on the home network opens it (the server's address, or a name with no https
         behind it): no place the browser trusts, so it sends no Sec-Fetch-Site, and Origin alone says where a write

@@ -44,6 +44,9 @@ SHARE_BODY = {"moment": str, "video": str, "text": str, "expires": str, "preview
 DRAIN = 4 << 20                  # bytes of a turned-away request's body read and thrown away, so the answer arrives
 DRAIN_WAIT = 2                   # seconds that may take
 LOGIN_MAX = 4096                 # bytes the page that asks for the token may send back
+# Sent with every page: only a page of the same origin may show it in a frame (the player frames the share preview).
+# Under another origin's page, a click meant for that page would land on the player.
+OWN_FRAMES = "frame-ancestors 'self'"
 OSD_PROBE_TIMEOUT = 180          # seconds an OSD tab look (a frame read, a grid fit, the fonts ranked) may take in its child
 
 
@@ -255,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
         length = end - start + 1
         self.send_header("Content-Type", ctype)
+        if ctype.startswith("text/html"):          # by what is sent, not by its address: the player is also /static/index.html
+            self.send_header("Content-Security-Policy", OWN_FRAMES)
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", cache)
@@ -490,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
         body = page.encode()
         self.send_response(401 if wrong else 200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", OWN_FRAMES)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if close:

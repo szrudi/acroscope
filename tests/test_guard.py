@@ -312,6 +312,27 @@ class TokenTest(unittest.TestCase):
             self.assertIn(b"<title>acroscope", self.s.ask("GET", "/", how)[2])
             self.assertIn(b"configuration", self.s.ask("GET", "/config", how)[2])
 
+    def test_a_page_is_shown_in_a_frame_by_the_servers_own_pages_alone(self):
+        """Every page the server sends says who may show it in a frame: a page of the same origin (the player frames
+        the share preview), and nobody else's. Another site's page, or one on another port of the host, the browser's
+        cookie going along there, would otherwise show the player under something of its own and have its clicks.
+        By what is sent, not by a list of addresses: the player is also /static/index.html."""
+        own = "frame-ancestors 'self'"
+        cookie = self.login()
+        pages = set()
+        for path in sorted(routes()["GET"]) + ["/static/index.html", "/static/config.html", "/static/login.html", "/static/share.html"]:
+            for method in ("GET", "HEAD"):
+                status, h, _ = self.s.ask(method, path, cookie)
+                if (h.get("content-type") or "").startswith("text/html"):
+                    self.assertEqual(h.get("content-security-policy"), own, (method, path, status))
+                    pages.add(path)
+        self.assertLessEqual({"/", "/config", "/static/index.html", "/static/config.html", "/static/login.html"}, pages)
+        # the page that asks, as it is given to whoever has no token, and after a wrong one (with the token it leads on)
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        for method, path, hdrs, body, status in (("GET", "/login", {}, None, 200), ("HEAD", "/login?next=%2Fconfig", {}, None, 200), ("POST", "/login", form, b"token=wrong", 401)):
+            got, h, _ = self.s.ask(method, path, hdrs, body)
+            self.assertEqual((got, h.get("content-security-policy")), (status, own), (method, path))
+
     def test_the_short_list(self):
         """What a request without the token gets instead of the 401: the page that asks for it, the way there from
         the two pages, and the drop, which asks for a device's token itself. None of them holds anything."""
@@ -640,6 +661,9 @@ class OwnMachineTest(unittest.TestCase):
             self.assertEqual(answer[9:12], b"403", request)
             self.assertNotIn(S.encode(), answer)
         self.assertIn("ACROSCOPE_TOKEN", json.loads(raw(port, b"GET /api/sessions\r\n\r\n"))["error"])    # no version: no headers, so no Host either
+        for path in ("/", "/config", "/static/index.html"):               # who may show a page in a frame is said without a token too
+            status, h, _ = ask(port, "GET", path)
+            self.assertEqual((status, h.get("content-security-policy")), (200, "frame-ancestors 'self'"), path)
         self.assertEqual(self.api.tags(), before)
         self.assertEqual([s["session"] for s in self.api.sessions()], [S])
         # the drop is its own door, as it was: it asks for a device's token under any name

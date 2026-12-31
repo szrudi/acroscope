@@ -243,6 +243,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   After the route, `_door` reads and throws away a body the route did not read (`_body` says when it did), or ends
   the connection: a route that reads a body another way than `_body` says so the same way (`_body_read`).
   `_door` and `_kept_out` decide by `parts` alone, which is what the tests read; `RoutesReadTest` pins that.
+  Every page the server sends carries `Content-Security-Policy: frame-ancestors 'self'` (`OWN_FRAMES`: by content
+  type in `_file`, and in `_ask`), so no other origin's page shows it in a frame; the share preview is the
+  player's own frame, of its origin. A page sent another way than those two sends the header too (the test asks
+  every route).
   Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
   token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
   address; every comparison with it goes through `guard._same`; the server takes it from its environment alone
@@ -405,6 +409,4 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - The server's door is one shared token (`ACROSCOPE_TOKEN`, #10 step 3): no accounts, no limit on wrong tokens
   (hence its length), no button to sign out, no https of its own. A server that other machines reach without a
   token answers all of them, by its operator's choice, and warns; whether the hosted stack has one is a homelab
-  setting (its README). Nothing stops another site's page from showing the player in a frame (no
-  `frame-ancestors`): on a server without a token that frame holds the player. Path checks remain the only
-  authorisation among those who are let in.
+  setting (its README). Path checks remain the only authorisation among those who are let in.
