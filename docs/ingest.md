@@ -33,24 +33,27 @@ Where the folder goes:
 - `inbox/` is in the data dir. With [a released image](releases.md#running-a-released-version) that is
   `data/inbox/` beside the compose file.
 - The server makes `inbox/` only when a device hands its first batch in. Make it when it is not there.
-- A data dir that Docker made is root's, unless Docker itself runs without root: making a folder in it takes root
-  too (`sudo`).
+- A data dir that Docker made on Linux is root's, unless Docker itself runs without root: making a folder in it
+  takes root too (`sudo`).
 - A server that runs as root, as the image does, takes the files whoever owns them. What it files is root's.
-- A server that runs as another user has to own the folder: it moves the files out of it and removes it.
+- A server that runs as another user has to own the files, and be able to write in the folder and in `inbox/`: it
+  moves the files out, sets their mode and removes the folder.
 - The inbox lists the batches by name, in the player the last one first. A name that begins as a device's batch
   id does, `20261231-153000`, keeps a batch in the order it came.
 
 What counts in it:
 
 - A clip is a file whose name begins with `VID` and ends in `.mov`, `.mp4` or `.avi`.
-- A log is a file whose name ends in `.bbl`.
+- A log is a file whose name ends in `.bbl`. One that begins with a dot is a log too: `._FLIGHT.bbl`, which macOS
+  leaves beside a copy on another file system, is taken as one. Remove such files first.
 - Capitals and small letters are the same in both.
 - A file under any other name is left in the folder, and nothing says so: the batch is `done` without it.
-- One whose name begins with a dot is removed with the marker instead.
+- One of those whose name begins with a dot is removed with the marker instead.
 - With a manifest every size it names is checked before anything is taken: a copy cut short fails the batch. A file
   it does not name is not checked.
 - Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time: the day the folder was last changed,
-  on the server's clock. The day flown is for [the sidecar](#the-sidecar) to say.
+  on the server's clock (UTC in the image), not the day in its name. The day flown is for
+  [the sidecar](#the-sidecar) to say.
 
 What becomes of it:
 
@@ -489,7 +492,9 @@ What it rests on:
 
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
 - It is not tried again by itself. Once what failed is put right, **retry** on its row in the player's inbox tab
-  tries it again, and so does `acroscope ingest <batch>` on the server.
+  tries it again.
+- `acroscope ingest <batch>` on the server's machine tries it again too, at once. Beside a batch the server is
+  ingesting it could take a clip number that batch is about to.
 - A retry does not import a clip or a log twice, and keeps the failure it answers (`retried`, which the inbox shows).
 - A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
   the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,
