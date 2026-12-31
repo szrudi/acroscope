@@ -75,6 +75,15 @@ fails "a key store that is none: nothing is signed" "did not sign" sign "$(print
 fails "a key under another name than acroscope: nothing is signed" "did not sign" sign "$(base64 -w0 "$work/named-otherwise.p12")" "$password" "$unsigned" "$work/none.apk"
 holds "none of them left an APK, or anything of a key" eval '[ ! -e "$work/none.apk" ] && nothing_in "$work/temp"'
 
+echo "# a signing that dies halfway"
+# an apksigner that writes some of what it was asked for, and fails
+mkdir -p "$work/dies/build-tools/1"
+printf '#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = --out ] && echo "half an APK" > "$2"; shift; done\necho "it died halfway" >&2\nexit 1\n' > "$work/dies/build-tools/1/apksigner"
+chmod +x "$work/dies/build-tools/1/apksigner"
+dies() { ANDROID_HOME=$work/dies sign "$key" "$password" "$unsigned" "$work/none.apk"; }
+fails "an apksigner that fails after it began to write: nothing is signed" "did not sign $unsigned: it died halfway" dies
+holds "and nothing lies under the name asked for, or is left of the key" eval '[ ! -e "$work/none.apk" ] && quiet'
+
 echo "# with the throwaway key"
 passes "signed" sign "$key" "$password" "$unsigned" "$work/signed.apk"
 holds "said without the key, and nothing of it left" quiet
