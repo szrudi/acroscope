@@ -585,6 +585,52 @@ class AutoUploadTest {
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
     }
 
+    @Test
+    fun `not given the foreground in the background, with the screen there by then, a run goes on and asks again, and nothing is kept`() {
+        val id = pending()
+        w.background = true
+        w.foreground = false                                                     // asked in a pocket, the phone gives it none
+        val go = CountDownLatch(1)
+        w.drop.hold = go                                                         // the run is not over before the phone has answered twice
+        val phone = Phone()
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { phone.asked.size == 1 }
+            w.session.watched.value = true                                       // the pilot opens the app while the job waits for the phone's answer
+            kotlin.concurrent.thread { while (phone.asked.size < 2 && run.isActive) Thread.sleep(20); w.foreground = true }   // to the app in front the phone gives it
+            until { run.isCompleted || "upload by itself: in the foreground" in logged() }
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { run.await() })
+        assertEquals(2, phone.asked.size)
+        assertEquals(listOf("upload by itself: $MISSING", "upload by itself: in the foreground"), logged().filter { "the foreground" in it && "started" !in it })
+        assertFalse(w.store.now.foregroundRefused)
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
+    @Test
+    fun `stopped for the day's time in the foreground, with the screen there by the time the stopped run has come to its end, nothing is kept`() {
+        pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way, in the foreground
+            worker.stop(WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)
+            run.cancel()
+            w.session.watched.value = true                                       // the pilot opens the app while the stopped run lets go of its piece
+        } finally {
+            go.countDown()
+        }
+        ended { run.join() }
+        assertTrue(logged().any { it.startsWith("upload by itself: stopped by the phone: ") && it.endsWith("(-128)") }, logged().toString())
+        assertFalse(w.store.now.foregroundRefused)
+    }
+
     // The whole of what an app swiped away meets on a later try, in one: the phone starts the app anew for it, the
     // refusal is the one the last app kept, WorkManager gives back the phone's job and the work runs on unheld. Then
     // the job put in its place runs in that same app, held now.

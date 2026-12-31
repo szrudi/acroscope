@@ -138,7 +138,8 @@ private const val UPLOADING = "Uploading to acroscope"
  * one that is not after [GIVEN_MS] was refused like one told so. The phone also stops a job in the foreground once
  * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
  * background until the app was in front: after such a stop none asks either. The next try finds that kept, since a
- * job runs one run at a time ([turns]).
+ * job runs one run at a time ([turns]). Neither refusal is kept when the screen is there by the time it would be:
+ * to an app in front the phone gives the foreground again, and the job asks again from there.
  *
  * A job runs in the app's process, and an app the phone holds for nothing (no job of the phone's own in it, no
  * foreground, no screen) it stops within seconds, with what runs in it and without a word. WorkManager can leave a
@@ -193,7 +194,7 @@ private suspend fun <T> CoroutineWorker.inTurn(id: Int, title: String, what: Str
     })
     try {
         val given = (atStart || let) && ask(first)  // before the first byte
-        if (let && !given) {
+        if (let && !given && !there.value) {    // with the screen there by now it goes on, and asks again below
             session.refused = true
             if (refused != null) {
                 log.say("$what: not run now, to be tried again as an ordinary job")
@@ -216,7 +217,7 @@ private suspend fun <T> CoroutineWorker.inTurn(id: Int, title: String, what: Str
         if (isStopped) {
             log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
             // the day's time in the foreground is over: the phone gives it to none in the background until the app was in front
-            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) session.refused = true
+            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT && !there.value) session.refused = true
         }
     }
 }
