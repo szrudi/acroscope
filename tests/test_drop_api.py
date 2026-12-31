@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from acroscope import ingest, server
-from acroscope.ingest import drop
+from acroscope.ingest import drop, fingerprints
 from acroscope.server import drop as routes
 from acroscope.store import sessions
 from acroscope.store.db import Db
@@ -63,7 +63,7 @@ class DropApiTest(unittest.TestCase):
         (cls.data / "videos").mkdir(parents=True)
         cls.port = free_port()
         cls.env = dict(os.environ, ACROSCOPE_DB=str(cls.root / "t.db"), ACROSCOPE_DATA=str(cls.data), ACROSCOPE_CACHE=str(cls.root / "cache"),
-                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
+                       ACROSCOPE_URL="", ACROSCOPE_DROP_QUOTA=str(QUOTA), ACROSCOPE_DROP_MIN_FREE="0", ACROSCOPE_PREP_MIN_FREE="0", ACROSCOPE_FONTS=str(cls.root / "fonts"),
                        ACROSCOPE_DROP_URL="https://drop.example.org/")
         (cls.root / "fonts").mkdir()
         cls.proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(cls.port), "--no-warm"],
@@ -112,7 +112,8 @@ class DropApiTest(unittest.TestCase):
         self.assertEqual(self.api("DELETE", f"/api/devices/{gone['id']}"), (200, {"revoked": True}))
         routes_ = [("GET", "/drop/device"), ("GET", "/drop/events"), ("GET", "/drop/batches"), ("OPTIONS", "/drop/batches"),
                    ("POST", f"/drop/batches/{b}/files"), ("HEAD", up), ("PATCH", up), ("DELETE", up), ("GET", up),
-                   ("POST", f"/drop/batches/{b}/commit"), ("POST", f"/drop/batches/{b}/retry"), ("GET", "/drop/nothing/here"), ("GET", "/drop")]
+                   ("POST", f"/drop/batches/{b}/commit"), ("POST", f"/drop/batches/{b}/retry"), ("POST", "/drop/fingerprints"),
+                   ("GET", "/drop/nothing/here"), ("GET", "/drop")]
         for who in (None, "", "wrong", self.dev["token"] + "x", self.dev["id"], gone["token"]):
             for method, path in routes_:
                 status, h, body = DropClient(self.url, who).request(method, path, b"0123456789" if method in ("PATCH", "POST") else None,
@@ -194,9 +195,12 @@ class DropApiTest(unittest.TestCase):
         # a request target in absolute form names the host it is for, whatever the Host says
         answer = self.raw(b"GET http://drop.example.org/api/sessions HTTP/1.1\r\nHost: player.example.org\r\n\r\n")
         self.assertEqual(answer[:12], b"HTTP/1.1 404", answer[:200])
-        for hdrs in ({"Host": "player.example.org"}, {"Host": "drop.example.org.evil.example"}, {"Host": "xdrop.example.org"}, {"Host": ""}, {"Host": "[::1"},
-                     {"Host": "[::1]:8070"}, {"Host": "player.example.org", "X-Forwarded-Host": "player.example.org"}):
-            self.assertEqual(nobody.request("GET", "/api/sessions", headers=hdrs)[0], 200, hdrs)   # under any other name, or none, the server is as it was
+        # under any other name, or none, the server is as it is without a drop: this one listens on its own machine
+        # alone and asks for no token, so it answers by address and not under a name (tests/test_guard.py)
+        for hdrs, status in (({"Host": "player.example.org"}, 403), ({"Host": "drop.example.org.evil.example"}, 403), ({"Host": "xdrop.example.org"}, 403),
+                             ({"Host": ""}, 403), ({"Host": "[::1"}, 200), ({"Host": "[::1]:8070"}, 200), ({"Host": "127.0.0.1"}, 200),
+                             ({"Host": "player.example.org", "X-Forwarded-Host": "player.example.org"}, 403)):
+            self.assertEqual(nobody.request("GET", "/api/sessions", headers=hdrs)[0], status, hdrs)
 
     def test_the_device_asks_who_it_is(self):
         status, me = self.c.json("GET", "/drop/device")
@@ -670,6 +674,62 @@ class DropApiTest(unittest.TestCase):
         self.assertIn("PermissionError", r.stderr)
         self.assertEqual(len(list(state.glob("acroscope-*.db"))), 1)
 
+    # ---- which clips the server has ------------------------------------------------------------------------------
+
+    def test_a_device_asks_which_clips_the_server_has(self):
+        """End to end (#135): a clip one device sends is `arriving` to every device from its last byte on, `have`
+        once ingest is done with its batch, and still `have` when it was deleted since and its bin emptied. The
+        answer says that much and nothing else."""
+        laptop = DropClient(self.url, self.pair("laptop")["token"])
+        b = batch_id()
+        clip = self.root / "VID00011.mov"
+        make_clip(clip)
+        data, mine, never = clip.read_bytes(), fingerprints.of(clip), "0" * 64
+        up = self.c.create(b, "VID00011.mov", len(data))
+        self.c.patch(up, 0, data[:1000])
+        self.assertEqual(laptop.known([mine, never]), {"have": [], "arriving": []})          # not whole yet
+        self.c.upload(b, "VID00011.mov", data, piece=200_000)
+        for who in (laptop, self.c):
+            self.assertEqual(who.known([never, mine]), {"have": [], "arriving": [mine]})     # staged whole, by whichever device
+        sidecar = json.dumps({"date": "2026-10-23"}).encode()                # no event named: none for the other tests to hear of
+        self.c.upload(b, "import.json", sidecar)
+        self.c.commit(b, {"VID00011.mov": len(data), "import.json": len(sidecar)})
+        self.assertEqual(laptop.known([never, mine]), {"have": [], "arriving": [mine]})      # in the inbox
+        r = self.cli("ingest", b)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for who in (laptop, self.c):
+            self.assertEqual(who.known([never, mine]), {"have": [mine], "arriving": []})
+        # deleted on the server, and its bin emptied: it went up, so no card offers it again
+        S = "2026-10-23-unsorted"
+        cid = Path(self.db.load(S)["videos"][0]["file"]).stem
+        self.assertEqual(len(list(self.data.rglob(f"{cid}.*"))), 2)          # the clip and its original
+        r = self.cli("session", "delete", S, "001")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        day = next((self.data / "trash").glob(f"*/{S}")).parent
+        day.rename(day.with_name("2026-01-01"))
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2026-01-01", json.loads(r.stdout)["trash_emptied"])
+        self.assertEqual(list(self.data.rglob(f"{cid}.*")), [])              # nothing of it is left
+        self.assertEqual(laptop.known([never, mine]), {"have": [mine], "arriving": []})
+
+    def test_the_question_is_held_to_its_form(self):
+        def ask(body: bytes):
+            status, _, out = self.c.request("POST", "/drop/fingerprints", body, {"Content-Type": "application/json"})
+            return status, json.loads(out)
+        for body in (b"", b"nope", b"[]", b"{}", b'"fingerprints"', b'{"fingerprints": "x"}', b'{"fingerprints": {"x": 1}}',
+                     b'{"fingerprints": ["abc"]}', json.dumps({"fingerprints": ["A" * 64]}).encode(), json.dumps({"fingerprints": [7]}).encode()):
+            status, out = ask(body)
+            self.assertEqual(status, 400, body)
+            self.assertIn("fingerprints", out["error"], body)
+        self.assertEqual(ask(b'{"fingerprints": []}'), (200, {"have": [], "arriving": []}))
+        many = [f"{i:064x}" for i in range(15_000)]                          # a card's worth and more, in one question
+        self.assertEqual(self.c.known(many), {"have": [], "arriving": []})
+        status, out = ask(json.dumps({"fingerprints": many + many[:1000]}).encode())          # over a megabyte
+        self.assertEqual(status, 413)
+        self.assertEqual(self.c.request("GET", "/drop/fingerprints")[0], 404)
+        self.assertEqual(self.c.request("POST", "/drop/fingerprints/x", b"{}")[0], 404)
+
     # ---- and then ingest ---------------------------------------------------------------------------------------------------
 
     def test_what_a_device_sends_becomes_a_session(self):
@@ -693,6 +753,43 @@ class DropApiTest(unittest.TestCase):
         r = self.cli("inbox", "--json")
         self.assertEqual(next(x for x in json.loads(r.stdout) if x["id"] == b)["device"], self.dev["id"])
 
+    def test_a_staged_log_is_decoded_ahead_and_ingest_takes_it(self):
+        """#112: a log that is here whole is decoded before its batch is committed (the child the server's turn
+        runs), the commit leaves what was prepared where it is, and ingest takes it instead of decoding. With the
+        real decoder, through the CLI's children."""
+        b = batch_id()
+        name = "BTFL_BLACKBOX_LOG_OTTO_20261022_190000_BETAFPVG473_V2.bbl"
+        sidecar = json.dumps({"date": "2026-10-01", "session": "park"}).encode()      # a name the class's sessions have: the recent events stay what they are
+        prep, arms = self.root / "cache" / "prep" / self.dev["id"] / b, self.root / "cache" / "arms" / name[:-4]
+        up = self.c.create(b, name, len(LOG))
+        self.c.patch(up, 0, LOG[:100])
+        r = self.cli("prepare", self.dev["id"], b, name)
+        self.assertEqual((r.returncode, json.loads(r.stdout or "null")), (0, {"batch": b, "name": name, "prepared": False}), r.stderr)   # not here whole
+        self.assertFalse(prep.exists())
+        self.c.patch(up, 100, LOG[100:])
+        far = subprocess.run([sys.executable, "-m", "acroscope.cli", "prepare", self.dev["id"], b, name], env=dict(self.env, ACROSCOPE_URL=self.url),
+                             capture_output=True, text=True)
+        self.assertEqual((far.returncode, far.stdout), (1, ""))              # not from a client, and not through the server
+        self.assertIn("on the server", far.stderr)
+        self.assertFalse(prep.exists())
+        r = self.cli("prepare", self.dev["id"], b, name)
+        self.assertEqual((r.returncode, json.loads(r.stdout or "null")), (0, {"batch": b, "name": name, "prepared": True}), r.stderr)
+        idx = json.loads((prep / name / "arms" / "arms.json").read_text())
+        self.assertEqual((idx["file"], [a["index"] for a in idx["arms"]]), (name, [1]))
+        written = (prep / name / "arms" / "arms.json").stat().st_mtime_ns
+        self.assertFalse((arms / "arms.json").exists())                      # nothing in the cache's own arms yet
+        self.c.upload(b, "import.json", sidecar)
+        self.assertEqual(self.c.commit(b, {name: len(LOG), "import.json": len(sidecar)})["status"], "pending")
+        self.assertTrue((prep / name / "prep.json").is_file())               # the commit leaves it
+        r = self.cli("ingest", b)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{b}: {name}: decoded ahead", r.stderr)
+        self.assertEqual(json.loads((arms / "arms.json").read_text()), idx)
+        self.assertEqual((arms / "arms.json").stat().st_mtime_ns, written)   # the very file: not decoded a second time
+        self.assertFalse(prep.exists())
+        self.assertEqual(self.db.load("2026-10-01-park")["blackbox"], [name])
+        self.assertEqual((self.data / "blackbox" / name).read_bytes(), LOG)
+
 
 class InProcessTest(unittest.TestCase):
     """The server in this process, so that its patience and its disk can be set."""
@@ -703,6 +800,7 @@ class InProcessTest(unittest.TestCase):
         db = Db(self.root / "t.db")
         self.dev = db.add_device("phone")
         for p in (mock.patch.object(ingest, "INBOX_DIR", self.root / "data" / "inbox"), mock.patch.object(drop, "DROP_DIR", self.root / "data" / "drop"),
+                  mock.patch.object(drop, "CACHE_DIR", self.root / "cache"),
                   mock.patch.object(drop, "DROP_MIN_FREE", 0), mock.patch.object(sessions, "_store", db), mock.patch.object(sessions, "SERVER_URL", ""),
                   mock.patch.object(routes, "STALL", 1.5), mock.patch.object(server.Handler, "log_message", lambda *a: None)):
             p.start()

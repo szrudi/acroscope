@@ -332,11 +332,14 @@ class DropClientTest {
             """{"id": 7, "name": [], "quota": "lots", "staged": 0, "max_file": 1}""",
             """[{"id": "$b"}]""",                                                // a list of batches without their status
             """{"events": "park"}""",
+            """{"have": []}""",                                                  // half of what is said of clips
+            """{"have": "all", "arriving": []}""",
             "",
         )
         for (page in pages) {
             respond = { x, _ -> x.answer(200, body = page) }
-            for (call in listOf<() -> Unit>({ client.device() }, { client.labels() }, { client.batches() }, { client.commit(b, mapOf("x.bbl" to 1L)) }, { client.retry(b) })) {
+            for (call in listOf<() -> Unit>({ client.device() }, { client.labels() }, { client.batches() }, { client.commit(b, mapOf("x.bbl" to 1L)) }, { client.retry(b) },
+                { client.known(listOf("0".repeat(64))) })) {
                 val e = assertFailsWith<IOException>(page) { call() }
                 assertTrue(e !is DropException, "$page: $e")                    // tried again later, like no answer at all
             }
@@ -377,6 +380,24 @@ class DropClientTest {
         server.stop(0)
         val e = assertFailsWith<IOException> { client.device() }
         assertTrue(e !is DropException)
+    }
+
+    @Test
+    fun `the server is asked about clips by their fingerprints, and says which it has and which are coming`() {
+        val (had, coming, new) = listOf("a", "c", "d").map { it.repeat(64) }
+        var asked = ""
+        respond = { x, _ ->
+            asked = String(x.requestBody.readAllBytes())
+            x.answer(200, body = """{"have": ["$had"], "arriving": ["$coming"]}""")
+        }
+        assertEquals(Known(setOf(had), setOf(coming)), client.known(listOf(had, coming, new)))
+        assertEquals(listOf("POST /drop/fingerprints at=-"), requests)
+        assertEquals("""{"fingerprints":["$had","$coming","$new"]}""", asked)
+        respond = { x, _ -> x.answer(200, body = """{"have": [], "arriving": []}""") }
+        assertEquals(Known(emptySet(), emptySet()), client.known(emptyList()))
+        respond = { x, _ -> x.answer(413, body = """{"error": "a question has at most 1048576 bytes"}""") }
+        val e = assertFailsWith<DropException> { client.known(listOf(had)) }
+        assertEquals(413 to "a question has at most 1048576 bytes", e.status to e.message)
     }
 
     @Test

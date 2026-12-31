@@ -1,7 +1,12 @@
 # The player and the configuration page
 
-`acroscope serve` on the box that holds the data; open `http://<host>:8070/` in Chrome. Pick a session, pick a clip,
-play.
+`acroscope serve` on the box that holds the data; open `http://127.0.0.1:8070/` in Chrome there, or
+`http://<host>:8070/` from another machine once the server is [opened to it](access.md). Pick a session, pick a
+clip, play.
+
+A server with a token asks for it once, on a page of its own, and the browser keeps it
+([In a browser](access.md#in-a-browser)).
+It is one shared token: there are no accounts.
 
 ![The player: a session's clips with their matched arms, the log under the video, the live readout, tags and moments](player.png)
 
@@ -9,6 +14,8 @@ play.
 
 - **The strip** under the video shows the moments, the suggested untagged events (hollow), the arm coverage and the
   throttle.
+- **A suggestion is hidden once it is saved**: by a moment of its tag that covers it, or that is the nearest to it
+  within a second. The next trick of the same kind stays suggested, however close it follows.
 - **The readout** shows arm time, throttle, tilt and vbat at the playhead.
 - **The virtual sticks**, over the picture where a log covers it, show the log's sticks (Mode 2: throttle and yaw
   left, pitch and roll right), each dragging its last 0.8 s behind it.
@@ -74,11 +81,41 @@ A row says, of its session:
   stored. What another tab changed in the other fields meanwhile stays.
 - **cancel** leaves the session as it was.
 - **rename or merge…** asks for the session's key. An existing session's key merges this one into it.
+- **delete…** asks, saying what goes with the session, and puts it whole into the configuration page's **bin** for 7
+  days (see [A deleted session](bin.md#a-deleted-session)). Deleting the session on screen opens another.
 - The calendar, the chips and the other rows wait while the form is open. On a phone the form has the picker to
   itself.
 
 What a place and a tag are, and what the counts are counted from, is in
 [What a session says of itself](data.md#what-a-session-says-of-itself).
+
+## A phone on its side
+
+A phone held sideways (a screen wider than tall, and at most 520 px tall) gets a layout of its own.
+
+![The player on a phone on its side: the lists in a column at the left, the picture, the strip and the readout in the middle, the buttons in a rail at the right](player-on-its-side.png)
+
+| Where | What is there |
+|---|---|
+| the left edge | a column: the session's button and ⚙, the five tabs, the tags that filter (on moments and suggested), the open tab's list |
+| the middle | the picture as tall as the screen lets it, the strip and the readout under it at its width |
+| the right edge | a rail of the seven buttons: sticks, loop, in, out, tag, ◀◀, ▶▶ |
+
+- Turning the phone lays the same page out anew. The clip stays where it was, and the open tab, a form or the picker
+  stay open.
+- The status line is written at the end of the readout's line.
+- A moment's four buttons show on the moment that is on, and on no other row.
+- A moment's form and the share panel take the column's place, so the picture and the strip stay in sight.
+- A moment's form opens without the keyboard. A tap on the title brings it.
+- A question (a clip's new session, a name) is asked over the top of the picture.
+- The picker has the whole screen: the month under the session's button, the year across the top, the month's
+  sessions under the year, the chips in a row under the month. The session's button closes it.
+- A session's form is alone beside the column, in the upper half of the screen.
+- The header stays: a drag up does not hide it.
+- Pull to refresh starts on the header and is as long as it is upright.
+- A swipe on the picture turns to the next or the previous clip.
+
+A taller screen (a tablet) and a desktop window keep their own layouts.
 
 ## Keys
 
@@ -90,7 +127,7 @@ What a place and a tag are, and what the counts are counted from, is in
 | `i` `o` | the in and the out point |
 | `t` | tag from in to out |
 | `n` `p` | the next, the previous moment |
-| `l` | loop the current moment |
+| `l` | loop the current moment, on or off. The loop goes along to the next moment you jump to; a jump to a spot outside the moment ends it |
 | `s` | the virtual sticks on, off |
 
 ## The tabs
@@ -139,7 +176,13 @@ has six tabs:
 | **detection** | the tricks and the parameters that judge them | below, and [Tricks](tricks.md) |
 | **osd** | the OSD profiles, checked on a frame of a clip | [OSD profiles](osd-profiles.md) |
 | **devices** | what may upload through the drop: pair one and read its code, once; revoke one | [The drop](drop.md) |
-| **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back | [The Bin](bin.md) |
+| **bin** | the clips in the server's trash: ▶ plays one, **bring back** asks it back; a deleted session is one line, its clips folded under it | [The Bin](bin.md) |
+
+Under every tab, a line says which build the server is: its version, and the start of its commit when the build
+knows it (see [Which build is running](releases.md#which-build-is-running)).
+
+Under that, a second line says when the server is open: other machines reach it and it asks for no token
+([Who the server answers](access.md)).
 
 ### The tags tab
 

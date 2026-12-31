@@ -191,6 +191,80 @@ class ConfigPageTest(unittest.TestCase):
         self.assertIsNone(player.query_selector("#tagbar a"))
         self.assertIsNone(player.query_selector("#tagmgr"))                 # the manager left the player
 
+    def test_the_tab_is_drawn_once_when_the_page_opens(self):
+        """One drawing of the open tab, one round of questions to the server. A second one, started beside the
+        first, came back later and drew over what had been chosen meanwhile (the OSD tab's font, back at the
+        default with the pilot's own .mcm loaded)."""
+        ctx = self.browser.new_context(**DESKTOP)
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        asked = []
+        page.on("request", lambda r: asked.append(r.url.partition("/api/")[2]))
+        page.goto(self.url + "/config#osd")
+        page.wait_for_selector("#oDump")
+        page.wait_for_load_state("networkidle")
+        self.assertEqual((asked.count("osd"), asked.count("osd/doc"), asked.count("tricks")), (1, 1, 1), asked)
+
+    def test_the_build_the_server_is(self):
+        """Under whatever tab is open, quietly: the version the server says (GET /api/version) and, when its build
+        knew it, the start of the commit, the whole of it on hover. A server that does not say (an older one, a
+        proxy's error page) leaves the line empty and the page as it was."""
+        said = json.loads(urllib.request.urlopen(self.url + "/api/version").read())
+        page = self.open()
+        page.wait_for_function("() => document.querySelector('#build').textContent")
+        self.assertEqual(page.text_content("#build"), f"acroscope {said['version']}" + (f" · {said['commit'][:7]}" if said["commit"] else ""))
+        for t in ("bin", "detection"):
+            page.click(f"#tabs [data-tab={t}]")
+            self.assertTrue(page.is_visible("#build"), t)
+
+        def told(body: str, says: str, status=200, size=DESKTOP):
+            """The page on a server that answers /api/version with `body`, once its line says `says`."""
+            ctx = self.browser.new_context(**size)
+            self.addCleanup(ctx.close)
+            p = ctx.new_page()
+            errors = []
+            p.on("pageerror", lambda e: errors.append(str(e)))
+            self.addCleanup(lambda: self.assertEqual(errors, [], "script errors on the page"))
+            p.route("**/api/version", lambda route: route.fulfill(status=status, content_type="application/json", body=body))
+            with p.expect_response("**/api/version"):
+                p.goto(self.url + "/config#detection")
+            p.wait_for_function("() => typeof D !== 'undefined' && D !== null && document.querySelector('section.on')")
+            if says:
+                p.wait_for_function("says => document.querySelector('#build').textContent === says", arg=says)
+            else:
+                p.wait_for_timeout(100)                                  # the answer, there since the page came, has been taken
+            return p
+
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        p = told(json.dumps({"version": "1.2.3", "commit": sha}), "acroscope 1.2.3 · 0123456")
+        self.assertEqual(p.get_attribute("#build", "title"), sha)
+        # it ends what the open tab shows, in line with it
+        self.assertEqual(p.eval_on_selector("#build", "e => e.getBoundingClientRect().left"), p.eval_on_selector("section.on", "e => e.getBoundingClientRect().left"))
+        p = told(json.dumps({"version": "1.2.3", "commit": None}), "acroscope 1.2.3")
+        self.assertIsNone(p.get_attribute("#build", "title"))
+        # what the server says is text, whatever it says
+        p = told(json.dumps({"version": "<b>1</b><img src=x onerror=alert(1)>", "commit": "<i>abcdefg</i>"}), "acroscope <b>1</b><img src=x onerror=alert(1)> · <i>abcd")
+        self.assertEqual(p.eval_on_selector("#build", "e => e.children.length"), 0)
+        for body, status in ((json.dumps({"error": "not found"}), 404), ("<html>bad gateway</html>", 502), (json.dumps({"commit": sha}), 200), ("[]", 200), ("null", 200)):
+            p = told(body, "", status)
+            self.assertEqual((p.text_content("#build"), p.get_attribute("#build", "title")), ("", None), body)
+            self.assertEqual(p.eval_on_selector("#build", "e => getComputedStyle(e).display"), "none", body)     # no room taken, by its margin neither
+            self.assertIn("tricks on", p.text_content("#status"))               # and the page is there
+        # on the phone: one line that fits, and scrolled to the end it is above the tab bar
+        p = told(json.dumps({"version": "12.34.56.dev789", "commit": sha}), "acroscope 12.34.56.dev789 · 0123456", size=PHONE)
+        self.assertTrue(p.eval_on_selector("#build", "e => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().height < 30"))
+        # it is the end of the tab's content, come to by scrolling: no line kept on the screen
+        self.assertGreater(p.eval_on_selector("#build", "e => e.getBoundingClientRect().top"), PHONE["viewport"]["height"])
+        p.evaluate("() => { const m = document.querySelector('main'); m.scrollTop = m.scrollHeight; scrollTo(0, document.documentElement.scrollHeight); }")
+        r = p.evaluate("() => ({build: document.getElementById('build').getBoundingClientRect().bottom, tabs: document.getElementById('tabs').getBoundingClientRect().top})")
+        self.assertLessEqual(r["build"], r["tabs"], r)
+        self.assertFalse(p.evaluate("() => document.documentElement.scrollWidth > innerWidth"))
+        # a version too long for the phone is cut at the screen's edge: still one line
+        long = "12.34.56.dev789+" + "a-build-of-ones-own." * 4
+        p = told(json.dumps({"version": long, "commit": sha}), f"acroscope {long} · 0123456", size=PHONE)
+        r = p.eval_on_selector("#build", "e => ({cut: e.scrollWidth > e.clientWidth, height: e.getBoundingClientRect().height, right: e.getBoundingClientRect().right})")
+        self.assertTrue(r["cut"] and r["height"] < 30 and r["right"] <= PHONE["viewport"]["width"], r)
+
     def test_phone_layout(self):
         page = self.open("/config#detection", size=PHONE)
         self.assertTrue(page.evaluate("() => document.body.classList.contains('phone')"))
@@ -560,8 +634,15 @@ class ConfigPageTest(unittest.TestCase):
         rather than putting the switch back."""
         page = self.open("/config#detection")
         self.fold(page, "advanced")
-        page.uncheck(".trk[data-id=roll] [data-on]")
+        # the switch's write is held on its way until the save is clicked: "straight after" on any machine, where a
+        # quick one has the answer, and the text drawn again, before a click can land
+        held = []
+        page.route("**/api/tricks/layer?*", lambda route: route.continue_() if held or route.request.method != "POST" else held.append(route))
+        with page.expect_request(lambda r: r.method == "POST" and "/api/tricks/layer" in r.url):
+            page.uncheck(".trk[data-id=roll] [data-on]")
         page.click("#layerSave")
+        self.assertEqual(len(held), 1)
+        held[0].continue_()
         page.wait_for_function("() => /changed since/.test(document.querySelector('#err').textContent)")
         self.assertEqual(self.layer(), {"version": 1, "trick": [{"id": "roll", "enabled": False}]})
 
@@ -1083,6 +1164,119 @@ class ConfigPageTest(unittest.TestCase):
         self.assertIn("failed on it", page.inner_text(row("VID0003.mov")))
         self.assertNotIn(str(root), page.inner_text("#binList"))
         self.assertEqual(page.locator(f"{row('VID0003.mov')} [data-back]").count(), 1)
+
+    def test_bin_tab_a_deleted_session(self):
+        """A session deleted whole (#23) is one line in the bin: when it went, what comes back with it, where to, its
+        days and all the trash holds of it. Its clips are folded under it until ▸ shows them, each played and brought
+        back by itself, and a redraw leaves them as they were. "bring back" on the session's line asks it back whole:
+        its clips have no button of their own while it is coming, and once the server's turn has it the page says so.
+        A session keyed by an id is said by its day and its place, as everywhere, though no list has it any more.
+        On the phone the lines fit the screen."""
+        from datetime import datetime, timezone
+        from acroscope.store.db import Db
+        root, today = Path(self.tmp.name), datetime.now(timezone.utc).date().isoformat()
+        from acroscope.store.db import session_key
+        J, E, LOG = "2026-10-18-junk", "2026-10-19-empty", "junk_20261018_120000.bbl"
+        I, I2 = session_key("2026-10-20", "hall"), session_key("2026-10-20", "field")     # as a batch that says its place makes one
+
+        def tidy():
+            db = Db(root / "t.db")
+            db.forget_bin([r["path"] for r in db.c.execute("SELECT path FROM bin WHERE session IN (?, ?, ?, ?)", (J, E, I, I2))])
+            for s in (J, E, I, I2):
+                db.delete_session(s)
+                for d in (root / "data" / "videos" / s, root / "data" / "trash" / today / s):
+                    shutil.rmtree(d, ignore_errors=True)
+            for place in ("hall", "field"):                                  # the places the two keyed sessions made
+                db.delete_place(place)
+            db.c.close()
+            (root / "data" / "blackbox" / LOG).unlink(missing_ok=True)
+        self.addCleanup(tidy)
+        (root / "data" / "videos" / J).mkdir(parents=True)
+        for c in ("2026-10-18_001.mp4", "2026-10-18_002.mp4"):
+            (root / "data" / "videos" / J / c).write_bytes(b"x" * 1_200_000)
+        (root / "data" / "blackbox" / LOG).write_bytes(b"l" * 100_000)
+        self.api.refresh(J, probe_videos=False)
+        self.api.attach(J, LOG)
+        self.api.set_match(J, "2026-10-18_002.mp4", LOG, 1, 0.5)
+        self.api.tag(J, "2026-10-18_002.mp4", 1, 2, "a roll", ["roll"])
+        self.api.delete_session(J)
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"], env=self.env,
+                                      capture_output=True, text=True, check=True)
+        row = lambda name: f"#binList [data-bin]:has(b:text-is('{name}'))"
+        one, two = row("2026-10-18_001"), row("2026-10-18_002")
+        page = self.open("/config#bin")
+        page.wait_for_selector(row(J))
+        text = page.inner_text(row(J))
+        self.assertIn(f"session deleted {today}: 2 clips and 1 log, with 1 moment and 1 match", text)
+        self.assertIn(f"→ {J} · 7 days left · 2.5 MB", text)
+        self.assertEqual((page.is_visible(one), page.is_visible(two), page.locator(f"{row(J)} [data-play]").count()), (False, False, 0))
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.is_visible(one), page.is_visible(two), page.get_attribute(f"{row(J)} [data-fold]", "aria-expanded")), (True, True, "true"))
+        self.assertIn("with 1 moment and 1 match", page.inner_text(two))
+        self.assertEqual(page.evaluate("() => [...document.querySelectorAll('#binList [data-bin]')].map(e => e.querySelector('b').textContent)"
+                                       ".filter(n => n.startsWith('2026-10-18'))"), [J, "2026-10-18_001", "2026-10-18_002"])      # right under it
+        page.click(f"{two} [data-play]")
+        self.assertRegex(page.get_attribute(f"{two} video", "src"), r"^/api/bin/[0-9a-f]{10}/play$")
+        page.click(f"{row(J)} [data-fold]")                                  # folded away: nothing plays out of sight
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.locator("#binList video").count(), page.is_visible(two)), (0, True))
+        before = page.evaluate("() => renders")
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => renders > {before}")
+        self.assertTrue(page.is_visible(one))                               # drawn again: still shown
+        page.click(f"{row(J)} [data-fold]")
+        self.assertEqual((page.is_visible(one), page.get_attribute(f"{row(J)} [data-fold]", "aria-expanded")), (False, "false"))
+        page.click(f"{row(J)} [data-fold]")
+        page.click(f"{row(J)} [data-back]")
+        page.wait_for_selector(f"{row(J)} .st.coming")
+        self.assertEqual(page.text_content("#status"), f"{J} comes back on the server's next turn")
+        self.assertEqual(page.locator(f"{row(J)} [data-back], {one} [data-back], {two} [data-back]").count(), 0)
+        self.assertEqual(page.locator(f"{two} [data-play]").count(), 1)
+        self.assertFalse((root / "data" / "videos" / J).exists())           # asked: nothing moves until the turn
+        turn()
+        page.evaluate("loadBin()")
+        page.wait_for_function(f"() => document.getElementById('status').textContent === '{J} is back'")
+        self.assertEqual(page.locator(f"{row(J)}, {one}, {two}").count(), 0)
+        s = self.api.load(J)
+        self.assertEqual((len(s["videos"]), s["blackbox"], [m["title"] for m in s["moments"]], len(s["matches"])), (2, [LOG], ["a roll"], 1))
+        self.api.delete_session(J)
+        (root / "data" / "videos" / E).mkdir()                               # a session with no clip: nothing to unfold
+        self.api.refresh(E, probe_videos=False)
+        self.api.delete_session(E)
+        (root / "data" / "videos" / I).mkdir()
+        (root / "data" / "videos" / I / "2026-10-20_001.mp4").write_bytes(b"x")
+        self.api.refresh(I, probe_videos=False)
+        self.api.describe(I, place="hall")
+        self.api.delete_session(I)
+        phone = self.open("/config#bin", PHONE)
+        phone.wait_for_selector(row(J))
+        keyed = phone.inner_text(row("2026-10-20 · hall"))
+        self.assertIn("→ 2026-10-20 · hall · 7 days left", keyed)
+        self.assertNotIn(I[11:], phone.inner_text("#binList"))               # an id is no name
+        phone.tap(f"{row('2026-10-20 · hall')} [data-fold]")
+        self.assertIn("→ 2026-10-20 · hall · 7 days left", phone.inner_text(row("2026-10-20_001")))
+        phone.tap(f"{row('2026-10-20 · hall')} [data-back]")
+        phone.wait_for_selector(f"{row('2026-10-20 · hall')} .st.coming")
+        self.assertEqual(phone.text_content("#status"), "2026-10-20 · hall comes back on the server's next turn")
+        (root / "data" / "videos" / I2).mkdir()                              # asked into a session there is: that one's words
+        self.api.refresh(I2, probe_videos=False)
+        self.api.describe(I2, place="field")
+        whole = next(it for it in json.loads(urllib.request.urlopen(self.url + "/api/bin").read()) if it["name"] == I)
+        self.assertEqual((whole["place"], whole["kind"]), ("hall", "session"))
+        self.api._call("POST", f"/api/bin/{whole['id']}/restore", {"to": I2})
+        phone.evaluate("loadBin()")
+        phone.wait_for_selector(f"{row('2026-10-20 · hall')} .dim:has-text('→ 2026-10-20 · field · 7 days left')")
+        self.assertIn("session deleted", phone.inner_text(row(E)))
+        self.assertEqual([phone.locator(f"{row(s)} {q}").count() for s in (J, E) for q in ("[data-fold]", "[data-back]")], [1, 1, 0, 1])
+        phone.tap(f"{row(J)} [data-fold]")
+        boxes = phone.evaluate("""() => [...document.querySelectorAll('#binList .binit')].filter(e => !e.hidden).map(e => {
+            const r = e.querySelector('.shrow'), b = [...e.querySelectorAll('button')].map(x => x.getBoundingClientRect());
+            return {name: e.querySelector('b').textContent, w: [r.scrollWidth, r.clientWidth], right: Math.max(...b.map(x => x.right)),
+                    left: Math.min(...b.map(x => x.left)), inner: innerWidth}; })""")
+        self.assertEqual([b["name"] for b in boxes if b["name"].startswith("2026-10-18")], [J, "2026-10-18_001", "2026-10-18_002"])
+        for b in boxes:
+            self.assertLessEqual(b["w"][0], b["w"][1], b)
+            self.assertTrue(0 <= b["left"] and b["right"] <= b["inner"], b)
 
     def test_the_six_tabs_on_the_phone(self):
         """Each label inside its tab, none off the screen, and a gap to the next; the bin's rows stay on the screen."""

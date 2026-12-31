@@ -14,6 +14,9 @@ services:
       - /opt/acroscope/cache:/cache            # decoded arms, frames, OSD readings, H.264 proxies: disposable
       - /opt/acroscope/state:/state            # the database (matches, moments, notes): backed up nightly into /data/state too
     environment:
+      # the token every request is asked for (docs/access.md): a secret, so it comes from the stack's environment
+      # and never from this file. Unset: the server asks for none, and says at its start that it is open.
+      ACROSCOPE_TOKEN: ${ACROSCOPE_TOKEN:-}
       # shares (#57): the public base URL the links are printed with, and the optional push and revoke commands
       # (a copy to another host or a bucket). They name the host, so they come from the stack's environment
       # (Komodo), not from this file; unset, a share is a folder under /data/shares and `share` prints no link.
@@ -26,6 +29,10 @@ services:
       # bytes all devices together may have staged (unset: 50 GB) and bytes the data dir keeps free of them (unset: 5 GB)
       ACROSCOPE_DROP_QUOTA: ${ACROSCOPE_DROP_QUOTA:-}
       ACROSCOPE_DROP_MIN_FREE: ${ACROSCOPE_DROP_MIN_FREE:-}
+      # bytes the cache's disk keeps free of what is decoded of a staged log before its commit (#112; unset: 1 GB)
+      ACROSCOPE_PREP_MIN_FREE: ${ACROSCOPE_PREP_MIN_FREE:-}
+      # 0: no staged clip is prepared before its commit, and none prepared before is taken (unset: clips are prepared)
+      ACROSCOPE_PREP_CLIPS: ${ACROSCOPE_PREP_CLIPS:-}
   shares:
     # the shares dir as a static site (#57), read-only, on :8071: what a public vhost on a domain of its own proxies
     # to (that vhost is the host's, outside this repo). It is the only thing a share's visitor reaches; the acroscope
