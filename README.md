@@ -29,8 +29,8 @@ numbers.*
 
 ## From the field to the server
 
-A flying day comes in as a batch: from the phone through the drop, or from the laptop's import script straight into
-`inbox/`. Ingest files it, and the bin holds what was deleted or set aside on the way.
+A flying day comes in as a batch: from the phone, through the drop, into `inbox/`. Ingest files it, and the bin
+holds what was deleted or set aside on the way.
 
 1. **[The companion app](android/README.md)** (Android) collects the DVR clips from the goggles' card and the
    blackbox log (off the quad over USB, or a saved file) out in the field, keeps them on the phone, and hands them

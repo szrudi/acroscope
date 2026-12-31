@@ -15,7 +15,37 @@ runs it by itself on complete batches, one at a time; `acroscope ingest [batch..
 | `import.json` | optional, [the sidecar](#the-sidecar) |
 | `.done` | the marker, written last: with it the batch is complete. Optionally a manifest, `{"files": {name: size}}` |
 
-A batch gets there from the laptop's import script, or from a paired device through [the drop](drop.md).
+A batch gets there two ways:
+
+- from a paired device, through [the drop](drop.md);
+- as a folder put there [by hand](#by-hand), on the server's own machine.
+
+### By hand
+
+A folder put into `inbox/` is a batch like one a device hands in.
+
+1. Make the folder, under a name no batch had before: the day and the time will do.
+2. Copy the clips and the logs into it, and the sidecar when there is one.
+3. Write `.done` last: an empty file, or the manifest.
+
+- Without `.done` the folder is listed as `arriving`, and nothing is taken out of it.
+- With a manifest every size is checked before anything is taken: a copy cut short fails the batch.
+- Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time.
+- A folder under the name of a batch that is done is taken for that batch, and waits.
+- Nothing of it is [prepared before the commit](#before-the-commit): it has no commit.
+- [The inbox's rules](#the-inboxs-rules) hold for it as for every batch.
+
+### The inbox's rules
+
+Ingest reads every batch as anyone's, whoever put it there:
+
+- Only regular files with one name count: a link, a folder or a file with a second name fails the batch.
+- A name is one path component, in the folder and in the manifest.
+- `.done` and the sidecar are read without following a link.
+- A file is taken by a rename, and looked at again on the server's side before anything is made of it.
+
+The drop checks a device's batch before its commit. These rules are a second wall behind that, and the only one for
+a folder put there by hand.
 
 ## The sidecar
 
@@ -28,7 +58,7 @@ A batch gets there from the laptop's import script, or from a paired device thro
 | `tags` | what the outing was: a list of names |
 | `note` | free text for the session's note |
 | `day_tags`, `day_note` | the device's tags and note of the day, said where this batch's own were put right on it |
-| `session` | a name for the session, from before places: the laptop's script and an older app say only this |
+| `session` | a name for the session, from before places: an older app says only this |
 | `imported_at` | when the batch was made, with its offset; its day stands in for a missing `date` |
 | `host` | the machine it came from |
 
@@ -126,8 +156,8 @@ What such a batch said of its session is kept in its record. The session made wh
 
 - A log that is in `blackbox/` already under its name or a counter of it (`<name>-2.bbl`), byte for byte, is kept
   once: the batch is given the one there. The same dump under another name is kept again.
-- The bytes are compared as the log comes in. The take renames the push user's own file, so a writer they kept
-  open across it can still change a log after it was kept once.
+- The bytes are compared as the log comes in. The take is a rename, so a writer that still holds a log open (a copy
+  into a folder put there by hand) can change it after it was kept once.
 - Two of a batch's logs that come to one file in `blackbox/` are both noted as the batch's.
 - The second of them is not attached again: one the pilot took out of the session stays out.
 - Another dump under a name that is taken gets a counter: `<name>-2.bbl`.
@@ -164,7 +194,7 @@ which clips the server has.
 - It is taken from the server's own copy of the clip, before the clip is probed, rebuilt or compressed.
 - It is kept in the database by the batch and the name the clip came under (the `fingerprints` table).
 - It stays when the clip is deleted, when its bin is emptied and when its original goes after its 90 days.
-- A copy pushed over a clip a run failed on has its own: the retry notes that one in place of the first.
+- A copy put over a clip a run failed on has its own: the retry notes that one in place of the first.
 - A clip a failed run had taken and left on the server's side keeps what was noted of it. The retry notes it only
   when nothing was: by then a rebuilt recording may lie under its name.
 - A clip is taken in two steps, with the note between them: out of the inbox into the batch's `taking/`, and on into
@@ -333,7 +363,7 @@ What was prepared is a cache and nothing more:
 - It goes with what it was prepared for: a file taken back, a batch dropped after its 7 days, a device revoked, and
   at the end of the batch's ingest. A batch that fails keeps it for its retry. The daily housekeeping removes what
   is left for a batch that is neither staged nor in the inbox.
-- A pushed batch (the laptop's) has nothing prepared: the inbox is the push user's ground.
+- A batch put into the inbox [by hand](#by-hand) has nothing prepared: only what a device stages is.
 
 What bounds it:
 
@@ -425,9 +455,9 @@ What it rests on:
 - A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
   the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,
   records it and decodes it.
-- A log pushed again before the retry is met after the one the run stopped on: the same dump is kept once, another
+- A log put there again before the retry is met after the one the run stopped on: the same dump is kept once, another
   dump under its name is kept beside it.
-- Both reads of a log pushed again are the batch's, in its record. The second is noted under
+- Both reads of a log put there again are the batch's, in its record. The second is noted under
   `<name>/<its name in blackbox/>`: no file in the inbox has a `/` in its name.
 - A log the run recorded is not recorded again. One the pilot took out of the session before the retry stays out.
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
@@ -461,7 +491,7 @@ Beside its `result`, a batch carries its times:
 
 | Key | When |
 |---|---|
-| `committed_at` | a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox); a pushed batch has none |
+| `committed_at` | a device committed the batch through [the drop](drop.md#an-upload-in-the-inbox); a batch put there [by hand](#by-hand) has none |
 | `started_at` | ingest began with it, the last time |
 | `finished_at` | ingest was done with it, or failed in it; a batch failed by a restart of the server keeps the time it had |
 
