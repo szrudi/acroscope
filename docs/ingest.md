@@ -457,6 +457,10 @@ What it rests on:
 - A retry files what is left under the session the batch is in by then, merged or renamed since: once a batch has a
   session, its sidecar no longer names it.
 - A batch a stopped server left running (a redeploy mid-ingest) is failed at the next start, so it can be retried.
+- A batch is said done while its folder and its marker are still in the inbox. A run that fails on that last write
+  leaves both, so the retry finds the batch, has nothing left to take, and says done.
+- A done batch's folder is cleared out of the inbox after that. One that cannot be cleared is said in the log and
+  stays: the batch is done all the same, and no run takes it up again.
 
 ## The batch's record
 

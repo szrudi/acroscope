@@ -515,23 +515,37 @@ def process_batch(batch: str, log=print) -> dict:
                 if back:
                     names = {v["file"]: v.get("name") or v["file"] for v in after["videos"]}
                     log(f"{batch}: the early matches put back: {', '.join(names.get(c, c) for c in back)}")
-        for f in intake.batch_entries(d):
-            if f.name.startswith(".") or f.name == "import.json":
-                f.unlink()
-        if not any(d.iterdir()):
-            d.rmdir()
         # what the batch brought, over every run, as the record reads it: a retry with nothing left to do still names the clips
         result = db.batch(batch)["result"] or {"clips": [], "logs": []}
         if rc:                               # the batch says its automatch failed (the log has the child's own words)
             result["automatch"] = f"exit {rc}"
         if device:
             ahead(prepare.clear)             # taken or not: nothing looks for it any more (a batch that failed keeps it for its retry)
+        # done is said while the batch's folder and its marker are still in the inbox: a write that fails here leaves
+        # what a run looks for (pending), and the retry finds a batch with nothing left to take and says it then.
+        # The other way round, a batch that had let go of its folder and then failed to say done was taken up by no
+        # run again: pending for good, its clips on their way for good
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
+        _let_go(d, batch, log)
         return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
         _tidy(work)
         db.set_batch(batch, status="failed", finished_at=now().isoformat(), error=f"{type(e).__name__}: {e}")
         raise
+
+
+def _let_go(d: Path, batch: str, log) -> None:
+    """A done batch's marker and sidecar out of the inbox, and its folder when nothing else is in it. The batch is
+    done by now, so whatever keeps this from happening is said and changes nothing: a done batch whose folder stays
+    is taken up by no run (pending), and its id stays taken."""
+    try:
+        for f in intake.batch_entries(d):
+            if f.name.startswith(".") or f.name == "import.json":
+                f.unlink()
+        if not any(d.iterdir()):
+            d.rmdir()
+    except Exception as e:  # noqa: BLE001  (the disk, something in the folder that is no plain file: none undoes a done batch)
+        log(f"{batch}: done; its folder in the inbox could not be cleared ({type(e).__name__}: {e})")
 
 
 def _look(clip: Path, source: str, rebuilt: Path) -> dict:

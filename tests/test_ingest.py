@@ -1208,6 +1208,69 @@ db.Db.add_batch_clip = add"""
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_consistent(self.root / "t.db", "late", 2)
 
+    def test_a_batch_whose_last_write_failed_is_finished_by_the_retry(self):
+        """The database refuses the batch's last write, the one that says done ("database is locked"). Its folder
+        had left the inbox by then: failed, tried again and pending, with no folder for a run to take up, the batch
+        stayed pending and its clips on their way for good. Done is said while the folder and its marker are still
+        there: a write that fails leaves both, and the retry finds a batch with nothing left to take and says it."""
+        b = self.two_clip_batch("last")
+        mine = fingerprints.of(b / "VID0001.mov")
+        r = self.run_patched("last", """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    if fields.get("status") == "done":
+        raise sqlite3.OperationalError("database is locked")
+    return real(self, batch, **fields)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0""")
+        self.assertIn("database is locked", r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("failed", "OperationalError: database is locked"))
+        self.assertEqual(sorted(p.name for p in b.iterdir()), [".done"])     # its clips are in; what a run looks for is still there
+        self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})
+        self.assertTrue(db.retry_batch("last"))                              # the player's retry, a device's
+        r = self.cli("ingest")                                               # and the server's turn takes it up: every pending batch
+        self.assertEqual((r.returncode, json.loads(r.stdout or "{}").get("batch")), (0, "last"), r.stdout + r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("done", None))
+        self.assertEqual(db.fingerprints([mine]), {mine: "have"})
+        self.assert_consistent(self.root / "t.db", "last", 2)
+
+    def test_a_done_batch_stays_done_whatever_becomes_of_its_folder(self):
+        """Once done is said, what is left of the batch in the inbox is only cleared away: a folder that cannot be
+        cleared is said in the log and changes nothing, and a run that stops right after it said done leaves a done
+        batch that no run takes up again."""
+        for i, (case, patch) in enumerate({
+                "the folder cannot be cleared": """real = ingest.intake.batch_entries
+def entries(d):
+    if not any(f.name.lower().endswith(".mov") for f in d.iterdir()):
+        raise OSError(30, "Read-only file system", str(d))
+    return real(d)
+ingest.intake.batch_entries = entries
+ingest._cli = lambda *a: 0""",
+                "the run stops as soon as it has said done": """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    real(self, batch, **fields)
+    if fields.get("status") == "done":
+        os._exit(9)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0"""}.items()):
+            with self.subTest(case):
+                batch = f"left{i}"
+                shutil.rmtree(self.data / "inbox", ignore_errors=True)       # the case before left its folder, as it should
+                b = self.two_clip_batch(batch)
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": f"left {i}"}))
+                self.env["ACROSCOPE_DB"] = str(self.root / f"l{i}.db")
+                shutil.rmtree(self.data / "originals", ignore_errors=True)
+                r = self.run_patched(batch, patch)
+                self.assertEqual(r.returncode, 9 if i else 0, r.stderr)
+                db = Db(self.root / f"l{i}.db")
+                self.assertEqual((db.batch(batch)["status"], db.batch(batch)["error"]), ("done", None))
+                self.assertEqual(len(db.load(f"2026-10-11-left-{i}")["videos"]), 2)
+                self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "import.json"])
+                if not i:
+                    self.assertIn(f"{batch}: done; its folder in the inbox could not be cleared (OSError: [Errno 30] Read-only file system", r.stdout)
+                self.assertEqual(self.cli("ingest").stdout.strip(), "nothing to ingest")
+
     def test_retry_with_a_manifest(self):
         """The first clip went in, the second was bad; the laptop pushes a good second clip and a new manifest. The
         clip already taken out of the batch must not fail the size check of the retry."""
