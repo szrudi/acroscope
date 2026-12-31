@@ -39,9 +39,29 @@ class Failed(subprocess.CalledProcessError):
 
 
 def server_side(said: str) -> bool:
-    """ffmpeg's words name a failure of the server's (the disk, the memory), not of the file it was given."""
+    """ffmpeg's words name a failure of the server's (the disk, the memory, a file that is not there to be read),
+    not of the file it was given."""
     return any(os.strerror(e) in said for e in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EROFS, errno.EIO, errno.ENOMEM,
-                                                errno.EMFILE, errno.ENFILE, errno.EACCES, errno.EPERM))
+                                                errno.EMFILE, errno.ENFILE, errno.EACCES, errno.EPERM,
+                                                errno.ENOENT, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT,
+                                                errno.EAGAIN))          # no thread to be had: ffmpeg's pthread_create
+
+
+def no_word_on_the_file(code: int, said: str) -> bool:
+    """An ffmpeg or ffprobe that ended this way said nothing of the file it was given: killed by a signal; never run,
+    or killed behind a wrapper (126 to 159 are the shell's and the loader's exits: 127 is an ffprobe whose libraries
+    found no memory to load into, 137 one a shell saw killed); ended above 0 without a word; or its words are of
+    the server's own trouble (server_side), with whatever exit. A good file ends like this too, so none of it makes
+    a file unreadable. ffmpeg's own exits are an error's number cut to a byte, and reach 255: 183 is data it cannot
+    read, 234 an argument it will not take. Those from 126 to 159 are the system's as well, never a word on the data.
+
+    The other way round it is not sure: a clip damaged in its index can make ffprobe say "Cannot allocate memory"
+    (a count in it read as a size no machine has). Told apart it cannot be, and in doubt the file is not judged.
+
+    And this is not all of the server's trouble. A read that fails after ffprobe's first is not said as one: it
+    comes out in words on the data ("moov atom not found"), or as an answer with a wrong length. So whoever sets a
+    file aside on ffprobe's word checks that word first (ingest._sure)."""
+    return code < 0 or 126 <= code <= 159 or (code > 0 and not said.strip()) or server_side(said)
 
 
 class Unreadable(Failed):
@@ -59,28 +79,54 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 def probe(path: Path, cached_only: bool = False) -> dict | None:
     """{duration, codec, width, height, fps, size} for a clip, cached. With cached_only, None when not probed yet
     (ffprobe over the Drive mount can take half a minute per clip the first time; never do that in a request).
-    Unreadable when ffprobe cannot read it, or finds no picture in it; Failed when ffprobe was killed."""
+    Unreadable when ffprobe looked at it and cannot read it, or finds no picture in it; Failed when it did not get
+    to look (no_word_on_the_file: killed, never started, the server's own trouble), which says nothing of the file
+    and is not kept."""
     st = path.stat()
-    cp = cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
+    cp = _kept(path, st)
     if cp.exists():
-        return json.loads(cp.read_text())
+        try:
+            return json.loads(cp.read_text())
+        except ValueError:                          # cut short as it was written (a full disk): no answer, so it is asked again
+            pass
     if cached_only:
         return None
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
            "format=duration:stream=codec_name,width,height,r_frame_rate", "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode:                                # killed by a signal (the OOM killer): nothing said about the file
-        raise (Unreadable if r.returncode > 0 else Failed)(r.returncode, cmd, r.stdout, r.stderr)
-    j = json.loads(r.stdout)
+    if no_word_on_the_file(r.returncode, r.stderr):
+        raise Failed(r.returncode, cmd, r.stdout, r.stderr)
+    if r.returncode:
+        raise Unreadable(r.returncode, cmd, r.stdout, r.stderr)
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        j = None
+    if not isinstance(j, dict):                     # an end as if all were well, and no answer: it looked at nothing
+        raise Failed(0, cmd, r.stdout, f"{path}: it ended without an answer")
     if not j.get("streams") or "duration" not in (j.get("format") or {}):
         raise Unreadable(0, cmd, r.stdout, f"{path}: no video stream with a duration in it")
     s = j["streams"][0]
     num, _, den = (s.get("r_frame_rate") or "0/1").partition("/")
-    info = {"duration": round(float(j["format"]["duration"]), 3), "codec": s.get("codec_name"),
-            "width": s.get("width"), "height": s.get("height"),
-            "fps": round(float(num) / float(den or 1), 3), "size": st.st_size}
+    try:
+        duration, fps = round(float(j["format"]["duration"]), 3), round(float(num) / float(den or 1), 3)
+    except (TypeError, ValueError, ZeroDivisionError):      # "N/A", a rate of 1/0: an index nothing can be made of
+        raise Unreadable(0, cmd, r.stdout, f"{path}: no length or frame rate that is a number in it (ffprobe says "
+                                           f"{j['format']['duration']} s, {s.get('r_frame_rate')} a second)") from None
+    info = {"duration": duration, "codec": s.get("codec_name"), "width": s.get("width"), "height": s.get("height"),
+            "fps": fps, "size": st.st_size}
     cp.write_text(json.dumps(info))
     return info
+
+
+def _kept(path: Path, st: os.stat_result) -> Path:
+    """Where probe keeps what it found of this file, as it is now: by its folder's name, its own, its size and time."""
+    return cache("probe", path.parent.name, f"{path.name}.{st.st_size}.{int(st.st_mtime)}.json")
+
+
+def forget(path: Path) -> None:
+    """Drop what probe keeps of this file, so that the next probe asks ffprobe again."""
+    _kept(path, path.stat()).unlink(missing_ok=True)
 
 
 def frame(path: Path, t: float, osd: bool = False, scale: int = 1) -> Path:

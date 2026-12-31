@@ -79,7 +79,20 @@ jobs:
       ACROSCOPE_URL: ""
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      # The download has hung until the job's ten minutes were up, and a release waits for this job: each try of it
+      # has a limit, and there are three. Only the download is cut short and tried again; the install that follows
+      # fetches nothing, so no half-installed package is left for a next try to trip over.
+      - name: ffmpeg, as Ubuntu ships it
+        run: |
+          for try in 1 2 3; do
+            if sudo timeout -k 5 30 apt-get update -q && sudo timeout -k 5 60 apt-get install -y -q --download-only ffmpeg; then
+              sudo timeout -k 5 120 apt-get install -y -q --no-download -o DPkg::Lock::Timeout=60 ffmpeg
+              exit
+            fi
+            echo "::warning::the download of ffmpeg did not finish (try $try of 3)"
+            sleep 5
+          done
+          exit 1
       # orangebox 0.5.0's wheel fails after installing (the Dockerfile says more)
       - run: python3 -m venv .venv && { .venv/bin/pip -q install --no-deps orangebox==0.5.0 || .venv/bin/python -c "import orangebox"; }
       - run: .venv/bin/python -m unittest tests.test_ingest.CutTest

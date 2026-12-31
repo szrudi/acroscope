@@ -22,6 +22,13 @@ and under `broken/` the unreadable ones, both by the names they came in under. A
 Only a folder named by a real day, written `YYYY-MM-DD`, is one of the bin's days; anything else in `trash/` is left
 alone.
 
+A clip is unreadable only by what ffprobe said of the clip itself. One the server
+[could not look at](ingest.md#a-clip-the-server-could-not-look-at) (ffprobe killed or never started, the server's
+memory or disk in its words) is not in the bin: it stays in its batch, which fails.
+
+Both words that bring a clip here from ingest, unreadable and too short, are
+[checked](ingest.md#the-word-that-sets-a-clip-aside-is-checked) first.
+
 A session deleted whole adds two folders there: `blackbox/` for its own logs, and `rest/` for what else its folders
 held.
 
