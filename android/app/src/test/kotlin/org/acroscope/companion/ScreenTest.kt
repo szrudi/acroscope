@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onChildren
 import org.acroscope.companion.core.Format
 import org.acroscope.companion.core.Kind
 import org.acroscope.companion.core.ServerStatus
@@ -49,11 +50,17 @@ class ScreenTest {
     private var beforeJob = 0
     private var storageOpened = 0
     private var alarms = 0
+    /** What Share handed on, and the phone's own back as the screen hears it. */
+    private val shared = mutableListOf<String>()
+    private var back: androidx.activity.OnBackPressedDispatcher? = null
     private val today = LocalDate.now().toString()
 
     /** The screen with what the first looks found already on it: a tap sent while it still fills in can miss its mark. */
     private fun show() {
-        rule.setContent { Screen(w.graph, openCard = { asked += it }, pickLogs = { logsPicked++ }, beforeJob = { beforeJob++ }, openStorage = { storageOpened++ }, alarm = { alarms++ }) }
+        rule.setContent {
+            back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            Screen(w.graph, openCard = { asked += it }, pickLogs = { logsPicked++ }, beforeJob = { beforeJob++ }, openStorage = { storageOpened++ }, alarm = { alarms++ }, share = { shared += it })
+        }
         kotlinx.coroutines.runBlocking { kotlinx.coroutines.joinAll(w.session.lookAtCard(), w.session.lookAtQuad(), w.session.askServer()) }
         rule.waitForIdle()
     }
@@ -1863,6 +1870,105 @@ class ScreenTest {
         wait { seen("erase") }                                                  // still on offer
     }
 
+
+    /** The log's lines as the screen shows them, from the top. */
+    private fun logLines(): List<String> = rule.onNodeWithTag("log-lines").onChildren().fetchSemanticsNodes()
+        .map { n -> n.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString("") { it.text } }
+
+    private fun openLog() {
+        if (!seen("log-open")) settings()
+        click("log-open")
+        wait { seen("log-lines") }
+    }
+
+    @Test
+    fun `the activity log is behind the gear, in the list's place, the newest line first, and back returns to the screen as it was`() {
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        assertFalse(seen("log-open"))                                           // nothing of it on the screen itself
+        settings()
+        click("log-open")
+        wait { seen("log-lines") }
+        assertFalse(seen("list"))
+        assertFalse(seen("log-empty"))
+        assertTrue(logLines().single().endsWith("card COBRA: 1 new clip (176 B), 0 collected before, 0 the server has (0 B), read only"), logLines().toString())
+        tag("log-back").performClick()
+        wait { seen("list") }
+        assertFalse(seen("log-lines"))
+        assertTrue(seen("settings-done"))                                       // the settings still open, as they were left
+        click("start")
+        wait { w.session.collect.value is Work.Finished }
+        openLog()
+        val lines = logLines()
+        assertTrue(lines.first().endsWith("card COBRA: 0 new clips (0 B), 1 collected before, 0 the server has (0 B), read only"), lines.toString())   // the newest on top
+        val at = listOf("collect ended: 1 clip collected", "collected VID00001.mov (176 B) into batch ", "collect started: the card's clips", "card COBRA: 1 new clip").map { what -> lines.indexOfFirst { what in it } }
+        assertEquals(at.sorted(), at, lines.toString())
+        assertTrue(at.none { it < 0 }, lines.toString())
+        assertTrue(lines.all { Regex("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d .+").matches(it) }, lines.toString())       // each with its time
+    }
+
+    @Test
+    fun `a line said while the log is shown comes onto it, on top`() {
+        show()
+        openLog()
+        assertTrue(seen("log-empty"))                                           // nothing done yet: said so
+        assertEquals(emptyList(), logLines())
+        w.session.setAutoErase(true)
+        wait { !seen("log-empty") }
+        assertTrue(logLines().single().endsWith("erase the quad by itself switched on"))
+        w.session.setAutoErase(false)
+        wait { logLines().size == 2 }
+        assertTrue(logLines().first().endsWith("erase the quad by itself switched off"))
+    }
+
+    @Test
+    fun `share hands on the whole log as text, with what the app is first, the server by its host name, and never the token or where it was flown`() {
+        kotlinx.coroutines.runBlocking { w.session.pair(CODE).join() }
+        w.store.update { it.copy(settings = it.settings.copy(event = "the hidden meadow")) }
+        w.card(FakeFile("VID00001.mov", movie(100)))
+        show()
+        click("start")
+        wait { w.session.collect.value is Work.Finished }
+        w.drop.fail = java.io.IOException("Failed to connect to drop.example.org/203.0.113.7:443")
+        click("upload")
+        wait { w.session.upload.value is Work.Finished }
+        openLog()
+        assertEquals(emptyList(), shared)
+        tag("log-share").performClick()
+        val text = shared.single()
+        val lines = text.trimEnd().lines()
+        assertTrue(lines.first().startsWith("acroscope companion ${BuildConfig.VERSION_NAME} on Android "), lines.first())
+        assertEquals(w.graph.log.lines.value, lines.drop(1))                    // then every line, the oldest first, as the log has them
+        assertTrue(lines.any { it.endsWith("paired with drop.example.org") }, text)
+        assertTrue(lines.any { "collected VID00001.mov (176 B) into batch ${w.store.now.batches.single().id}" in it }, text)
+        assertTrue(lines.any { it.endsWith("upload run ended: the server could not be reached: Failed to connect to drop.example.org") }, text)
+        for (never in listOf(org.acroscope.companion.core.Pairing.parse(CODE).token, "acroscope://pair?url", "https://", "203.0.113.7", ":443", "the hidden meadow"))
+            assertFalse(never in text, "$never in:\n$text")
+    }
+
+    @Test
+    fun `the phone's own back leaves the log and not the app`() {
+        show()
+        openLog()
+        rule.runOnUiThread { back!!.onBackPressed() }
+        wait { seen("list") }
+        assertFalse(seen("log-lines"))
+        assertTrue(seen("settings-done"))
+    }
+
+    @Test
+    fun `a note being typed is kept when the log is opened over it`() {
+        w.paired()
+        show()
+        click("day-note")
+        tag("day-note").performTextInput("gusty, new props")
+        assertEquals("", w.store.now.settings.noteOn(today))                    // not at every letter
+        openLog()
+        assertEquals("gusty, new props", w.store.now.settings.noteOn(today))
+        tag("log-back").performClick()
+        wait { seen("list") }
+        assertEquals("gusty, new props", typed("day-note"))
+    }
 
     @Test
     fun `the settings hold what the app does by itself, freeing the card once paired and erasing the quad always`() {

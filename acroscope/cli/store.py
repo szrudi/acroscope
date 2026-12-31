@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .. import ingest, share
-from ..ingest import trash
+from ..ingest import fingerprints, trash
 from ..sources import blackbox, video
 from ..store import edits, sessions, upkeep
 from ..config import DATA_DIR
@@ -157,7 +157,8 @@ def cmd_session(a):
 def cmd_housekeeping(a):
     if sessions.remote():
         sys.exit("housekeeping runs on the server")
-    out({"originals_removed": ingest.cleanup_originals(log=lambda m: print(m, file=sys.stderr)),
+    out({"fingerprints_noted": fingerprints.backfill(),      # first: from the originals and the trash, before any of them goes
+         "originals_removed": ingest.cleanup_originals(log=lambda m: print(m, file=sys.stderr)),
          "trash_emptied": upkeep.cleanup_trash(log=lambda m: print(m, file=sys.stderr)),
          "bin_forgotten": trash.tidy(log=lambda m: print(m, file=sys.stderr)),     # the rows of what the trash let go
          "shares_taken_down": share.cleanup_expired(log=lambda m: print(m, file=sys.stderr)),
@@ -193,5 +194,5 @@ def add(sp) -> None:
     p.add_argument("action", choices=["rename", "date", "move", "merge", "delete", "delete-session"]); p.add_argument("session"); p.add_argument("arg", nargs="?")
     p.add_argument("to", nargs="?", help="for move: the session the clip goes to")
     p.add_argument("--yes", action="store_true", help="for delete-session: also when the session has moments or matches"); p.set_defaults(f=cmd_session)
-    p = sp.add_parser("housekeeping", help="delete originals past their retention, drop what a device staged and never finished, back the database up into the data dir")
+    p = sp.add_parser("housekeeping", help="delete originals past their retention, drop what a device staged and never finished, note the fingerprints of clips held from before, back the database up into the data dir")
     p.set_defaults(f=cmd_housekeeping)

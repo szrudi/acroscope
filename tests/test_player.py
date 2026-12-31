@@ -1207,6 +1207,55 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("no sound", texts[1])
         self.assertNotIn("re-timed", texts[0] + texts[2])
 
+    def test_the_loop_goes_along_with_a_jump(self):
+        """Rudi, 2026-12-31: with the loop on, a jump to another moment was thrown back to the looped one's start. The
+        loop goes to the moment jumped to, in another clip too; a jump to a spot outside it (the strip, a suggestion)
+        ends it, one inside it does not. The button says which."""
+        page = self.open("2026-10-16-swipe")
+        page.evaluate("""() => {
+          let at = 0; Object.defineProperty(v, 'currentTime', {configurable: true, get: () => at, set: t => { at = t; }});   // the clips here do not play
+          Object.defineProperty(v, 'duration', {configurable: true, get: () => 100}); v.play = () => Promise.resolve();
+          window.tick = t => { if (t !== undefined) at = t; v.dispatchEvent(new Event('timeupdate')); return at; };
+          const other = S.videos.find(x => x.file !== clip).file, m = (id, video, start, end) => ({id, video, start, end, title: id, note: '', tags: ['roll']});
+          S.moments = [m('a', clip, 10, 14), m('b', clip, 30, 34), m('c', other, 50, 54)]; filter = new Set(); window.__here = clip; renderMoments();
+          window.state = () => [loopM, document.getElementById('loopBtn').classList.contains('on')]; }""")
+        page.evaluate("() => { playMoment('a'); toggleLoop(); }")
+        self.assertEqual(page.evaluate("() => [tick(14.1), state()]"), [10, ["a", True]])          # it loops
+        self.assertEqual(page.evaluate("() => { playMoment('b'); return [tick(), state()]; }"), [30, ["b", True]])
+        self.assertEqual(page.evaluate("() => tick(34.2)"), 30)                                    # and the new one loops
+        strip = "(t) => { strip.onclick({offsetX: t / 100 * strip.clientWidth}); return [Math.round(tick()), state()]; }"
+        self.assertEqual(page.evaluate(strip, 32), [32, ["b", True]])                              # inside it
+        self.assertEqual(page.evaluate(strip, 70), [70, [None, False]])                            # outside: it ends
+        page.evaluate("""() => { playMoment('a'); toggleLoop(); sugg = [{tag: 'flip', title: 'flip', start: 60, end: 61, why: 'test', numbers: {}}];
+          suggErr = ''; renderSugg(); document.querySelector('#sugg .m').onclick({target: {dataset: {}}}); }""")
+        self.assertEqual(page.evaluate("() => [tick(), state()]"), [59.5, [None, False]])
+        page.evaluate("() => { playMoment('a'); toggleLoop(); playMoment('c'); }")                  # in another clip
+        page.wait_for_function("() => clip !== window.__here && v.currentTime === 50")
+        self.assertEqual(page.evaluate("() => [tick(54.3), state()]"), [50, ["c", True]])
+        page.evaluate("() => loadClip(window.__here)")                                              # a clip chosen by itself
+        self.assertEqual(page.evaluate("() => state()"), [None, False])
+        self.assertEqual(page.evaluate("() => { playMoment('a'); playMoment('b'); return [tick(40), state()]; }"), [40, [None, False]])   # off stays off
+
+    def test_a_moment_hides_the_suggestion_it_is_and_not_its_neighbour(self):
+        """Rudi, 2026-12-31: two orbits 0.3 s apart, and saving the second hid the first as well. A moment hides the
+        suggestions it covers, or, when it covers none, the nearest one within a second (a moment marked by hand, a
+        little off)."""
+        page = self.open(self.SUGG)
+        left = page.evaluate("""(cases) => cases.map(([ms, es]) => {
+          S.moments = ms.map(([start, end, tag], i) => ({id: 'x' + i, video: clip, title: 'x', note: '', tags: [tag], start, end}));
+          sugg = es.map(([start, end, tag]) => ({tag, title: tag, start, end, why: 'test', numbers: {}}));
+          suggErr = ''; renderSugg(); return window._open.map(e => e.start); })""", [
+            [[[25.5, 32.9, "orbit"]], [[19.61, 25.23, "orbit"], [25.53, 32.86, "orbit"]]],      # the real pair
+            [[[25.5, 32.9, "orbit"]], [[19.61, 25.53, "orbit"], [25.53, 32.86, "orbit"]]],      # end to start: a rounded edge is no cover
+            [[[19.6, 25.2, "orbit"]], [[19.61, 25.23, "orbit"], [25.53, 32.86, "orbit"]]],      # the first one saved
+            [[[10, 20, "roll"]], [[11, 11.5, "roll"], [14, 14.5, "roll"], [20.4, 21, "roll"]]],   # one moment over two rolls, a third after it
+            [[[12, 13, "roll"]], [[10, 20, "roll"]]],                                             # trimmed to a part of it
+            [[[12, 12.5, "roll"]], [[10.6, 11.4, "roll"], [12.8, 13.2, "roll"]]],                 # by hand, a little off: the nearest
+            [[[12, 12.5, "roll"]], [[13.6, 14, "roll"]]],                                         # more than a second off
+            [[[12, 12.5, "flip"]], [[12, 12.5, "roll"]]],                                         # another tag
+        ])
+        self.assertEqual(left, [[19.61], [19.61], [25.53], [20.4], [], [10.6], [13.6], [12]])
+
     def test_suggestions_keep_their_clicks_after_the_moments_render(self):
         """Rudi: accept on a suggestion worked at first, then after playing and clicking around did nothing, and a
         suggestion no longer jumped. renderMoments put its click handler on every `.m` in the page, the suggestion rows

@@ -85,6 +85,7 @@ session whole. Nothing of it is lost for 7 days.
 | what else its folders held | `trash/<date>/<session>/rest/` |
 | its row (place, tags, note, date), its logs' order, its matches and moments | the database keeps them while it is in the bin |
 | a share of one of its moments | the link stays up, as it does for a deleted clip |
+| its clips' fingerprints | they stay in the database for good: the drop still says [`have`](drop.md#which-clips-the-server-has) for a clip of it, in the bin, emptied or brought back |
 
 - Its folders in `videos/` and `originals/` go, so a scan does not make it again.
 - The CLI wants `--yes` when moments or matches go with it. The picker asks, and says how many.

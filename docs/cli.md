@@ -10,6 +10,8 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 - **Output** is a table or a line for humans; `--json` gives JSON on the commands that list or measure.
 - **`acroscope --version`** says which store the CLI is using: the local database, or the server from
   `ACROSCOPE_URL` (see [A CLI on another machine](data.md#a-cli-on-another-machine)).
+- **A server with a token** gets it from the CLI's `ACROSCOPE_TOKEN`, or from `~/.config/acroscope/token`
+  ([From the CLI](access.md#from-the-cli)). Without it every command ends with one line that says so.
 - **It starts with the CLI's own version**, and the commit when its build knows it
   (see [Which build is running](releases.md#which-build-is-running)).
 
@@ -48,7 +50,7 @@ The agent side. Every command below is `acroscope <command>`. `acroscope --help`
 | `devices` | The devices that may upload through [the drop](drop.md). |
 | `devices add <name>` | Pairs one, and prints its token, once. |
 | `devices revoke <id>` | Stops a device's token; what it had staged goes. |
-| `housekeeping` | Originals past retention go; `trash/` days older than 7 go (their `broken/` after 90; the bin forgets them); a batch a device staged and left for 7 days goes; expired shares go; the database is backed up into `state/`. |
+| `housekeeping` | The [fingerprints](ingest.md#a-clips-fingerprint) of clips held from before are noted, before anything goes; originals past retention go; `trash/` days older than 7 go (their `broken/` after 90; the bin forgets them); a batch a device staged and left for 7 days goes; expired shares go; the database is backed up into `state/`. |
 
 ## Logs and matching
 
@@ -135,7 +137,7 @@ More in [OSD profiles](osd-profiles.md).
 
 | Command | What it does |
 |---|---|
-| `serve [--host 0.0.0.0] [--port 8070]` | Runs the player and the API. `--no-warm`: without the background loop, so no scan every 5 minutes (nor the decoding and probing at start), no ingest of the inbox, no daily housekeeping. |
+| `serve [--host 127.0.0.1] [--port 8070]` | Runs the player and the API, on this machine alone. `--host 0.0.0.0` opens it to every machine that reaches this one: set `ACROSCOPE_TOKEN` then, or it warns at its start ([Who the server answers](access.md)). `--no-warm`: without the background loop, so no scan every 5 minutes (nor the decoding and probing at start), no ingest of the inbox, no daily housekeeping. |
 
 ## Units and conventions (from the log)
 

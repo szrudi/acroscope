@@ -1,7 +1,12 @@
 # The player and the configuration page
 
-`acroscope serve` on the box that holds the data; open `http://<host>:8070/` in Chrome. Pick a session, pick a clip,
-play.
+`acroscope serve` on the box that holds the data; open `http://127.0.0.1:8070/` in Chrome there, or
+`http://<host>:8070/` from another machine once the server is [opened to it](access.md). Pick a session, pick a
+clip, play.
+
+A server with a token asks for it once, on a page of its own, and the browser keeps it
+([In a browser](access.md#in-a-browser)).
+It is one shared token: there are no accounts.
 
 ![The player: a session's clips with their matched arms, the log under the video, the live readout, tags and moments](player.png)
 
@@ -9,6 +14,8 @@ play.
 
 - **The strip** under the video shows the moments, the suggested untagged events (hollow), the arm coverage and the
   throttle.
+- **A suggestion is hidden once it is saved**: by a moment of its tag that covers it, or that is the nearest to it
+  within a second. The next trick of the same kind stays suggested, however close it follows.
 - **The readout** shows arm time, throttle, tilt and vbat at the playhead.
 - **The virtual sticks**, over the picture where a log covers it, show the log's sticks (Mode 2: throttle and yaw
   left, pitch and roll right), each dragging its last 0.8 s behind it.
@@ -120,7 +127,7 @@ A taller screen (a tablet) and a desktop window keep their own layouts.
 | `i` `o` | the in and the out point |
 | `t` | tag from in to out |
 | `n` `p` | the next, the previous moment |
-| `l` | loop the current moment |
+| `l` | loop the current moment, on or off. The loop goes along to the next moment you jump to; a jump to a spot outside the moment ends it |
 | `s` | the virtual sticks on, off |
 
 ## The tabs
@@ -173,6 +180,9 @@ has six tabs:
 
 Under every tab, a line says which build the server is: its version, and the start of its commit when the build
 knows it (see [Which build is running](releases.md#which-build-is-running)).
+
+Under that, a second line says when the server is open: other machines reach it and it asks for no token
+([Who the server answers](access.md)).
 
 ### The tags tab
 

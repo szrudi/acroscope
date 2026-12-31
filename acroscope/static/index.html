@@ -396,7 +396,9 @@ const passes = m => !filter.size || (m.tags || []).some(t => filter.has(t));
 const pill = t => `<span class="tag" style="--c:${esc(tagColor(t))}">${esc(t)}</span>`;
 const fmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60); return m + ':' + (t - m * 60).toFixed(1).padStart(4, '0'); };
 const parse = s => { s = String(s).trim(); if (s.includes(':')) { const [m, x] = s.split(':'); return +m * 60 + +x; } return +s; };
-const api = (p, o) => fetch(p, o).then(r => r.json());
+// a 401 is the server asking for its token (this browser's cookie gone, or the token changed): the page is opened again,
+// which leads to where it is asked for; nothing waits on the answer
+const api = (p, o) => fetch(p, o).then(r => r.status === 401 ? (location.reload(), new Promise(() => {})) : r.json());
 const asList = x => Array.isArray(x) ? x : [];   // a list endpoint that answered {error} (a log that will not decode): nothing to show
 // a clip's readable name ("2026-10-07_007") and its short form ("007"); the file name on disk is its id
 const clipName = f => (S && S.videos.find(x => x.file === f)?.name) || f.replace(/\.[^.]+$/, '');
@@ -924,7 +926,7 @@ function renderLogs() {
     const t = Math.max(0, +el.dataset.t - 1.0);   // a second before the arm, so the ARMED moment is on screen
     if (clip !== el.dataset.v) await loadClip(el.dataset.v);
     if (clip !== el.dataset.v) return;              // another clip chosen meanwhile
-    v.currentTime = t; v.play();
+    jumpTo(t); v.play();
   });
   if ($('#logsAutomatch')) $('#logsAutomatch').onclick = automatchSession;
   $('#logs').querySelectorAll('[data-lmv]').forEach(el => el.onclick = () => moveLog(el.dataset.lmv));
@@ -1001,7 +1003,7 @@ document.querySelectorAll('aside .tab').forEach(tb => tb.onclick = () => {
 let loadSeq = 0;   // the latest loadClip: an earlier one finishing late (a swipe on meanwhile) writes nothing
 async function loadClip(file) {
   const seq = ++loadSeq;
-  clip = file; cur = null; loopM = null; closeEditor(); closeShare();   // the share panel reads this clip's playhead: it goes with the clip (#59 review)
+  clip = file; cur = null; setLoop(null); closeEditor(); closeShare();   // the share panel reads this clip's playhead: it goes with the clip (#59 review)
   localStorage.setItem('acro.clip', file); setUrl();
   const gone = S.videos.find(x => x.file === file)?.missing_since;
   if (gone) { v.removeAttribute('src'); v.load(); } else v.src = `/video/${encodeURIComponent(S.session)}/${encodeURIComponent(file)}`;
@@ -1075,9 +1077,16 @@ async function loadSugg(name, file) {
   if (S.session !== name || clip !== file) return;     // moved on meanwhile
   sugg = asList(r); suggErr = Array.isArray(r) ? '' : (r.error || 'no answer');
 }
+// the suggestions a moment stands for, of its tags: those it covers (the middle of one inside the other, so that two
+// tricks end to start stay two), else the nearest within a second: a moment marked by hand can be a little off
+function savedAs(m) {
+  const same = sugg.filter(e => (m.tags || []).includes(e.tag)), mid = x => (x.start + x.end) / 2, has = (x, t) => x.start <= t && t <= x.end;
+  const covered = same.filter(e => has(m, mid(e)) || has(e, mid(m))), off = e => Math.max(e.start - m.end, m.start - e.end);
+  return covered.length ? covered : same.filter(e => off(e) < 1).sort((a, b) => off(a) - off(b)).slice(0, 1);
+}
 function renderSugg() {
   const ms = S.moments.filter(m => m.video === clip);
-  const open = sugg.filter(e => !ms.some(m => e.start < m.end + 1 && e.end > m.start - 1 && (m.tags || []).includes(e.tag)))
+  const saved = new Set(ms.flatMap(savedAs)), open = sugg.filter(e => !saved.has(e))
     .filter(e => !filter.size || filter.has(e.tag));
   $('#scount').textContent = `(${open.length})`;
   $('#sugg').innerHTML = open.map((e, i) => `<div class="m" data-i="${i}"><span class="dia" style="color:${esc(tagColor(e.tag))}">◇</span>
@@ -1086,18 +1095,26 @@ function renderSugg() {
   document.querySelectorAll('#sugg .m').forEach(el => el.onclick = e => {
     const s = open[+el.dataset.i];
     if (e.target.dataset.acc !== undefined) return openEditor({video: clip, start: s.start, end: s.end, title: s.title, tags: [s.tag], note: '', why: s.why, metrics: s.numbers});
-    v.currentTime = Math.max(0, s.start - 0.5); v.play();
+    jumpTo(Math.max(0, s.start - 0.5)); v.play();
   });
   window._open = open;
 }
 
 // ---- playback
+// the loop is on a moment: it goes along to the one jumped to, and ends with a jump to a spot outside it (it threw every
+// jump back to its own start)
+function setLoop(id) { loopM = id; $('#loopBtn').classList.toggle('on', !!loopM); }
+function jumpTo(t) {
+  const m = S.moments.find(x => x.id === loopM);
+  if (m && (t < m.start - 0.3 || t >= m.end)) setLoop(null);
+  v.currentTime = t;
+}
 function playMoment(id) {
-  const m = S.moments.find(x => x.id === id); if (!m) return;
+  const m = S.moments.find(x => x.id === id), looping = !!loopM; if (!m) return;
   if (m.video !== clip) {   // load it, then play (unless moved on meanwhile); the moment is where ◀◀ ▶▶ step from already
-    loadClip(m.video).then(() => { if (clip === m.video && cur === id) playMoment(id); }); cur = id; return;   // not if stepped on meanwhile
+    loadClip(m.video).then(() => { if (clip === m.video && cur === id) playMoment(id); }); cur = id; if (looping) setLoop(id); return;   // not if stepped on meanwhile
   }
-  cur = id; v.currentTime = m.start; v.play().catch(() => {}); renderMoments(); setUrl();   // a refused play (a clip that will not load, autoplay rules) leaves it paused there
+  cur = id; if (looping) setLoop(id); v.currentTime = m.start; v.play().catch(() => {}); renderMoments(); setUrl();   // a refused play (a clip that will not load, autoplay rules) leaves it paused there
   document.querySelector(`.m[data-id="${id}"]`)?.scrollIntoView({block: 'nearest'});
 }
 // ◀◀ ▶▶: from the moment playing, or, with none (a clip just changed), from here: this clip at this time
@@ -1219,7 +1236,7 @@ function toggleSticks() {
 }
 for (const b of ['#sticksBtn', '#sticksTog']) $(b).classList.toggle('on', showSticks);
 $('#sticksTog').onclick = e => { e.currentTarget.blur(); toggleSticks(); };   // blurred: space plays, it does not press the button again
-strip.onclick = e => { const D = v.duration; if (!D) return; v.currentTime = (e.offsetX / strip.clientWidth) * D; };
+strip.onclick = e => { const D = v.duration; if (!D) return; jumpTo((e.offsetX / strip.clientWidth) * D); };
 window.addEventListener('resize', drawStrip);
 // the key hints take the header's free space when they fit; a status message comes first: while there is one, it
 // keeps 160 px and the hints step aside until it clears (a fixed breakpoint hid them on a screen with room to spare)
@@ -1268,7 +1285,7 @@ async function saveMoment() {
 async function delMoment(id) {
   const m = S.moments.find(x => x.id === id); if (!m || !confirm(`delete "${m.title}"?`)) return;
   await api(`/api/session/${encodeURIComponent(S.session)}/moment/${id}`, {method: 'DELETE'});
-  S.moments = S.moments.filter(x => x.id !== id); if (cur === id) cur = null; if (loopM === id) loopM = null;
+  S.moments = S.moments.filter(x => x.id !== id); if (cur === id) cur = null; if (loopM === id) setLoop(null);
   if (SH && SH.moment === id) closeShare();               // its share panel goes with it: the next moment can get this id
   renderClips(); renderMoments(); renderSugg(); drawStrip();
 }
@@ -1405,7 +1422,7 @@ let inT = null, outT = null;
 function markIn() { inT = v.currentTime; if (ed) setIn(); flash('in ' + fmt(inT)); }
 function markOut() { outT = v.currentTime; if (ed) setOut(); flash('out ' + fmt(outT)); }
 function tagNow() { if (!clip) return; v.pause(); const a = inT ?? Math.max(0, v.currentTime - 3), b = outT ?? v.currentTime + 3; openEditor({video: clip, start: Math.min(a, b), end: Math.max(a, b), tags: []}); inT = outT = null; }
-function toggleLoop() { loopM = loopM ? null : cur; $('#loopBtn').classList.toggle('on', !!loopM); readout(); }
+function toggleLoop() { setLoop(loopM ? null : cur); readout(); }
 // the on-screen controls do what the keys do
 document.querySelectorAll('.mctl button').forEach(b => b.onclick = () => {
   const a = b.dataset.act;

@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged file's work done before its commit), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged file's work done before its commit, fingerprints: what tells a clip from every other), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -48,14 +48,29 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - The drop (#75, `acroscope/ingest/drop.py`, routes `acroscope/server/drop.py`): the door a paired device (the
   companion app) uploads through, tus 1.0.0 plus a commit; `docs/drop.md` has the protocol and
   `tests/drop_client.py` the device's side. Its rules, each pinned in `tests/test_drop.py` or `tests/test_drop_api.py`:
-  every path under `/drop/` asks for the device's token first (401 otherwise; the rest of the API is as open as it was);
+  every path under `/drop/` asks for the device's token first (401 otherwise; never the server's own token, which the rest of the API asks for where it is set);
   a path with a `.` or `..` segment (in everything sent before the query, decoded: behind a `%2F`, a `;` or a `#` too) is a 404 on every route
   (`Handler._drop`), which is what keeps a proxy's
   login-free `/drop/*` rule from being a way to the API (the proxy matches the resolved path and forwards the written one);
   files are staged in `drop/<device>/<batch>/files/`, root's own and never inside `inbox/`; the commit is one rename
   with `.done` already written, onto nothing (a folder or a link by that name in the inbox refuses it); names go through
   `drop.batch_ok`/`name_ok`/`device_ok` before any path is built; a batch id is used once, since the app deletes its
-  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
+  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); the
+  one thing it hears of a batch that is not its own is whether the server has a clip whose fingerprint it sends, or is
+  getting it (#135, `POST /drop/fingerprints`, `drop.known`: two lists and nothing else, so no batch, device, file or
+  session; `have` only for a clip that a batch which is done took in, or one held from before that no batch noted, so
+  nothing lets a card be freed of a clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
+  database, since a commit moves a clip from the first into the second); a clip's fingerprint is worked out by the
+  server from bytes that are its own (a staged clip once it is whole, the commit, ingest's take, housekeeping's
+  backfill; never one a device sent) by hashing two MiB of it, which reads the bytes and makes nothing of them, and
+  the row of a clip its batch took in is never taken out or written over, whatever becomes of the clip (a session
+  deleted whole and brought back among it, a commit under its batch's id too: `Db.set_fingerprints`), while what a
+  commit noted of a batch it never moved goes with the staging (`drop._forget_unmoved`); it is of the clip as it came, never of an encode (one prepared ahead neither) or of a rebuilt
+  recording, so a retry keeps what was noted of a clip an earlier run took (`note_fingerprint(over=False)`; a clip is in the
+  work folder's `taken/` only once it is noted, in `taking/` before), and it is
+  not `drop.file_stamp`, which tells a preparation which file on disk it is of without reading it; `ingest/fingerprints.py` and
+  the app's `Fingerprint.kt` are one function, changed together, and `tests/data/fingerprints.json` is the vectors
+  both sides' tests read; a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
   `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
@@ -122,7 +137,11 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   lists it as in the foreground before it asks); a stop lets go of the piece on its way at once (`DropClient.call`'s
   `stop`, by giving the request up: the client speaks HTTP/1.1, where that closes the connection); a change to the drop's protocol changes `DropClient` and
   `tests/drop_client.py` in the same PR, and `DropContractTest` (the Kotlin client against an `acroscope serve` child
-  from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree. Building on joan:
+  from this checkout, `ACROSCOPE_PYTHON` naming the Python) is what says they still agree; the activity log
+  (`ActivityLog`, #97: what the app did, which the pilot shares as text) never holds the device's token or a pairing
+  code, of an address only a host name, of a file its name and size, and of a batch its id, never its place, tags or
+  note: every line goes through `Scrub`, and whatever part of the app acts says so there, the jobs too
+  (`ActivityLogTest`, `SessionLogTest`, `ScreenTest`'s share test). Building on joan:
   `android/scripts/setup.sh` once (JDK 21 in `~/.jdks`, the SDK in `~/Android/Sdk`, no root), then
   `JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk ./gradlew --no-daemon :core:test :app:testDebugUnitTest
   :app:assembleDebug` in `android/`. **Memory:** joan has 8 GB shared with other sessions; a run with daemons
@@ -209,6 +228,40 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   with (`PK.base`), so what another tab stored meanwhile stays. The places list is on
   the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
   by the test browser, never from Rudi's own.
+- Who the server answers (#10 step 3, `acroscope/server/guard.py`, `docs/access.md`): every request comes in through
+  `Handler._door` (every `do_*` is that one function): an address that cannot be read is a 400 (`_misspelt`), then
+  the drop (`_drop`, its own door), then `_kept_out`, then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
+  `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
+  400 (chunked, a length that is no number, two lengths, a header line the parser gave up on, `headers.defects`:
+  what a proxy and this server could read differently), and
+  so is a body on a GET or a HEAD (no route reads one; an answer given without the token must leave nothing on a
+  connection it keeps, or a proxy's next request on it, somebody else's, finishes what was left: such an answer
+  reads the whole body or ends the connection, `_refuse`);
+  a `Host` that is a name is a 403 on a server that listens on its own machine alone and has no token (DNS
+  rebinding; `srv.local`, set by `serve` from the address it bound, so a handler on a test's own
+  `ThreadingHTTPServer` has neither this rule nor the `open` note); a write another site's page sent is a 403,
+  token or not (`guard.foreign`: `Sec-Fetch-Site` where the browser gives it, else `Origin` against `Host` and
+  `X-Forwarded-Host`; neither header is no browser); `/login` is the page that asks; then the token
+  (`guard.carries`: `Authorization: Bearer`, or the cookie, which holds `guard.cookie_for(token)` and never the
+  token). Without the token only `/login`, the way there from `/` and `/config`, and `/drop/` answer anything.
+  After the route, `_door` reads and throws away a body the route did not read (`_body` says when it did), or ends
+  the connection: a route that reads a body another way than `_body` says so the same way (`_body_read`).
+  `_door` and `_kept_out` decide by `parts` alone, which is what the tests read; `RoutesReadTest` pins that.
+  Every page the server sends carries `Content-Security-Policy: frame-ancestors 'self'` (`OWN_FRAMES`: by content
+  type in `_file`, and in `_ask`), so no other origin's page shows it in a frame; the share preview is the
+  player's own frame, of its origin. A page sent another way than those two sends the header too (the test asks
+  every route). `/login` is the address of the page that asks for the token and no login: no accounts, no names.
+  Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
+  token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
+  address; every comparison with it goes through `guard._same`; the server takes it from its environment alone
+  (`config.TOKEN`), the CLI from the environment or `~/.config/acroscope/token` (`config.SERVER_TOKEN`, sent
+  unredirected by `Remote._open`); `serve` does not start with one under 16 characters, and starts with none while
+  saying what that means when other machines reach it (the hosted stack runs that way until its token is set). The
+  tests read the routes off the handler's source (what it compares `parts` with): a route written another way (a
+  table, `self.path`) needs that reading taught, and `RoutesReadTest` says so. A test's raw request to a server
+  child needs a `Host` that is an address or `localhost`. The suite runs with no `ACROSCOPE_TOKEN` in the
+  environment: a test's server child inherits it and would ask its clients for it; joan's CLI has its token in the
+  file.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
@@ -246,7 +299,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so read it with
   `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own CLAUDE.md.
 - A local server for trying things: `ACROSCOPE_DB=/tmp/x.db ACROSCOPE_URL= acroscope serve --port 8071`, then the CLI
-  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set. A local
+  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set, and listens
+  on 127.0.0.1 unless `--host` says otherwise. A local
   server on joan has no clips unless you pull some (the `d4` recipe: `/video/<session>/<file>` for the clip,
   `/api/file?path=/cache/arms/<stem>/...` for the decoded arms, an empty file with the log's name in `blackbox/`).
 - Versions and releases (#10 step 3, `docs/releases.md`): the version is one line in `acroscope/__init__.py`
@@ -267,7 +321,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   test that skips for another reason gets its reason there, or the container what it needs); beside them
   `_image-smoke.yml`, which builds the image three ways (the first through
   `compose.yaml`, as the live stack does) and starts it from `compose.example.yaml` (the file for other people: it
-  pulls the image and publishes the port on 127.0.0.1, since the server has no login). joan has no Docker: a
+  pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it without
+  one and with one). joan has no Docker: a
   change to the Dockerfile or to either compose file is tested by that workflow, on the PR. The homelab's
   `compose.yaml` builds the repo and is the live stack's: it stays as it is.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
@@ -278,7 +333,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   examples, tests and issue text use neutral session and place names (the synthetic `2026-10-04-motor-jitter-testing`
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
 - **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
-  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
+  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `access`, `player`
   (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`, `releases`. A change
   in behaviour
   changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
@@ -355,8 +410,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   boot offset across cut static exactly. Legacy `cuts.json` sidecars next to older clips are not read.
 - An MCP server over the same store and metrics, for agents other than Claude Code.
 - The container runs as root (the dataset is root-owned); a non-root user is a to-do with the homelab side.
-- No authentication on the server itself: the SSO guards only the player's URL; the container port (the door the
-  CLI uses) answers every read and write to anything on the home network, by design. Path checks are the only
-  authorisation. The one exception is `/drop/`, which asks for a device token on every request; `POST /api/devices`,
-  which mints one, is as open as the rest. Who reaches it is in the homelab README; the plan for a token, a localhost default bind and an
-  origin check on writes is in the 2026-10-17 comment on #10.
+- The server's door is one shared token (`ACROSCOPE_TOKEN`, #10 step 3): no accounts, no limit on wrong tokens
+  (hence its length), no button to sign out, no https of its own. A server that other machines reach without a
+  token answers all of them, by its operator's choice, and warns; whether the hosted stack has one is a homelab
+  setting (its README). Path checks remain the only authorisation among those who are let in.

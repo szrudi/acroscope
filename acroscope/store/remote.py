@@ -5,6 +5,7 @@ server's endpoints, and the commands that need the clips, the logs or the cache 
 with frames and sheets fetched back through fetch() (GET /api/file). Nothing on the client machine needs the data.
 """
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -16,26 +17,42 @@ class RemoteError(RuntimeError):
 
 
 class Remote:
-    def __init__(self, url: str):
-        self.url = url.rstrip("/")
+    def __init__(self, url: str, token: str = ""):
+        # a header carries one line of plain ASCII, and refuses anything else with an error that quotes it: said
+        # here instead, without what was found
+        if token and not re.fullmatch(r"[!-~]+", token):
+            raise RemoteError(f"the token for {url} is no token: one line of plain ASCII with no space in it, in ACROSCOPE_TOKEN or as the one line of "
+                              "~/.config/acroscope/token (a file that can be read)")
+        self.url, self._token = url.rstrip("/"), token
 
     def __repr__(self):
         return f"server {self.url}"
+
+    def _open(self, url: str, data: bytes | None = None, method: str = "GET"):
+        """One request to the server, with its token when the client has one. The token goes to the server it is for
+        and no further: where the answer sends the client on (a proxy's login on another host), it is left behind."""
+        req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"} if data is not None else {})
+        if self._token:
+            req.add_unredirected_header("Authorization", f"Bearer {self._token}")
+        return urllib.request.urlopen(req, timeout=600)
+
+    @staticmethod
+    def _said(e: urllib.error.HTTPError) -> str:
+        """What a refusal says: the server's own words when it gave them."""
+        try:
+            return json.loads(e.read()).get("error", str(e))
+        except Exception:  # noqa: BLE001
+            return str(e)
 
     def _call(self, method: str, path: str, body: dict | None = None, **query):
         q = {k: v for k, v in query.items() if v is not None}
         url = self.url + path + ("?" + urllib.parse.urlencode(q) if q else "")
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with self._open(url, data, method) as r:
                 out = json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
-            try:
-                msg = json.loads(e.read()).get("error", str(e))
-            except Exception:  # noqa: BLE001
-                msg = str(e)
-            raise RemoteError(f"{method} {path}: {msg}") from None
+            raise RemoteError(f"{method} {path}: {self._said(e)}") from None
         except urllib.error.URLError as e:
             raise RemoteError(f"{self.url}: {e.reason}") from None
         if isinstance(out, dict) and "error" in out and len(out) == 1:
@@ -134,22 +151,24 @@ class Remote:
     def fetch(self, path: str, dest):
         """A file the server's CLI made (under its cache dir) into `dest`."""
         q = urllib.parse.urlencode({"path": path})
-        with urllib.request.urlopen(self.url + "/api/file?" + q, timeout=600) as r, open(dest, "wb") as f:
-            f.write(r.read())
+        try:
+            with self._open(self.url + "/api/file?" + q) as r:
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            raise RemoteError(f"GET /api/file: {self._said(e)}") from None
+        except urllib.error.URLError as e:
+            raise RemoteError(f"{self.url}: {e.reason}") from None
+        with open(dest, "wb") as f:
+            f.write(data)
         return dest
 
     def fetch_log(self, name: str, dest):
         """A .bbl as it is (GET /blackbox/<file>, the player's ⤓) into `dest`. Nothing is written when it is refused."""
-        req = urllib.request.Request(self.url + "/blackbox/" + urllib.parse.quote(name))
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with self._open(self.url + "/blackbox/" + urllib.parse.quote(name)) as r:
                 data = r.read()
         except urllib.error.HTTPError as e:
-            try:
-                msg = json.loads(e.read()).get("error", str(e))
-            except Exception:  # noqa: BLE001
-                msg = str(e)
-            raise RemoteError(f"GET /blackbox/{name}: {msg}") from None
+            raise RemoteError(f"GET /blackbox/{name}: {self._said(e)}") from None
         except urllib.error.URLError as e:
             raise RemoteError(f"{self.url}: {e.reason}") from None
         with open(dest, "wb") as f:
