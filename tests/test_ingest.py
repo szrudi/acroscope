@@ -601,10 +601,10 @@ class IngestTest(_Scratch):
     def test_what_counts_in_a_folder_put_there_by_hand(self):
         """docs/ingest.md, "By hand", of what is in the folder: a clip and a log are known by their names, in capitals
         or small letters, and a file under any other name is left where it is (one that begins with a dot goes with
-        the marker): the batch is done without it and its folder stays. With no sidecar the day is the folder's own,
-        not its name's. A batch that failed is not tried
-        again by itself, put right or not: the retry does that. And what waits under a done batch's name is a new
-        batch under a new one."""
+        the marker): the batch is done without it and its folder stays. A manifest that says another size than is
+        there, more or less, fails the batch. With no sidecar the day is the folder's own, not its name's. A batch that
+        failed is not tried again by itself, put right or not: the retry does that. And what waits under a done
+        batch's name is a new batch under a new one."""
         b, again = self.data / "inbox" / "20261231-153000", self.data / "inbox" / "20261231-160000"
         turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
                                       env=self.env, capture_output=True, text=True)

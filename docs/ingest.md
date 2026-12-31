@@ -44,16 +44,18 @@ Where the folder goes:
 What counts in it:
 
 - A clip is a file whose name begins with `VID` and ends in `.mov`, `.mp4` or `.avi`.
-- A log is a file whose name ends in `.bbl`. One that begins with a dot is a log too: `._FLIGHT.bbl`, which macOS
-  leaves beside a copy on another file system, is taken as one. Remove such files first.
+- A log is a file whose name ends in `.bbl`.
+- A name that begins with a dot and ends in `.bbl` is a log too: `._FLIGHT.bbl`, which macOS leaves beside a copy on
+  a card or a share, is taken as one. Remove such files first.
 - Capitals and small letters are the same in both.
 - A file under any other name is left in the folder, and nothing says so: the batch is `done` without it.
-- One of those whose name begins with a dot is removed with the marker instead.
+- A file under another name that begins with a dot (`.DS_Store`, `._VID0001.mov`) is removed with the marker
+  instead.
 - With a manifest every size it names is checked before anything is taken: a copy cut short fails the batch. A file
   it does not name is not checked.
-- Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time: the day the folder was last changed,
-  on the server's clock (UTC in the image), not the day in its name. The day flown is for
-  [the sidecar](#the-sidecar) to say.
+- Without a sidecar the batch goes to `<date>-unsorted`, by the folder's time.
+- The folder's time is the day the folder was last changed, on the server's clock: UTC in the image.
+- It is not the day in the folder's name. The day flown is for [the sidecar](#the-sidecar) to say.
 
 What becomes of it:
 
@@ -493,8 +495,10 @@ What it rests on:
 - A failed batch stays in `inbox/` with its error shown. An error carries ffmpeg's or ffprobe's own words.
 - It is not tried again by itself. Once what failed is put right, **retry** on its row in the player's inbox tab
   tries it again.
-- `acroscope ingest <batch>` on the server's machine tries it again too, at once. Beside a batch the server is
-  ingesting it could take a clip number that batch is about to.
+- `acroscope ingest <batch>` tries it again too, at once, where the server runs: with the image that is
+  `docker compose exec acroscope acroscope ingest <batch>`.
+- A batch picks its clip numbers when it starts. One run by hand and one the server starts beside it could give
+  two clips of a day the same number.
 - A retry does not import a clip or a log twice, and keeps the failure it answers (`retried`, which the inbox shows).
 - A run that stops on a log (the server dies, the database refuses the record) leaves the log on the server's side of
   the batch, with its name in `blackbox/` when it got that far. The retry finds it there as the very same file,

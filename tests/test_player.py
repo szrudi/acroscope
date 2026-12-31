@@ -650,11 +650,13 @@ class PlayerTest(unittest.TestCase):
                   await renderInbox();
                   const e = document.querySelector('#inbox .empty'), r = e.getBoundingClientRect();
                   return {text: e.innerText, rows: document.querySelectorAll('#inbox .batch').length, open: $('#inboxCount').textContent,
+                          hit: e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)),
                           top: r.top, bottom: r.bottom, high: innerHeight, fits: e.scrollWidth <= e.clientWidth, right: r.right, inner: innerWidth}; }""")
                 self.assertEqual(said["text"], "inbox empty: a paired device hands batches in, or a folder is put into inbox/<batch>/ with a .done marker")
                 self.assertEqual((said["rows"], said["open"]), (0, ""))
-                # on the screen, and then inside its tab: a line in a pane that is not shown has no size, and fits anything
-                self.assertTrue(0 <= said["top"] < said["bottom"] <= said["high"], said)
+                # on the screen, and then inside its tab: a line in a pane that is not shown has no size, and fits anything.
+                # Its middle is the line itself: not moved off to a side, not under something else
+                self.assertTrue(0 <= said["top"] < said["bottom"] <= said["high"] and said["hit"], said)
                 self.assertTrue(said["fits"] and said["right"] <= said["inner"] + 0.5, said)
 
     def stage(self, device: str, batch: str, files: dict, quiet: float = 0, sidecar: dict | None = None, lengths: str | None = None) -> None:
