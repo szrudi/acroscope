@@ -13,6 +13,8 @@ A server with a token asks for it once, on a page of its own, and the browser ke
 
 - **The strip** under the video shows the moments, the suggested untagged events (hollow), the arm coverage and the
   throttle.
+- **A suggestion is hidden once it is saved**: by a moment of its tag that covers it, or that is the nearest to it
+  within a second. The next trick of the same kind stays suggested, however close it follows.
 - **The readout** shows arm time, throttle, tilt and vbat at the playhead.
 - **The virtual sticks**, over the picture where a log covers it, show the log's sticks (Mode 2: throttle and yaw
   left, pitch and roll right), each dragging its last 0.8 s behind it.
@@ -124,7 +126,7 @@ A taller screen (a tablet) and a desktop window keep their own layouts.
 | `i` `o` | the in and the out point |
 | `t` | tag from in to out |
 | `n` `p` | the next, the previous moment |
-| `l` | loop the current moment |
+| `l` | loop the current moment, on or off. The loop goes along to the next moment you jump to; a jump to a spot outside the moment ends it |
 | `s` | the virtual sticks on, off |
 
 ## The tabs

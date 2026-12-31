@@ -29,6 +29,7 @@ The files go by [tus](https://tus.io) 1.0.0 (core, creation, termination); the c
 | `POST /drop/batches/<batch>/retry` | | a failed batch of this device's, tried again |
 | `GET /drop/device` | | who the token is, the quota and what is staged |
 | `GET /drop/events` | | [what to offer for the next batch](#what-a-device-offers): the places' names, the tags |
+| `POST /drop/fingerprints` | `{"fingerprints": [...]}` | `{"have": [...], "arriving": [...]}`: [which of these clips the server has](#which-clips-the-server-has) |
 
 - Every request carries `Authorization: Bearer <token>`. Without a valid token every path under `/drop/` answers 401.
 - The tus requests carry `Tus-Resumable: 1.0.0`.
@@ -89,6 +90,7 @@ tab, in `acroscope inbox` and in `GET /api/inbox`. Its row says what the server 
   until it is dropped.
 - No staged batch is listed through `/drop/`: a device hears of the batches it handed in.
 - Of the staging a device hears one number: the bytes all devices have staged together (`GET /drop/device`).
+- And of a clip it asks about by its fingerprint, that the clip is [arriving](#which-clips-the-server-has).
 
 The commit's time is kept on the batch as `committed_at`:
 
@@ -104,6 +106,76 @@ see [Before the commit](ingest.md#before-the-commit).
 - A clip is compressed and its clock read. Its bytes are only read; while that runs it has a second name, a link
   in the server's own `prep/` folder beside the staging.
 - A clip's encode is kept in the data dir's `prep/`, not in the staging and never in the inbox.
+
+## Which clips the server has
+
+Two devices may read the same card: the phone and a laptop. So that neither sends a clip the other sent, nor keeps
+one on the card that is safe on the server, a device asks (#135): `POST /drop/fingerprints` with the fingerprints of
+clips it holds.
+
+A clip's fingerprint is SHA-256 over its size (eight bytes, big-endian), its first MiB and its last MiB, written as
+64 hex digits in lower case.
+
+- The companion app works it out on the card (`Fingerprint.kt`).
+- The server works it out from the bytes it received (`acroscope/ingest/fingerprints.py`): it is never sent one.
+- `tests/data/fingerprints.json` holds the vectors both sides check.
+
+The answer is two lists of the fingerprints asked about, each in the order asked:
+
+| Key | The clips |
+|---|---|
+| `have` | ingest is done with the batch that brought the clip |
+| `arriving` | on their way: staged whole by any device, or in a batch ingest is not done with (pending, running, failed) |
+
+- A clip in neither list is not on the server: its device sends it.
+- A clip that is `arriving` is not sent again, and stays on the card.
+- Only a clip the server has may be freed from the card.
+
+What `have` means:
+
+- **It is kept for good.** The server keeps the fingerprint, not the clip: a clip deleted since, and its bin emptied,
+  is still `have`. It went up, and no card offers it again.
+- **Whatever ingest made of the clip**: filed, [too short to keep](ingest.md#a-clip-too-short-to-keep) or
+  [set aside as unreadable](ingest.md#an-unreadable-clip).
+- **Only what ingest took in.** A done batch has the clips its record names. One a failed run left behind, and that
+  never came through, is not `have`.
+- **A failed batch has nothing yet**: its clips stay `arriving` until a retry is done with it.
+- **A commit changes nothing of a clip its batch took in.** Should one come under a batch's id again, what is noted
+  of a clip ingest took in stays, and no other file gets a fingerprint under that clip's name: ingest takes no clip
+  twice.
+
+What `arriving` means:
+
+- **From the clip's last byte on.** A clip partly here has no fingerprint yet: its last MiB is part of it.
+- **Not before the upload.** A clip another device collected and has not sent yet is not known to the server.
+- **No longer, once it leaves the staging**: taken back, replaced by another file, dropped with a batch nobody
+  finished, or gone with its device.
+- **A commit that was cut short** before its batch moved to the inbox leaves the clips staged. They are arriving as
+  staged clips are, and no longer: what that commit noted of them is forgotten at the next question.
+
+Where a fingerprint comes from:
+
+| When | Which clips |
+|---|---|
+| the drop's commit | the clips the manifest names |
+| ingest takes a clip out of the inbox | every clip, a pushed batch's too: from the bytes as they came, before anything is made of them |
+| the nightly housekeeping | the clips held from before the server kept fingerprints, from their original or from the bin's copy as it came |
+
+- A pushed batch's clip is known from when ingest takes it, not while the batch waits in the inbox.
+- A clip from before whose bytes are gone (its original past its days, its bin emptied) has no fingerprint: a card
+  that still holds it sends it once more.
+- A clip [prepared before the commit](ingest.md#before-the-commit) is arriving like any staged clip, and its
+  fingerprint is the staged file's: never its encode's.
+- A [session deleted whole](bin.md#a-deleted-session), in the bin or brought back, changes nothing: its clips are still `have`.
+- The fingerprint is not the stamp a preparation knows a staged file by: see
+  [A clip's fingerprint](ingest.md#a-clips-fingerprint).
+
+The bounds:
+
+- A question has at most 1 MiB: some 15,000 fingerprints.
+- A larger one is refused (413).
+- A fingerprint asked twice is answered once.
+- A fingerprint that is not 64 hex digits in lower case refuses the whole question (400).
 
 ## What a device may do
 
@@ -132,6 +204,8 @@ A device is trusted like the push user, no further:
   drop keeps, and it gives way to an upload.
 - **A device reaches only its own staging.**
 - **Nothing is read back** or listed through this door.
+- **It asks about a clip by its fingerprint**: working one out takes the clip's size, its first MiB and its last.
+  The answer says whether the server has that clip or is getting it, and nothing else of it.
 
 ## What a device hears
 
@@ -139,6 +213,10 @@ A device is trusted like the push user, no further:
   stands now. `result` holds the `clips` and `logs` there now, and the `gone`, `short`, `broken` and `repaired`
   clips by the names the device sent (see [the batch's record](ingest.md#the-batchs-record)).
 - **The recent event names**.
+- **Of a clip it holds, whether the server has it** or is getting it, whichever device sent it
+  ([Which clips the server has](#which-clips-the-server-has)). This is the one thing a device hears of a batch that
+  is not its own, and it is so on purpose: the devices are one pilot's. The answer names no batch, device, file or
+  session.
 
 ## An upload that stops
 

@@ -7,6 +7,7 @@ The protocol is tus 1.0.0 (core, creation, termination) for the files, plus a co
     HEAD   <location>                                                                             -> Upload-Offset
     PATCH  <location>                           Upload-Offset, the bytes                          -> 204, Upload-Offset
     POST   /drop/batches/<batch>/commit         {"files": {name: bytes}}                          -> the batch's status
+    POST   /drop/fingerprints                   {"fingerprints": [...]}                           -> {"have": [...], "arriving": [...]}
 
 every request with `Authorization: Bearer <the device's token>` and `Tus-Resumable: 1.0.0`."""
 import base64
@@ -69,6 +70,13 @@ class DropClient:
         status, out = self.json("POST", f"/drop/batches/{batch}/commit", {"files": files})
         if status != 200:
             raise RuntimeError(f"commit {batch}: {status} {out}")
+        return out
+
+    def known(self, fingerprints: list[str]) -> dict:
+        """Of these clips, by fingerprint: the ones the server has, and the ones on their way to it."""
+        status, out = self.json("POST", "/drop/fingerprints", {"fingerprints": fingerprints})
+        if status != 200:
+            raise RuntimeError(f"fingerprints: {status} {out}")
         return out
 
     def push(self, batch: str, files: dict[str, bytes], piece: int = 1 << 20) -> dict:

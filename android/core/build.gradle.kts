@@ -23,6 +23,8 @@ tasks.test {
     // change on the server's side runs the tests again instead of finding them up to date or in the build cache
     inputs.files(fileTree("../../acroscope") { exclude("**/__pycache__/**") }).withPropertyName("server").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("python", providers.environmentVariable("ACROSCOPE_PYTHON").orElse(""))
+    // FingerprintTest reads the vectors the server's tests read too: a change to them alone runs the tests again as well
+    inputs.file("../../tests/data/fingerprints.json").withPropertyName("vectors").withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

@@ -3,6 +3,7 @@ package org.acroscope.companion.core
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -41,6 +43,11 @@ data class Device(val id: String, val name: String, val quota: Long, val staged:
  *  then what the sessions without one are called) and the sessions' tags. */
 data class Labels(val places: List<String> = emptyList(), val tags: List<String> = emptyList())
 
+/** What the server says of the clips it was asked about by their [Fingerprint]. `have`: ingest is done with the
+ *  batch that brought the clip, whatever became of the clip since. `arriving`: on its way there, staged whole by any
+ *  device or in a batch ingest is not done with. A clip in neither is not on the server. */
+data class Known(val have: Set<String>, val arriving: Set<String>)
+
 /** The server's upload door as the app uses it (the server's `docs/drop.md`). */
 interface Drop {
     fun device(): Device
@@ -58,6 +65,8 @@ interface Drop {
     fun declare(batch: String, name: String, length: Long)
     fun commit(batch: String, files: Map<String, Long>): ServerStatus
     fun retry(batch: String): ServerStatus
+    /** Which of these clips, each by its [Fingerprint], the server has or is getting, whichever device sent them. */
+    fun known(fingerprints: Collection<String>): Known
 }
 
 /**
@@ -253,4 +262,12 @@ class DropClient(
         status("committing $batch", json("POST", "${path(batch)}/commit", buildJsonObject { putJsonObject("files") { files.forEach { (n, s) -> put(n, s) } } }))
 
     override fun retry(batch: String): ServerStatus = status("retrying $batch", json("POST", "${path(batch)}/retry"))
+
+    override fun known(fingerprints: Collection<String>): Known =
+        json("POST", "/drop/fingerprints", buildJsonObject { putJsonArray("fingerprints") { fingerprints.forEach { add(it) } } }).let { o ->
+            read("POST /drop/fingerprints") {
+                fun list(key: String) = o[key]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+                Known(list("have"), list("arriving"))
+            }
+        }
 }
