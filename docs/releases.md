@@ -27,7 +27,7 @@ A build knows its version, and the commit it was made from when something told i
 | Where | What it says |
 |---|---|
 | `acroscope --version` | `acroscope 0.1.0, commit 1a2b3c4 (data …, cache …, store …)`. Without a commit: `acroscope 0.1.0 (data …)`. |
-| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. |
+| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. An open server adds `"open": true` ([Who the server answers](access.md#where-it-listens)). |
 | The configuration page | A line under every tab: `acroscope 0.1.0 · 1a2b3c4`, the whole hash on hover. |
 
 - **`acroscope --version` on another machine** is that machine's CLI. The server's own build is what its
@@ -70,23 +70,37 @@ With Docker and its compose plugin:
 - **A day gets in** as a folder in `data/inbox/` ([Ingest](ingest.md#a-batch)).
 - **From the phone**, through [the drop](drop.md), it gets in once the phone reaches the server: not with the
   port as the example file publishes it (see below).
+- **The server warns in its log** (`docker compose logs`) while it has no token: in a container it cannot see that
+  the port is kept to this machine.
 - **The CLI** is in the image: `docker compose exec acroscope acroscope sessions`.
 
-### There is no login
+### Who reaches it
 
-The server has no authentication of its own yet. Only [the drop](drop.md) asks for a paired device's token.
+[Who the server answers](access.md) has the rules. With the example file:
 
-- **Whoever reaches the port** can read, change and delete everything acroscope holds.
-- **The example file publishes the port on the machine's own address** (`127.0.0.1:8070:8070`), where no other
-  machine reaches it.
+- **The port is published on the machine's own address** (`127.0.0.1:8070:8070`), where no other machine reaches
+  it.
 - **Docker Engine before 28.0.0** let machines on the same network segment reach a port published that way.
-- **Every program on that machine reaches it.** A web page open in a browser there can send it requests too: the
-  server does not ask where a request comes from.
+- **Every program on that machine reaches it**, and without a token it answers them all. That includes a page from
+  anywhere that has its own name point at the machine ([Under a name](access.md#under-a-name)): a token keeps it
+  out.
 - **A phone does not reach it**, so the companion app cannot upload until the port is opened or a reverse proxy
   stands in front.
-- **`8070:8070` opens it** to every machine that can reach this one.
-- **Open it only** on a network you trust, or behind a reverse proxy that asks for a login. The companion app then
-  needs a way past that login for `/drop/` alone: [Behind a reverse proxy](drop.md#behind-a-reverse-proxy).
+
+To open it to the other machines of a network:
+
+1. Make a token: `openssl rand -hex 32`.
+2. Put it in a file named `.env` beside `compose.yaml`, as one line: `ACROSCOPE_TOKEN=<the token>`.
+3. Change the `ports:` line to `"8070:8070"`.
+4. `docker compose up -d`. The warning is gone from the log.
+5. Open `http://<this machine>:8070/` on the phone or the other computer, and give the token once.
+6. Pair the phone's companion app on the configuration page's devices tab ([Pairing](drop.md#pairing)). The app
+   needs no token of the server's.
+
+- **A CLI on another machine** sends the token too: [From the CLI](access.md#from-the-cli).
+- **`8070:8070` without a token** opens everything to every machine that can reach this one.
+- **Behind a reverse proxy that asks for a login**, the companion app needs a way past that login for `/drop/`
+  alone: [Behind a reverse proxy](drop.md#behind-a-reverse-proxy).
 
 ## Making a release
 

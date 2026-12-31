@@ -72,7 +72,7 @@ revoked ones on request.
 
 ## Where a share is served
 
-The server has no authentication of its own, so a share is a static bundle, served by something else:
+A share is for people who are not let into the server, so it is a static bundle, served by something else:
 
 - **A web server serves the shares folder**, read-only, on a domain of its own. `compose.yaml` runs one on `:8071`
   (`shares.Caddyfile`: no listing, nothing hidden, `X-Robots-Tag: noindex`). The public name in front of it is the

@@ -14,7 +14,7 @@ from datetime import date
 from pathlib import Path
 
 from ..sources import blackbox, video
-from ..config import DB_PATH, SERVER_URL, VIDEOS_DIR
+from ..config import DB_PATH, SERVER_TOKEN, SERVER_URL, VIDEOS_DIR
 from .db import now
 
 
@@ -28,7 +28,7 @@ def store():
     if _store is None:
         if SERVER_URL:
             from .remote import Remote
-            _store = Remote(SERVER_URL)
+            _store = Remote(SERVER_URL, SERVER_TOKEN)
         else:
             from .db import Db
             if not DB_PATH.exists():

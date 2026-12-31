@@ -95,7 +95,9 @@ A CLI on another machine does not open the database. Set `ACROSCOPE_URL=http://<
   `detach`, `tag`, `recut`, `sessions`, `inbox`, `bin`, `share`, `unshare`, `shares` (the list is `cli.PROXIED`);
 - frames and sheets come back as files into the local cache;
 - such a command runs as a job on the server that the client polls (`POST /api/cli` with `async`,
-  `GET /api/cli/<job>`), so a long one (automatch over a whole session) hits no read timeout.
+  `GET /api/cli/<job>`), so a long one (automatch over a whole session) hits no read timeout;
+- a server with a token is sent it: `ACROSCOPE_TOKEN`, or the one line of `~/.config/acroscope/token`
+  ([From the CLI](access.md#from-the-cli)).
 
 Nothing on that machine needs the data dir. `acroscope --version` says which store the CLI is using: the local
 database, or the server.
@@ -124,6 +126,7 @@ All of them are environment variables.
 | `ACROSCOPE_DB` | the database file | `~/.local/share/acroscope/acroscope.db` |
 | `ACROSCOPE_CACHE` | the cache | `~/.cache/acroscope` |
 | `ACROSCOPE_URL` | the server a CLI on another machine talks to | the one line of `~/.config/acroscope/url`, else the local database. Set but empty: the local database, the file not read |
+| `ACROSCOPE_TOKEN` | on a server: the token every request is asked for ([Who the server answers](access.md#the-token)). On a CLI on another machine: the token it sends that server | a server asks for none. A CLI reads the one line of `~/.config/acroscope/token`, else sends none. Set but empty: none, the file not read |
 | `ACROSCOPE_FONTS` | a folder of `.mcm` fonts for the [OSD profiles](osd-profiles.md), for a machine without the internet | fetched once into `~/.cache/acroscope-fonts` |
 | `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |
