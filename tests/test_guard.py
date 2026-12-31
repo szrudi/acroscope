@@ -325,12 +325,13 @@ class TokenTest(unittest.TestCase):
                 status, h, body = self.s.ask(method, path)
                 self.assertEqual((status, h.get("location"), body), (302, there, b""), (method, path))
         for method, path, body in (("GET", "/drop/device", None), ("GET", "/drop", None), ("POST", "/drop/batches/b/commit", b"{}"), ("PATCH", "/drop/batches/b/files/x", b"x"),
-                                   ("OPTIONS", "/drop/x", None), ("DELETE", "/drop/batches/b/files/x", None)):
+                                   ("OPTIONS", "/drop/x", None), ("DELETE", "/drop/batches/b/files/x", None), ("POST", "/drop/fingerprints", b'{"fingerprints": []}')):
             status, h, out = self.s.ask(method, path, body=body)
             self.assertEqual((status, h.get("www-authenticate"), h.get("tus-resumable")), (401, "Bearer", "1.0.0"), (method, path))
             self.assertIn("paired device", json.loads(out)["error"])
         # the server's own token is no device's, and a device's is not the server's
         self.assertEqual(self.s.ask("GET", "/drop/device", bearer())[0], 401)
+        self.assertEqual(self.s.ask("POST", "/drop/fingerprints", {**bearer(), "Content-Type": "application/json"}, b'{"fingerprints": []}')[0], 401)
         dev = self.api.add_device("a phone")
         self.addCleanup(self.api.revoke_device, dev["id"])
         self.assertEqual(self.s.ask("GET", "/drop/device", bearer(dev["token"]))[0], 200)
