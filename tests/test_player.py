@@ -1207,6 +1207,26 @@ class PlayerTest(unittest.TestCase):
         self.assertIn("no sound", texts[1])
         self.assertNotIn("re-timed", texts[0] + texts[2])
 
+    def test_a_moment_hides_the_suggestion_it_is_and_not_its_neighbour(self):
+        """Rudi, 2026-12-31: two orbits 0.3 s apart, and saving the second hid the first as well. A moment hides the
+        suggestions it covers, or, when it covers none, the nearest one within a second (a moment marked by hand, a
+        little off)."""
+        page = self.open(self.SUGG)
+        left = page.evaluate("""(cases) => cases.map(([ms, es]) => {
+          S.moments = ms.map(([start, end, tag], i) => ({id: 'x' + i, video: clip, title: 'x', note: '', tags: [tag], start, end}));
+          sugg = es.map(([start, end, tag]) => ({tag, title: tag, start, end, why: 'test', numbers: {}}));
+          suggErr = ''; renderSugg(); return window._open.map(e => e.start); })""", [
+            [[[25.5, 32.9, "orbit"]], [[19.61, 25.23, "orbit"], [25.53, 32.86, "orbit"]]],      # the real pair
+            [[[25.5, 32.9, "orbit"]], [[19.61, 25.53, "orbit"], [25.53, 32.86, "orbit"]]],      # end to start: a rounded edge is no cover
+            [[[19.6, 25.2, "orbit"]], [[19.61, 25.23, "orbit"], [25.53, 32.86, "orbit"]]],      # the first one saved
+            [[[10, 20, "roll"]], [[11, 11.5, "roll"], [14, 14.5, "roll"], [20.4, 21, "roll"]]],   # one moment over two rolls, a third after it
+            [[[12, 13, "roll"]], [[10, 20, "roll"]]],                                             # trimmed to a part of it
+            [[[12, 12.5, "roll"]], [[10.6, 11.4, "roll"], [12.8, 13.2, "roll"]]],                 # by hand, a little off: the nearest
+            [[[12, 12.5, "roll"]], [[13.6, 14, "roll"]]],                                         # more than a second off
+            [[[12, 12.5, "flip"]], [[12, 12.5, "roll"]]],                                         # another tag
+        ])
+        self.assertEqual(left, [[19.61], [19.61], [25.53], [20.4], [], [10.6], [13.6], [12]])
+
     def test_suggestions_keep_their_clicks_after_the_moments_render(self):
         """Rudi: accept on a suggestion worked at first, then after playing and clicking around did nothing, and a
         suggestion no longer jumped. renderMoments put its click handler on every `.m` in the page, the suggestion rows
