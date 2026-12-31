@@ -118,12 +118,20 @@ What it does now (0.3):
     started with the screen there.
   - **Not given all the same**: the app looks whether the phone really has the run in the foreground. One that is
     not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
+  - **The ordinary job's time**: the phone ends an ordinary job after half an hour at most, and after ten minutes
+    once three of the app's jobs ran ten minutes or longer within a day (Android's own numbers). Such a run is
+    tried again like any the phone cuts short, with what went up kept.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
+  - **One run at a time**: WorkManager starts the next try of a run the phone stopped without waiting for that
+    run to come to its end. The next try waits for it, so that it finds what the stopped one kept.
+  - **A try that waits** says so in the activity log, and so does one the phone stops while it waits.
   - **Kept when the app is closed**: what the phone did not give is stored with the app's state. A later try for
     which the phone starts the app anew asks for nothing either: the phone would refuse it like the last, and the
     try would be lost to the asking.
   - **Asked again**: once the app was opened, which is also what gives that time back.
+  - **Opened in that moment**: a refusal that comes while the app is being opened is not kept. A run not given the
+    foreground asks once more with the app in front, before it sends anything.
   - **A flaw in the phone's count** (seen on Android 17; the same code is in 15 and 16): a job put in the
     foreground with the app in front books all the time the phone has been awake since it was switched on. A run
     in a pocket is not touched by it while the app was open in the last six hours. One for which the phone had to
@@ -162,7 +170,7 @@ What it does now (0.3):
   - **A batch is said by its id**, as the server's own log says it: never by its place, tags or note.
   - **Bounded**: 100 000 characters, some thousand lines; past that the oldest lines go. It is one file in the
     app's own storage, beside the state.
-- **The version** is the last line of the screen (`version 0.3.21-debug` on a debug build), taken from the build.
+- **The version** is the last line of the screen (`version 0.3.25-debug` on a debug build, for one), taken from the build.
 
 Not yet: a QR code for pairing.
 

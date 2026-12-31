@@ -139,12 +139,15 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   changes, and an upload by itself refused then sends nothing in that run and is tried again without asking,
   `Session.refused`, so that it stays a job the phone stops when the Wi-Fi goes, and kept in the state,
   `State.foregroundRefused`, until the screen was there, since a later try can be started in a new process, which
-  the phone refuses like the last; refused is also a job that asked
+  the phone refuses like the last (with the screen there by the time of the phone's answer nothing is kept, and the
+  job asks once more before it sends); refused is also a job that asked
   and is not in the foreground when the phone is looked at, `Graph.foreground`, since WorkManager keeps the phone's
   no to `Service.startForeground` to itself, and one the phone stopped with -128, the day's `dataSync` time over by
   its count, which Android 15 to 17 gets wrong after an ask with the app in front: PR 148 has the trace; the jobs
   stay `dataSync` all the same, Rudi, 2026-12-26: `specialUse` has no time limit, and Google Play asks for a reason
-  before it takes an app with it; a job also looks every two seconds whether the phone holds the app's process for
+  before it takes an app with it; each job runs one run at a time, `turns` in `Workers.kt`, since WorkManager starts
+  the next try of a job it stopped before the stopped one has come to its end, and the next has to find what that
+  one kept (a try that waits says so in the log); a job also looks every two seconds whether the phone holds the app's process for
   anything, `Graph.held`, since WorkManager 2.12.0, in an app the phone starts for a job after a swipe ended the
   last one, takes the swipe for a force stop, schedules its jobs again and ends up giving back the phone's job
   while the work runs on, and the phone freezes such an app ten seconds later: an upload by itself seen so sends

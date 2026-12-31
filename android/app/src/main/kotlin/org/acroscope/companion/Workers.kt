@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.acroscope.companion.core.Auto
@@ -35,6 +36,7 @@ import org.acroscope.companion.core.Next
 import org.acroscope.companion.core.Stops
 import org.acroscope.companion.core.UploadResult
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -111,7 +113,8 @@ private const val SHOW_MS = 3000L
 private const val GIVEN_MS = 2000L
 private const val LOOK_MS = 50L
 /** How often a job looks whether the phone holds the app for it, and how long after its start it first does: well
- *  inside the ten seconds the phone leaves an app it holds for nothing. */
+ *  inside the ten seconds the phone leaves an app it holds for nothing (Android's own number, which a phone's maker
+ *  may set lower). */
 private const val HELD_MS = 2000L
 private const val UPLOADING = "Uploading to acroscope"
 
@@ -134,7 +137,10 @@ private const val UPLOADING = "Uploading to acroscope"
  * keeps to itself. So a job that asked looks at the phone ([Graph.foreground]) until it is in the foreground, and
  * one that is not after [GIVEN_MS] was refused like one told so. The phone also stops a job in the foreground once
  * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
- * background until the app was in front: after such a stop none asks either.
+ * background until the app was in front: after such a stop none asks either. The next try finds that kept, since a
+ * job runs one run at a time ([turns]). Neither refusal is kept when the screen is there by the time it would be:
+ * to an app in front the phone gives the foreground again. A job not given it asks once more then, before its
+ * first byte, and that answer is taken like the first.
  *
  * A job runs in the app's process, and an app the phone holds for nothing (no job of the phone's own in it, no
  * foreground, no screen) it stops within seconds, with what runs in it and without a word. WorkManager can leave a
@@ -149,8 +155,36 @@ private const val UPLOADING = "Uploading to acroscope"
  * phone let it into the foreground, that the phone does not hold the app for it, and why the phone stopped it. This
  * is what no screen shows.
  */
-@OptIn(kotlinx.coroutines.FlowPreview::class)
 private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)? = null, run: (lost: () -> Boolean) -> T): T {
+    val turn = turns.getOrPut(what) { Mutex() }
+    if (!turn.tryLock()) {
+        val log = applicationContext.graph.log
+        log.say("$what: try ${runAttemptCount + 1} waits for the run before it to end")
+        try {
+            turn.lock()
+        } catch (e: CancellationException) {
+            if (isStopped) log.say("$what: stopped by the phone while it waited: ${Stops.say(stopReason)}")
+            throw e
+        }
+    }
+    try {
+        return inTurn(id, title, what, first, shown, refused, run)
+    } finally {
+        turn.unlock()
+    }
+}
+
+/** One run of each job at a time: a try waits until the run before it has come to its end, and the log has that it
+ *  waits, and that the phone stopped it there if it did (WorkManager counts such a try like any other). WorkManager
+ *  starts the next try of a job it stopped without waiting for the stopped one (one stopped at its upload is still
+ *  letting go of a piece), and when the job waited longer than its time between tries, nothing else is between the
+ *  two. The next has to find what the stopped one kept as it ended ([Session.refused]), or it asks the phone for
+ *  what the phone has just taken away, and loses its try to that. */
+private val turns = ConcurrentHashMap<String, Mutex>()
+
+/** [inForeground], for the run whose turn it is. */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
+private suspend fun <T> CoroutineWorker.inTurn(id: Int, title: String, what: String, first: Work, shown: Flow<Work>, refused: (() -> T)?, run: (lost: () -> Boolean) -> T): T {
     val manager = applicationContext.getSystemService(NotificationManager::class.java)
     val graph = applicationContext.graph
     val session = graph.session
@@ -177,8 +211,9 @@ private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, wha
         else -> ""
     })
     try {
-        val given = (atStart || let) && ask(first)  // before the first byte
-        if (let && !given) {
+        var given = (atStart || let) && ask(first)  // before the first byte
+        if (let && !given && there.value) given = ask(first)    // the screen came while it asked: once more, of an app in front now
+        if (let && !given && !there.value) {
             session.refused = true
             if (refused != null) {
                 log.say("$what: not run now, to be tried again as an ordinary job")
@@ -201,7 +236,7 @@ private suspend fun <T> CoroutineWorker.inForeground(id: Int, title: String, wha
         if (isStopped) {
             log.say("$what: stopped by the phone: ${Stops.say(stopReason)}")
             // the day's time in the foreground is over: the phone gives it to none in the background until the app was in front
-            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) session.refused = true
+            if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT && !there.value) session.refused = true
         }
     }
 }
