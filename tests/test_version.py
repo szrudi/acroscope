@@ -1,6 +1,7 @@
 """Which acroscope this is, and what becomes a release: the version written once, the commit a build is of, the two
 said by the CLI and the API (the configuration page's line is in test_config_page.py), the release workflow's
-decision, and how CI runs the suite in parts without a skipped test passing unseen. Nothing here needs the data."""
+decision, what the companion app's version must do, and how CI runs the suite in
+parts without a skipped test passing unseen. Nothing here needs the data."""
 import json
 import os
 import re
@@ -295,6 +296,162 @@ class WorkflowsTest(unittest.TestCase):
         """`workflow_run` finds the tests workflow by its name: renamed in one file only, no release would ever start."""
         name = re.search(r"^name: (.+)$", (WORKFLOWS / "tests.yml").read_text(), flags=re.M).group(1)
         self.assertIn(f"\n    workflows: [{name}]\n", (WORKFLOWS / "release.yml").read_text())
+
+
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the app's version check needs git and bash")
+class AppVersionTest(unittest.TestCase):
+    """.github/scripts/app-version.sh: the companion app's versionCode must have risen since the last release when
+    the app changed since. A made-up checkout with the one file it reads, and a made-up remote with the releases."""
+
+    BUILD = "android/app/build.gradle.kts"
+    SOURCE = "android/app/src/main/kotlin/App.kt"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.work, self.remote = self.tmp / "work", self.tmp / "remote.git"
+        self.work.mkdir()
+        git("init", "-q", "--bare", str(self.remote), cwd=self.tmp)
+        git("init", "-q", cwd=self.work)
+        self.app(7)
+        self.put(self.SOURCE, "class App\n")
+        self.commit()
+
+    def put(self, path: str, text: str):
+        (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / path).write_text(text)
+
+    def app(self, code: int | str, name: str = "0.3.7"):
+        self.put(self.BUILD, f'android {{\n    defaultConfig {{\n        targetSdk = 36\n        versionCode = {code}\n        versionName = "{name}"\n    }}\n}}\n')
+
+    def commit(self):
+        git("add", "-A", cwd=self.work)
+        git("commit", "-q", "-m", "a commit", cwd=self.work)
+
+    def released(self, tag: str):
+        git("tag", tag, cwd=self.work)
+        git("push", "-q", str(self.remote), "HEAD:refs/heads/main", "--tags", cwd=self.work)
+
+    def check(self, work: Path | None = None, remote: Path | str | None = None):
+        r = subprocess.run(["bash", str(SCRIPTS / "app-version.sh"), str(remote or self.remote)], cwd=work or self.work, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_before_the_first_release_there_is_nothing_to_compare(self):
+        self.put(self.SOURCE, "class App // changed\n")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("no release yet", said)
+
+    def test_an_app_that_did_not_change_keeps_its_number(self):
+        self.released("v0.1.0")
+        self.put("acroscope/__init__.py", '__version__ = "0.2.0"\n')
+        self.commit()
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("The companion app is as it was released in v0.1.0 (versionCode 7)", said)
+
+    def test_a_changed_app_whose_number_did_not_rise_fails_in_plain_words(self):
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.put("android/core/src/main/kotlin/Names.kt", "object Names\n")
+        for committed in (False, True):                                 # as a dev machine has it, and as CI does
+            with self.subTest(committed=committed):
+                if committed:
+                    self.commit()
+                code, said = self.check()
+                self.assertEqual(code, 1, said)
+                self.assertIn("The companion app changed since the release v0.1.0", said)
+                self.assertIn("its versionCode is still 7", said)
+                self.assertIn("Raise versionCode in android/app/build.gradle.kts", said)
+                self.assertIn(self.SOURCE, said)                        # what changed, by name
+        self.assertIn(f"(2 files, {self.SOURCE} among them)", self.check()[1])
+
+    def test_a_changed_app_whose_number_rose_passes(self):
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.app(8, "0.3.8")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("its versionCode rose from 7 to 8", said)
+        self.app(8)                                                     # the number alone decides: the name is for people
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_number_that_went_down_fails(self):
+        self.released("v0.1.0")
+        self.app(6)
+        code, said = self.check()
+        self.assertEqual(code, 1, said)
+        self.assertIn("its versionCode went down from 7 to 6", said)
+
+    def test_what_is_not_in_the_apk_does_not_count(self):
+        """The app's README, the scripts beside it and its tests are not in the APK: a change there asks for no new
+        number."""
+        self.released("v0.1.0")
+        for path in ("android/README.md", "android/scripts/sign-apk.sh", "android/app/src/test/kotlin/AppTest.kt", "android/core/src/test/kotlin/NamesTest.kt",
+                     "android/core/src/testFixtures/kotlin/Fake.kt", "tests/test_version.py"):
+            self.put(path, "changed\n")
+        self.commit()
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("as it was released in v0.1.0", said)
+        for path in ("android/gradle/libs.versions.toml", "android/core/src/main/kotlin/Names.kt", "android/app/src/main/AndroidManifest.xml", "android/settings.gradle.kts"):
+            with self.subTest(path=path):
+                self.put(path, "changed\n")
+                self.assertEqual(self.check()[0], 1)
+                (self.work / path).unlink()
+                git("add", "-A", cwd=self.work)
+
+    def test_the_newest_release_is_the_one_it_is_compared_with(self):
+        """By the releases' numbers, 0.10.0 after 0.9.0, and only a release's tag is one."""
+        for tag, number in (("v0.9.0", 9), ("v0.10.0", 12), ("v0.2.0", 3), ("v9.9.9-rc1", 99), ("x/v9.9.9", 98)):
+            self.app(number)
+            self.commit()
+            self.released(tag)
+        self.put(self.SOURCE, "class App // changed\n")
+        for number, passes in ((12, False), (13, True), (10, False)):
+            with self.subTest(versionCode=number):
+                self.app(number)
+                code, said = self.check()
+                self.assertEqual(code == 0, passes, said)
+                self.assertIn("v0.10.0", said)
+
+    def test_a_checkout_without_history_as_ci_has_it(self):
+        """A workflow's checkout holds one commit and no tag: the release is fetched, one commit of it. A whole
+        checkout is left whole."""
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.commit()
+        git("push", "-q", str(self.remote), "HEAD:refs/heads/main", cwd=self.work)
+        shallow = self.tmp / "shallow"
+        git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "main", self.remote.as_uri(), str(shallow), cwd=self.tmp)
+        code, said = self.check(work=shallow, remote=self.remote.as_uri())
+        self.assertEqual(code, 1, said)
+        self.assertIn("The companion app changed since the release v0.1.0", said)
+        self.assertEqual(self.check()[0], 1)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=self.work), "false")
+        self.assertEqual(git("tag", cwd=shallow), "")                   # and no tag is made in the checkout
+
+    def test_a_remote_that_does_not_answer_is_an_error(self):
+        """Not knowing the releases is no pass."""
+        code, said = self.check(remote=self.remote.with_name("gone.git"))
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("no release yet", said)
+
+    def test_a_build_file_without_the_number_is_an_error(self):
+        for number in ("", "0", "seven", "1.5", "07"):
+            with self.subTest(versionCode=number):
+                self.app(number)
+                code, said = self.check()
+                self.assertEqual(code, 1, said)
+                self.assertIn("no versionCode", said)
+
+    def test_it_reads_the_app_as_it_is(self):
+        """The real build file has the one line the script reads."""
+        self.put(self.BUILD, (ROOT / self.BUILD).read_text())
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r"no release yet: nothing to compare the companion app's versionCode [1-9]\d* with")
 
 
 class SuiteInPartsTest(unittest.TestCase):
