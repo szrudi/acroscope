@@ -155,17 +155,31 @@ def cmd_session(a):
 
 
 def cmd_housekeeping(a):
+    """The night's steps, each by the name its result has, in this order. A step that fails is said (`failed`: its
+    name and why, and a line on stderr) and has no result; the steps after it still run, so no step takes the
+    backup down with it, and the run ends 1."""
     if sessions.remote():
         sys.exit("housekeeping runs on the server")
-    out({"fingerprints_noted": fingerprints.backfill(),      # first: from the originals and the trash, before any of them goes
-         "originals_removed": ingest.cleanup_originals(log=lambda m: print(m, file=sys.stderr)),
-         "trash_emptied": upkeep.cleanup_trash(log=lambda m: print(m, file=sys.stderr)),
-         "bin_forgotten": trash.tidy(log=lambda m: print(m, file=sys.stderr)),     # the rows of what the trash let go
-         "shares_taken_down": share.cleanup_expired(log=lambda m: print(m, file=sys.stderr)),
-         "shares_refreshed": share.refresh_pages(log=lambda m: print(m, file=sys.stderr)),
-         "backup": str(upkeep.backup_db() or ""),
-         # after the backup: it reads what devices left behind, and whatever that does to it, the database was copied
-         "staged_dropped": ingest.drop.expire(log=lambda m: print(m, file=sys.stderr))})
+    say = lambda m: print(m, file=sys.stderr)
+    steps = {"fingerprints_noted": fingerprints.backfill,     # first: from the originals and the trash, before any of them goes
+             "originals_removed": lambda: ingest.cleanup_originals(log=say),
+             "trash_emptied": lambda: upkeep.cleanup_trash(log=say),
+             "bin_forgotten": lambda: trash.tidy(log=say),    # the rows of what the trash let go
+             "shares_taken_down": lambda: share.cleanup_expired(log=say),
+             "shares_refreshed": lambda: share.refresh_pages(log=say),
+             "backup": lambda: str(upkeep.backup_db() or ""),
+             # after the backup: it reads what devices left behind, and whatever that does to it, the database was copied
+             "staged_dropped": lambda: ingest.drop.expire(log=say)}
+    result, failed = {}, {}
+    for name, step in steps.items():
+        try:
+            result[name] = step()
+        except Exception as e:  # noqa: BLE001  (whatever it is: the next step is not this one's to stop)
+            failed[name] = f"{type(e).__name__}: {e}"
+            say(f"housekeeping: {name}: {failed[name]}")
+    out(result | ({"failed": failed} if failed else {}))
+    if failed:
+        sys.exit(1)
 
 
 def add(sp) -> None:

@@ -1327,6 +1327,23 @@ class BackgroundClipsTest(_Clips):
         self.assertEqual(steps, ["ingest", "prepare", "ingest"] * 2 + ["ingest", "prepare"])
         self.assertEqual(slept, [self.jobs.INBOX_EVERY])
 
+    def test_the_nights_housekeeping_is_heard_in_the_servers_log(self):
+        """What the housekeeping says on stderr (a step of it that failed, what it let go) goes into the server's log.
+        Its output was thrown away: a night whose backup was not made said nothing anywhere."""
+        ran = []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(s):
+            raise Stop
+        with mock.patch.object(self.jobs, "first_start"), mock.patch.object(self.jobs, "scan_all"), mock.patch.object(self.jobs, "inbox_turn", lambda: False), \
+                mock.patch.object(self.jobs, "_cli", lambda *args, **how: ran.append((args, how)) or 0), \
+                mock.patch.object(self.jobs.time, "sleep", sleep), mock.patch("builtins.print"), \
+                mock.patch.object(self.jobs.threading, "Thread", lambda target, **k: mock.Mock(start=lambda: self.assertRaises(Stop, target))):
+            self.jobs.background_scans()
+        self.assertEqual(ran, [(("housekeeping",), {"said": True})])
+
     def past_its_time(self, ready: Path):
         """A child's time taken for up as soon as it has written `ready`, however long it took to start on a busy
         machine: the limit itself is the standard library's to keep."""

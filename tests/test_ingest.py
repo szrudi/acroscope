@@ -295,6 +295,42 @@ class IngestTest(_Scratch):
         self.assertEqual(Path(json.loads(r.stdout)["backup"]).name, today)
         self.assertEqual(sorted(p.name for p in state.iterdir()), [*old[3:], today])
 
+    def test_housekeeping_goes_on_past_a_step_that_fails(self):
+        """The night's run is a row of steps, and one that failed took every step after it down with it: the note of
+        the fingerprints is the first, the backup of the database nearly the last. Each step that fails is said, in
+        the result and on stderr, and the rest still run; the run ends 1, so whoever started it hears."""
+        S = "2026-10-11-x"
+        db = Db(self.root / "t.db")
+        # a note of a clip in the trash that the fingerprints' step cannot read (no path has a NUL in it)
+        db.set_batch("old", status="done")
+        db.add_batch_clip("old", "VID0009.mov", "", S, trash="trash/2026-10-11/x\0y/short/VID0009.mov", length=2.0)
+        # an original past its date that will not go: a folder where the file should be, which no unlink takes
+        db.upsert_video(S, "c1.mp4", 12.0, "h264", name="2026-10-11_001")
+        db.set_video_fields(S, "c1.mp4", original=f"originals/{S}/c1.mov", original_until="2000-01-01T00:00:00+00:00")
+        db.note_fingerprint("", "c1.mp4", "a" * 64)
+        (self.data / "originals" / S / "c1.mov").mkdir(parents=True)
+        week_old = self.data / "trash" / "2026-01-01" / S
+        week_old.mkdir(parents=True)
+        (week_old / "c0.mp4").write_bytes(b"x")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(sorted(out["failed"]), ["fingerprints_noted", "originals_removed"])
+        self.assertIn("null", out["failed"]["fingerprints_noted"])
+        self.assertRegex(out["failed"]["originals_removed"], "^(IsADirectory|Permission)Error: ")     # Linux's word, and the BSDs'
+        for step in out["failed"]:                                           # no result of a step that had none
+            self.assertNotIn(step, out)
+            self.assertIn(f"housekeeping: {step}: {out['failed'][step]}", r.stderr)
+        self.assertEqual(out["trash_emptied"], ["2026-01-01"])               # the steps after them ran
+        self.assertFalse(week_old.exists())
+        self.assertEqual([p.name for p in (self.data / "state").iterdir()], [Path(out["backup"]).name])
+        self.assertEqual(out["staged_dropped"], [])
+        # a night with nothing wrong says no such thing, and ends well
+        shutil.rmtree(self.data / "originals" / S)
+        db.c.execute("DELETE FROM batch_clips WHERE batch = 'old'")
+        r = self.cli("housekeeping")
+        self.assertEqual((r.returncode, "failed" in json.loads(r.stdout)), (0, False), r.stderr)
+
     def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
         """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
         two (2026-09-28 and 2026-10-01, both past their week) were emptied as if housekeeping had put them there."""

@@ -353,7 +353,7 @@ def background_scans():
             busy = inbox_turn()
             day = time.strftime("%Y-%m-%d")
             if day != last_day:
-                _cli("housekeeping")
+                _cli("housekeeping", said=True)             # what it let go and what failed of it, in the server's log
                 last_day = day
             if not busy:
                 time.sleep(INBOX_EVERY)
