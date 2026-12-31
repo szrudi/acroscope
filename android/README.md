@@ -120,6 +120,8 @@ What it does now (0.3):
     not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
+  - **One run at a time**: a run the phone stopped comes to its end before the next try starts, so the next finds
+    what the stopped one kept. WorkManager itself would start the next without waiting.
   - **Kept when the app is closed**: what the phone did not give is stored with the app's state. A later try for
     which the phone starts the app anew asks for nothing either: the phone would refuse it like the last, and the
     try would be lost to the asking.

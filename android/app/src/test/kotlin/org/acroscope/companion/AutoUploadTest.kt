@@ -351,6 +351,43 @@ class AutoUploadTest {
         assertEquals(1, again.asked.size)
     }
 
+    // WorkManager starts the next try the moment it has told a job to stop, and does not wait for that job to come to
+    // its end: a job stopped at its upload is still letting go of a piece then. On the usual day (collected at the
+    // field, home later) the time before the next try is long over, and that try starts at once.
+    @Test
+    fun `stopped for the day's time in the foreground, a next try that starts before the stopped one has come to its end asks for none either`() {
+        val id = pending()
+        w.background = true
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build()
+        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
+        val next = Phone()                                                       // would let it in: it is not asked
+        val second = try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // under way, in the foreground
+            worker.stop(WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)         // as WorkManager stops one: told, then cancelled
+            run.cancel()
+            assertTrue(logged().none { "stopped by the phone" in it }, logged().toString())   // the stopped one is still at its upload
+            CoroutineScope(Dispatchers.Default).async {
+                TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(next).setRunAttemptCount(1).build().doWork()
+            }.also {
+                val end = System.currentTimeMillis() + 1500                      // time to ask, were it to
+                while (next.asked.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(20)
+            }
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { second.await() })
+        ended { run.join() }
+        assertEquals(emptyList<ForegroundInfo>(), next.asked.toList())
+        val said = logged()
+        val stopped = said.indexOfFirst { it.startsWith("upload by itself: stopped by the phone: ") && it.endsWith("(-128)") }
+        val started = said.indexOf("upload by itself: started, try 2, the screen away, $UNASKED")
+        assertTrue(stopped in 0 until started, said.toString())                  // one after the other in the log too
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)             // and it goes up, as the ordinary job
+        assertTrue(w.store.now.foregroundRefused)
+    }
+
     @Test
     fun `stopped for another reason, the next run in the background asks for the foreground again`() {
         pending()
@@ -482,10 +519,10 @@ class AutoUploadTest {
 
     /** A run of the job `W` that the server holds up until `seen` is so (`slow`: at its first word, and not at the
      *  first file): its end. */
-    private inline fun <reified W : CoroutineWorker> heldUp(slow: Boolean = false, crossinline seen: () -> Boolean): Result {
+    private inline fun <reified W : CoroutineWorker> heldUp(slow: Boolean = false, phone: Phone = Phone(), attempt: Int = 0, crossinline seen: () -> Boolean): Result {
         val go = CountDownLatch(1)
         if (slow) w.drop.slow = go else w.drop.hold = go
-        val worker = TestListenableWorkerBuilder<W>(context).setForegroundUpdater(Phone()).setRunAttemptCount(0).build()
+        val worker = TestListenableWorkerBuilder<W>(context).setForegroundUpdater(phone).setRunAttemptCount(attempt).build()
         val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
         try {
             until { seen() }
@@ -497,10 +534,10 @@ class AutoUploadTest {
     }
 
     /** A run of the upload by itself in an app the phone does not hold, still sending when the job sees that: its end. */
-    private fun notHeld(): Result {
+    private fun notHeld(phone: Phone = Phone(), attempt: Int = 0): Result {
         w.held = false
         val said = logged().count { it.endsWith(NOT_HELD) }
-        return heldUp<AutoUploadWorker> { logged().count { it.endsWith(NOT_HELD) } > said }
+        return heldUp<AutoUploadWorker>(phone = phone, attempt = attempt) { logged().count { it.endsWith(NOT_HELD) } > said }
     }
 
     @Test
@@ -527,6 +564,54 @@ class AutoUploadTest {
         anew()
         assertEquals(Result.retry(), notHeld())
         assertEquals(listOf("auto anew"), w.runner.ran)
+    }
+
+    // Each job waits for a run of its own kind only: the pilot's press is not put behind a run of the upload by itself.
+    @Test
+    fun `the button's upload starts while a run of the upload by itself is still under way`() {
+        val id = pending()
+        val go = CountDownLatch(1)
+        w.drop.hold = go
+        val itself = CoroutineScope(Dispatchers.Default).async { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(Phone()).build().doWork() }
+        val button = try {
+            until { w.drop.calls.any { it.startsWith("upload") } }               // the upload by itself is at its upload
+            CoroutineScope(Dispatchers.Default).async { TestListenableWorkerBuilder<UploadWorker>(context).setForegroundUpdater(Phone()).build().doWork() }
+                .also { until { logged().any { it.startsWith("upload job: started") } } }   // and the button's job has started beside it
+        } finally {
+            go.countDown()
+        }
+        assertEquals(Result.success(), ended { itself.await() })
+        assertEquals(Result.success(), ended { button.await() })
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
+    // The whole of what an app swiped away meets on a later try, in one: the phone starts the app anew for it, the
+    // refusal is the one the last app kept, WorkManager gives back the phone's job and the work runs on unheld. Then
+    // the job put in its place runs in that same app, held now.
+    @Test
+    fun `in an app started anew with the refusal kept and not held, a try asks for nothing and starts itself anew, and the new job goes up without asking`() {
+        val id = pending()
+        w.background = true
+        w.foreground = false
+        assertEquals(Result.retry(), auto(Phone()))                              // the phone gave it no foreground: kept
+        anew()                                                                   // swiped away, and started by the phone for the next try
+        val first = Phone()                                                      // would let it in: it is not asked
+        assertEquals(Result.retry(), notHeld(first, attempt = 2))
+        assertEquals(emptyList<ForegroundInfo>(), first.asked.toList())
+        assertEquals(listOf("upload by itself: started, try 3, the screen away, $UNASKED", "upload by itself: $NOT_HELD", "upload run ended: stopped, what went up stays",
+            "upload by itself: started anew as a new job"), logged().filter { it.startsWith("upload by itself: ") || it.startsWith("upload run ended") })
+        assertEquals(listOf("auto anew"), w.runner.ran)
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        assertTrue(w.store.now.foregroundRefused)                                // the stop did not lift it
+        w.held = true                                                            // the new job is one the phone holds the app for
+        w.runner.ran.clear()
+        val second = Phone()
+        assertEquals(Result.success(), auto(second))
+        assertEquals(emptyList<ForegroundInfo>(), second.asked.toList())         // nor is the new job
+        assertEquals(listOf("upload by itself: started, try 1, the screen away, $UNASKED", "upload run ended: everything is up, 1 batch handed in", "upload by itself: done"),
+            logged().filter { it.startsWith("upload by itself: ") || it.startsWith("upload run ended") }.takeLast(3))
+        assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+        assertEquals(listOf("follow"), w.runner.ran)                             // no third job: this one was held
     }
 
     // WorkManager may start a job in the app a moment before the phone's own job for it is there, and the one it gives
