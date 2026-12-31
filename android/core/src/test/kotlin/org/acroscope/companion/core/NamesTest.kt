@@ -105,7 +105,7 @@ class NamesTest {
     }
 
     @Test
-    fun `a batch id is the time and a suffix, as the laptop names one`() {
+    fun `a batch id is the time and a suffix`() {
         val at = LocalDateTime.of(2026, 12, 12, 9, 5, 7)
         val id = Names.batchId(at, Random(1))
         assertTrue(Regex("20261212-090507-[a-z0-9]{6}").matches(id), id)
@@ -114,7 +114,7 @@ class NamesTest {
         assertTrue(Names.batchId(at, Random(1)) < Names.batchId(at.plusSeconds(1), Random(1)))   // ids sort in the order they were made
         for (bad in listOf("b1", "20261212-090507", "20261212-090507-", "20261212-090507-AB", "20261212-090507-" + "a".repeat(17), "../20261212-090507-ab"))
             assertFalse(Names.isBatchId(bad), bad)
-        assertTrue(Names.isBatchId("20261010-203503-564331"))                  // the laptop's
+        assertTrue(Names.isBatchId("20261010-203503-564331"))                  // digits alone will do
     }
 
     @Test

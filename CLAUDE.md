@@ -41,7 +41,8 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `CLAUDE.md`, `app-handover.md`, `video-blackbox-index.md`); the clips and logs left it on 2026-10-10.
 - Ingest (`acroscope/ingest/`): a batch reaches `inbox/` through the drop, or as a folder put there by hand on the
   server (`.done` last); the server numbers, compresses, files, decodes and automatches it. A batch is read as
-  anyone's, a second wall behind the drop's own checks: keep the regular-file/plain-name rules in
+  anyone's, a second wall behind the drop's own checks and the only one for a folder put there by hand: keep the
+  regular-file/plain-name rules in
   `ingest/intake.py` (`batch_entries`/`plain_name`/`_take`). A clip's file name is its id; its readable
   `<date>_NNN` name is a column; `sessions.resolve_clip`/`clip_path` take either, or the number. Never
   `video.resolve_video` in a command.

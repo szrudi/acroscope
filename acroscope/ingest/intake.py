@@ -1,6 +1,7 @@
 """Taking a batch out of the inbox. A batch is read as anyone's, whoever put it there (a second wall behind the
-drop's own checks): only regular files with plain names are read or moved, a sidecar and a manifest are read without
-following a link, and a file is taken by a rename that cannot be swapped underneath.
+drop's own checks, and the only one for a folder put there by hand): only regular files with plain names are read or
+moved, a sidecar and a manifest are read without following a link, and a file is taken by a rename that cannot be
+swapped underneath.
 """
 import json
 import os

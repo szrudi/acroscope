@@ -39,10 +39,11 @@ database carries the status, the progress and any error; a failed batch stays in
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
 
-A batch is read as anyone's, whoever put it there (names, modes, links, the manifest): this runs as root, and the
-drop's own checks are the first wall, not the only one. Only regular files with one link and a plain basename count,
-symlinks and directories fail the batch, the marker and the sidecar are opened without following links, a file is
-looked at again once it sits in a root-owned dir, and what is filed is owned by root.
+A batch is read as anyone's, whoever put it there (names, modes, links, the manifest): this runs as root, the
+drop's own checks are a first wall for a device's batch and not the only one, and a folder put there by hand has
+none before this. Only regular files with one link and a plain basename count, symlinks and directories fail the
+batch, the marker and the sidecar are opened without following links, a file is looked at again once it sits in a
+root-owned dir (where nothing swaps it any more), and what is filed is owned by root.
 """
 import os
 import re
@@ -110,7 +111,8 @@ def list_inbox(staged: bool = True) -> list[dict]:
                 here[u["id"]].update(r)
         if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
             out.append(u)
-    # in the order they came, whatever their state: the id begins with its batch's time (the player shows it newest first;
+    # by id, whatever their state: the order they came in, since a device's id begins with its batch's time; a folder
+    # put there by hand is in its place when it was named so (the player shows the list newest first;
     # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
     # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them:
     # it was added last, and the sort keeps what is equal in its order.
