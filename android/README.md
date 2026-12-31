@@ -118,9 +118,9 @@ What it does now (0.3):
     started with the screen there.
   - **Not given all the same**: the app looks whether the phone really has the run in the foreground. One that is
     not sends nothing and is tried again as the ordinary job, which the phone can stop when the Wi-Fi goes.
-  - **The ordinary job's time**: the phone ends an ordinary job after half an hour, and after ten minutes once
-    three of the app's jobs ran out of their time within a day (Android's own numbers). Such a run is tried again
-    like any the phone cuts short, with what went up kept.
+  - **The ordinary job's time**: the phone ends an ordinary job after half an hour at most, and after ten minutes
+    once three of the app's jobs ran ten minutes or longer within a day (Android's own numbers). Such a run is
+    tried again like any the phone cuts short, with what went up kept.
   - **The day's time**: the phone gives jobs of this kind six hours in the foreground a day. When it stops a run
     for that, the next runs are ordinary jobs too.
   - **One run at a time**: WorkManager starts the next try of a run the phone stopped without waiting for that
