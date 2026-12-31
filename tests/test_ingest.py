@@ -222,7 +222,7 @@ class CutTest(unittest.TestCase):
 
 class InboxOrderTest(_Scratch):
     def test_batches_in_the_order_they_came(self):
-        """By batch id (the push's timestamp), whatever their state: a finished batch whose folder is gone does not
+        """By batch id (it begins with the batch's time), whatever their state: a finished batch whose folder is gone does not
         go after one still arriving (the player shows the list newest first, so new batches went to the bottom and
         jumped to the top when done)."""
         inbox = self.data / "inbox"
@@ -561,6 +561,43 @@ class IngestTest(_Scratch):
         self.assertFalse((self.data / v["original"]).exists())
         self.assertTrue(list((self.data / "state").glob("acroscope-*.db")))
 
+    def test_a_folder_put_into_the_inbox_by_hand(self):
+        """The way in that needs no device (docs/ingest.md, "By hand"): a folder under a name of its maker's choosing,
+        its files, and `.done` last. Without the marker it is listed as arriving and the server's turn takes nothing
+        out of it; with it the turn files the batch by its sidecar, as no device's and with no commit. A folder put
+        there again under that name is taken for the batch that is done, and waits."""
+        LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        b = self.data / "inbox" / "a day at the field"
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True)
+        listed = lambda: [(x["id"], x["status"]) for x in json.loads(self.cli("inbox", "--json").stdout)]
+
+        def put():
+            b.mkdir(parents=True)
+            (b / LOG).write_bytes(b"H Product:Blackbox flight data recorder\n")
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "the field", "tags": ["cruising"]}))
+        put()
+        self.assertEqual(listed(), [("a day at the field", "arriving")])
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((listed(), sorted(f.name for f in b.iterdir())), ([("a day at the field", "arriving")], [LOG, "import.json"]))
+        (b / ".done").write_text("")                                         # the marker, last: empty will do
+        self.assertEqual(listed(), [("a day at the field", "pending")])
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ingest a day at the field", r.stdout)
+        db = Db(self.root / "t.db")
+        row = db.batch("a day at the field")
+        self.assertEqual((row["status"], row["device"], row["committed_at"], b.exists()), ("done", None, None, False))
+        s = db.load(row["session"])
+        self.assertEqual((s["session"][:10], s["place"], s["tags"], s["blackbox"]), ("2026-10-11", "the field", ["cruising"], [LOG]))
+        put()                                                                # the same name again, whole
+        (b / ".done").write_text("")
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ingest a day", r.stdout)
+        self.assertEqual((listed(), sorted(f.name for f in b.iterdir())), ([("a day at the field", "done")], [".done", LOG, "import.json"]))
+
     # ---- fingerprints (#135) -----------------------------------------------------------------------------------------
 
     def prints(self, db) -> dict:
@@ -568,7 +605,7 @@ class IngestTest(_Scratch):
 
     def test_every_clip_a_batch_brings_has_its_fingerprint_noted(self):
         """From the bytes as they came, as ingest takes the clip in, whatever becomes of it: filed, too short to
-        keep, set aside as unreadable. A pushed batch's too: no commit noted them."""
+        keep, set aside as unreadable. Of a batch put there by hand too: no commit noted them."""
         b = self.data / "inbox" / "prints"
         b.mkdir(parents=True)
         make_clip(b / "VID0001.mov")
@@ -600,7 +637,7 @@ class IngestTest(_Scratch):
         db = Db(self.root / "t.db")
         self.assertEqual((db.batch("b5")["status"], db.batch_clips("b5")), ("failed", {}))
         self.assertEqual(db.fingerprints([first]), {first: "arriving"})      # taken and not filed: on the server, not through ingest
-        make_clip(b / "VID0001.mov", middle="dusk")                          # the laptop pushes another copy over it
+        make_clip(b / "VID0001.mov", middle="dusk")                          # another copy is put over it
         second = fingerprints.of(b / "VID0001.mov")
         self.assertNotEqual(first, second)
         db.retry_batch("b5")
@@ -633,7 +670,7 @@ class IngestTest(_Scratch):
         self.assertEqual(db.fingerprints([short, failed]), {short: "have"})
 
     def test_a_copy_pushed_over_is_the_one_noted_though_the_run_that_took_it_stopped_before_its_note(self):
-        """A run takes the copy pushed over a clip and stops before it has noted it: killed there, or the note
+        """A run takes the copy put over a clip and stops before it has noted it: killed there, or the note
         fails. The clip waits in taking/, not among the ones a run noted, so the retry notes it over what is noted
         of the copy before. Else the batch, done, would have the first copy, whose bytes are gone, and not the
         clip it filed."""
@@ -649,7 +686,7 @@ class IngestTest(_Scratch):
                 self.env["FAIL_ENCODE"] = "VID0001.mov"
                 self.assertNotEqual(self.run_patched(batch, FAIL_ENCODE).returncode, 0)
                 del self.env["FAIL_ENCODE"]
-                make_clip(b / "VID0001.mov", middle="dusk")                  # the laptop pushes another copy over it
+                make_clip(b / "VID0001.mov", middle="dusk")                  # another copy is put over it
                 second = fingerprints.of(b / "VID0001.mov")
                 db = Db(self.root / "t.db")
                 db.retry_batch(batch)
@@ -735,7 +772,7 @@ class IngestTest(_Scratch):
         self.assertEqual(list((self.data / "videos").iterdir()), [])
         self.assertEqual(list((self.data / "videos").glob("*/*")), [])
         self.assertEqual(db.batch_clips("b3"), {})
-        make_clip(b / "VID0001.mov")                                 # the laptop pushes a good copy
+        make_clip(b / "VID0001.mov")                                 # a good copy is put there
         said = db.batch("b3")["error"]
         db.retry_batch("b3")                                         # what POST /api/inbox/b3/retry does
         self.assertEqual([b["id"] for b in json.loads(self.cli("inbox", "--json").stdout) if b["status"] == "pending"], ["b3"])
@@ -993,7 +1030,7 @@ clock.fix_clock = fix""")
         """#127: a sidecar that says where it was flown (the companion app's) makes a session keyed by its date and
         an id, with the place, the tags and the note on it. The next batch of that day and place joins it, whichever
         comes first and whatever each brings: one of logs alone makes the session with its place too, and one that
-        says only the place's name (the laptop's script) finds it."""
+        says only the place's name (an older app) finds it."""
         quiet = "ingest._cli = lambda *a: 0"                             # no decode, no automatch: not what this is about
         def batch(name, sidecar, clip=None, log=None):
             b = self.data / "inbox" / name
@@ -1189,7 +1226,7 @@ db.Db.add_batch_clip = add"""
         self.assert_consistent(self.root / "t.db", "late", 2)
 
     def test_retry_with_a_manifest(self):
-        """The first clip went in, the second was bad; the laptop pushes a good second clip and a new manifest. The
+        """The first clip went in, the second was bad; a good second clip is put there with a new manifest. The
         clip already taken out of the batch must not fail the size check of the retry."""
         b = self.data / "inbox" / "man"
         b.mkdir(parents=True)
@@ -1201,7 +1238,7 @@ db.Db.add_batch_clip = add"""
         self.assertNotEqual(self.run_patched("man", FAIL_ENCODE).returncode, 0)
         del self.env["FAIL_ENCODE"]
         self.assertFalse((b / "VID0001.mov").exists())                   # in
-        make_clip(b / "VID0002.mov")                                     # the laptop pushes a good copy, and a new manifest
+        make_clip(b / "VID0002.mov")                                     # a good copy is put there, and a new manifest
         (b / ".done").write_text(json.dumps({"files": dict(sizes, **{"VID0002.mov": (b / "VID0002.mov").stat().st_size})}))
         failed = Db(self.root / "t.db").batch("man")["error"]
         r = self.cli("ingest", "man")                                     # run again by hand: no retry asked for
@@ -1664,7 +1701,7 @@ encode.compress = compress"""
     def test_a_bad_clip_does_not_hold_back_the_log(self):
         """2026-11-22: the batch stopped at a clip it could not take, and its log, which came after the clips, stayed
         in the batch with it: no arms, no matches for the clips that went in. Taken first, the log is in, decoded and
-        has matched the clips before the bad one; the retry (a good copy pushed over the bad one) passes the size
+        has matched the clips before the bad one; the retry (a good copy put over the bad one) passes the size
         check without the log, which is no longer in the batch, and does not attach it twice. (A clip that cannot be
         read at all is set aside since: the bad one here is one the encoder fails on.)"""
         LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
@@ -1683,7 +1720,7 @@ encode.compress = compress"""
         self.assertEqual([(m["video"], m["arm"]) for m in db.load(S)["matches"]], [(c1, 1)])
         self.assertTrue((b / "VID0002.mov").exists())                    # waits for the retry
         Path(self.env["CALLS"]).unlink()
-        make_clip(b / "VID0002.mov")                                     # the laptop pushes a good copy, and a new manifest
+        make_clip(b / "VID0002.mov")                                     # a good copy is put there, and a new manifest
         man = json.loads((b / ".done").read_text())
         man["files"]["VID0002.mov"] = (b / "VID0002.mov").stat().st_size
         (b / ".done").write_text(json.dumps(man))
@@ -1725,7 +1762,7 @@ db.Db.record_log = record_log""",
 
     def lone_log(self, batch: str, session: str, log: str, data: bytes = b"H Product:Blackbox flight data recorder\n",
                  manifest: bool = True) -> Path:
-        """A batch of one log, with a sidecar and, with `manifest`, a manifest (the laptop's marker may be empty)."""
+        """A batch of one log, with a sidecar and, with `manifest`, a manifest (a marker may be empty)."""
         b = self.data / "inbox" / batch
         b.mkdir(parents=True, exist_ok=True)
         (b / log).write_bytes(data)
@@ -1789,7 +1826,7 @@ db.Db.record_log = record_log""",
         self.assertFalse((self.data / "originals" / ".ingest" / "stopclip").exists())
 
     def test_a_log_pushed_again_after_the_run_stopped_on_it(self):
-        """The run dies on a log, and the sender pushes the batch's log again before the retry. The retry finishes
+        """The run dies on a log, and the batch's log is put there again before the retry. The retry finishes
         the one the run took, then meets the new push as it meets any log: the same dump again is the one file
         kept, another dump under that name is kept beside it. No read of a log is dropped for another."""
         first = b"H the first read\n"
@@ -1815,7 +1852,7 @@ db.Db.record_log = record_log""",
                 self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())
 
     def test_a_log_swapped_for_a_link_is_never_recorded(self):
-        """The inbox is the push user's: a log swapped for a link between the look at the batch and the take is
+        """A batch is read as anyone's: a log swapped for a link between the look at the batch and the take is
         refused as it was, and with the record now before the move into blackbox/, before any row names it: no
         link in blackbox/, no log attached, nothing kept on root's side."""
         LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
@@ -1837,7 +1874,7 @@ ingest.intake._take = take""")
         self.assertEqual(self.calls(), [])
 
     def test_the_same_dump_again_is_one_file(self):
-        """A log that is in blackbox/ already, byte for byte (the dump pushed with another batch), is not kept
+        """A log that is in blackbox/ already, byte for byte (the dump came with another batch), is not kept
         twice: the batch is given the one there, and that file stays as it is. Another dump under that name is kept
         beside it, one of the very same size too, and is the batch's under the name it has there: in its row,
         attached, decoded. That one again is still one file."""
@@ -2413,7 +2450,7 @@ class RepairTest(unittest.TestCase):
         self.assertEqual((r["frames"], r["cut"]), (300, True))
 
     def test_a_crafted_file_is_refused_in_time(self):
-        """The inbox is the push user's: a file of frame starts that never end, or of headers that walk on and on,
+        """A batch is read as anyone's: a file of frame starts that never end, or of headers that walk on and on,
         is refused in a second or two, never minutes (one scan stalls the batches, the scan and housekeeping)."""
         head = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ") + struct.pack(">I4s", 8, b"wide") + struct.pack(">I4s", 0, b"mdat")
         sof = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"            # a 16x16 picture
@@ -2540,16 +2577,16 @@ class HostileInboxTest(_Scratch):
         self.assertEqual(intake.plain_name(".done"), ".done")
 
     def test_a_file_swapped_after_the_look_is_not_taken(self):
-        """The push user owns the batch folder until the move: a file that was a plain one when the batch was looked
+        """Whoever put the batch there has its folder until the move: a file that was a plain one when the batch was looked
         at can be a link, or have a second name, by the time it is taken. Neither is kept, and what a link points
         at is left as it was."""
         b = self.data / "inbox" / "swap"
         b.mkdir(parents=True)
         target = self.root / "roots-own"
-        target.write_text("not the push user's")
+        target.write_text("not the batch's")
         target.chmod(0o600)
         swaps = {"a link": lambda clip: (clip.unlink(), clip.symlink_to(target)),
-                 "a second name": lambda clip: os.link(clip, b.parent / "kept-by-the-push-user")}
+                 "a second name": lambda clip: os.link(clip, b.parent / "kept-by-its-maker")}
         for what, swap in swaps.items():
             with self.subTest(what):
                 clip, dst = b / "VID0001.mov", self.root / "taken" / what / "VID0001.mov"
@@ -2559,7 +2596,7 @@ class HostileInboxTest(_Scratch):
                 with self.assertRaisesRegex(ValueError, "VID0001.mov: was swapped for a link or hard-linked"):
                     intake._take(clip, dst)
                 self.assertFalse(os.path.lexists(dst))
-                self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("not the push user's", 0o600))
+                self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("not the batch's", 0o600))
 
 
 class BinTest(_Scratch):

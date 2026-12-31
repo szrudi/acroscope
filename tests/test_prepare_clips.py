@@ -865,8 +865,8 @@ class TakeTest(_Clips):
         self.assertEqual([v["name"] for v in self.db.load("2026-10-11-park")["videos"]], ["2026-10-11_001", "2026-10-11_002"])
         self.assertEqual((self.left(), self.tree(self.data / "originals" / ".ingest")), (None, []))
 
-    def test_a_pushed_batch_takes_nothing(self):
-        """The laptop's push has no device: what a device prepared under that very batch id and name is not looked
+    def test_a_batch_put_there_by_hand_takes_nothing(self):
+        """A folder put into the inbox by hand has no device: what a device prepared under that very batch id and name is not looked
         at, not taken and not cleared, and the batch's log says nothing of it."""
         self.put("VID0001.mov", clip("GOOD"))
         prepare.prepare(DEV, B, "VID0001.mov")

@@ -845,8 +845,8 @@ class AdoptTest(_Prep):
                 self.assertEqual([x["name"] for x in prepare.waiting()], [NAME])
         self.assertEqual(self.files(self.cache / "arms"), [])
 
-    def test_a_pushed_batch_has_nothing_prepared(self):
-        """The laptop's push: no device, nothing staged, and ingest as it was."""
+    def test_a_batch_put_there_by_hand_has_nothing_prepared(self):
+        """A folder put into the inbox by hand: no device, nothing staged, and ingest as it was."""
         d = self.inbox / "20261011-120000-push"
         d.mkdir(parents=True)
         (d / NAME).write_bytes(LOG)

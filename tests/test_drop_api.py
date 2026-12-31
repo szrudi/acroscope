@@ -733,7 +733,7 @@ class DropApiTest(unittest.TestCase):
     # ---- and then ingest ---------------------------------------------------------------------------------------------------
 
     def test_what_a_device_sends_becomes_a_session(self):
-        """End to end: a clip as the DVR writes one and the sidecar through the drop, then ingest, as on a pushed
+        """End to end: a clip as the DVR writes one and the sidecar through the drop, then ingest, as on any
         batch; the device then hears that its batch is done and what it became."""
         b = batch_id()
         clip = self.root / "VID00007.mov"
