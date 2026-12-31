@@ -70,6 +70,7 @@ in Chrome.
   `openssl rand -hex 32` and keep it, then start the server with it on one line:
   `ACROSCOPE_TOKEN=<the token> acroscope serve --host 0.0.0.0`. The browser asks for the token once, the CLI
   sends it, a paired phone needs none: [Who the server answers](docs/access.md).
+- **The token is one, shared by everybody who uses the server.** There are no accounts and nobody logs in.
 - **Opened without a token** it answers whoever reaches it, and says so at its start.
 - **A released version** runs from its image, without a checkout:
   [Running a released version](docs/releases.md#running-a-released-version).

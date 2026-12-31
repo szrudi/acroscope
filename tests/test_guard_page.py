@@ -133,8 +133,8 @@ class TokenPageTest(unittest.TestCase):
         page.wait_for_selector("#token")                                     # sent to the page that asks
         self.assertEqual(page.url.split("?")[0], self.s.url + "/login")
         self.assertEqual(ctx.cookies(), [])
-        self.assertEqual(page.inner_text("body").split(), "acroscope This server asks for its token. open It is what ACROSCOPE_TOKEN is set to where the server runs. "
-                                                          "This browser keeps it from here on.".split())   # which holds nothing
+        self.assertEqual(page.inner_text("body").split(), "acroscope This server asks for its token. open One token for everybody who uses this server: there are no accounts. "
+                                                          "It is what ACROSCOPE_TOKEN is set to where the server runs. This browser keeps it from here on.".split())   # which holds nothing
         self.give(page, "not-the-token-at-all")
         page.wait_for_selector("p.bad")
         self.assertEqual(page.text_content("p.bad"), "That is not the token.")

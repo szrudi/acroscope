@@ -6,6 +6,7 @@ clip, play.
 
 A server with a token asks for it once, on a page of its own, and the browser keeps it
 ([In a browser](access.md#in-a-browser)).
+It is one shared token: there are no accounts.
 
 ![The player: a session's clips with their matched arms, the log under the video, the live readout, tags and moments](player.png)
 

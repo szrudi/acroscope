@@ -7,6 +7,9 @@ Where the server has a token (`ACROSCOPE_TOKEN`), every route here asks every re
 answers what reaches the port. `/drop/` asks for a paired device's own token either way (see [The drop](drop.md)).
 [Who the server answers](access.md) has the rules.
 
+The token is one, shared by everybody who uses the server. There are no accounts, and `/login` is only the address
+of the page that asks a browser for it.
+
 A page the server sends (the player, the configuration page, the page that asks for the token, the share preview)
 comes with `Content-Security-Policy: frame-ancestors 'self'`: only a page of the same origin shows it in a
 [frame](access.md#in-a-frame).

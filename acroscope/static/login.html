@@ -21,7 +21,8 @@
 </style>
 </head>
 <body>
-<!-- The page that asks for the server's token (#10). No action on the form: it goes back to the address it came from,
+<!-- The page that asks for the server's token (#10): one shared token, no accounts, so nothing here asks for a name.
+     No action on the form: it goes back to the address it came from,
      which holds where to go on to (?next=). Nothing here is fetched from anywhere, and the token is sent in the
      form's body, never in an address. -->
 <form method="post">
@@ -30,7 +31,7 @@
   <label for="token">This server asks for its token.</label>
   <input id="token" name="token" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required autofocus>
   <button>open</button>
-  <p style="margin:12px 0 0">It is what <code>ACROSCOPE_TOKEN</code> is set to where the server runs. This browser keeps it from here on.</p>
+  <p style="margin:12px 0 0">One token for everybody who uses this server: there are no accounts. It is what <code>ACROSCOPE_TOKEN</code> is set to where the server runs. This browser keeps it from here on.</p>
 </form>
 </body>
 </html>

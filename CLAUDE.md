@@ -246,7 +246,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   Every page the server sends carries `Content-Security-Policy: frame-ancestors 'self'` (`OWN_FRAMES`: by content
   type in `_file`, and in `_ask`), so no other origin's page shows it in a frame; the share preview is the
   player's own frame, of its origin. A page sent another way than those two sends the header too (the test asks
-  every route).
+  every route). `/login` is the address of the page that asks for the token and no login: no accounts, no names.
   Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
   token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
   address; every comparison with it goes through `guard._same`; the server takes it from its environment alone

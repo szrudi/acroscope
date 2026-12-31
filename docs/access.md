@@ -10,7 +10,7 @@ from.
 | has a token | whoever sends the token, under any name |
 | listens beyond its machine, no token | whoever reaches the port. It says so at its start and on the configuration page. |
 
-There are no accounts: one token, for everybody who may use the server.
+There are no accounts and nobody logs in: one token, for everybody who may use the server.
 
 ## Where it listens
 
@@ -54,6 +54,8 @@ What is answered without the token:
 
 - **The player and the configuration page ask once.** Opened without the token, either leads to `/login`, a page
   with one field. The right token leads back to where the browser was going.
+- **`/login` is that page's address, and nothing more.** There is no name to give and no password of one's own:
+  the one token is the same for everybody who uses the server.
 - **The browser keeps a cookie for a year.** It holds a digest made with the token, not the token.
 - **No script reads the cookie** (`HttpOnly`), and it is not sent with what another site's page asks for
   (`SameSite=Lax`). Behind a reverse proxy that says the page came by https (`X-Forwarded-Proto`), it is `Secure`.
