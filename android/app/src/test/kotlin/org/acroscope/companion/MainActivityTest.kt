@@ -39,6 +39,18 @@ class MainActivityTest {
     }
 
     @Test
+    fun `the activity log is shared as plain text, through the phone's own list of apps`() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        activity.share("acroscope companion 0.3.20\n2026-12-12 09:05:07 collect started\n")
+        val chooser = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(listOf(Intent.ACTION_SEND, "text/plain"), listOf(send.action, send.type))
+        assertEquals("acroscope companion 0.3.20\n2026-12-12 09:05:07 collect started\n", send.getStringExtra(Intent.EXTRA_TEXT))
+        assertNull(send.data)                                                  // text in the intent itself: no file is handed out
+    }
+
+    @Test
     fun `a link that is not a pairing code is not asked about`() {
         Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse("https://drop.example.org/pair"))).setup()
         assertNull(w.session.pairRequest.value)
