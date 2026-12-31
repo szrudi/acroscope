@@ -53,8 +53,8 @@ python3 -m venv .venv
 ACROSCOPE_DATA=/path/to/data .venv/bin/acroscope serve
 ```
 
-It needs Python 3.11 or newer, and ffmpeg and ffprobe on the PATH. The player is then on `http://<host>:8070/`, in
-Chrome.
+It needs Python 3.11 or newer, and ffmpeg and ffprobe on the PATH. The player is then on `http://127.0.0.1:8070/`,
+in Chrome.
 
 - **The data dir** holds the clips, the logs and what arrives; the database and the cache have places of their own.
   [Data layout](docs/data.md) has the folders and every setting.
@@ -65,8 +65,13 @@ Chrome.
 - **The CLI** on the server's machine opens the database itself. On another machine, `ACROSCOPE_URL=http://<server>:8070`
   makes it a client of the server: `acroscope sessions`, `acroscope events 10-07 007` (sessions and clips accept
   unique fragments).
-- **There is no login.** The server has no authentication of its own (only the drop asks for a device's token), and
-  `serve` listens on every interface: run it on a network you trust, or behind a reverse proxy with a login.
+- **`serve` listens on its own machine alone**, and asks for nothing there.
+- **For other machines** (a phone, a CLI elsewhere), give the server a token and open it. Make one with
+  `openssl rand -hex 32` and keep it, then start the server with it on one line:
+  `ACROSCOPE_TOKEN=<the token> acroscope serve --host 0.0.0.0`. The browser asks for the token once, the CLI
+  sends it, a paired phone needs none: [Who the server answers](docs/access.md).
+- **The token is one, shared by everybody who uses the server.** There are no accounts and nobody logs in.
+- **Opened without a token** it answers whoever reaches it, and says so at its start.
 - **A released version** runs from its image, without a checkout:
   [Running a released version](docs/releases.md#running-a-released-version).
 - **`pip install orangebox` ends with an error** from orangebox 0.5.0's wheel ("Invalid script entry point:
@@ -82,6 +87,7 @@ Chrome.
 | [Ingest](docs/ingest.md) | What happens to a batch, step by step: short, unfinished and unreadable clips, compression, a wrong clock, failures and retries, the batch's record. |
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
 | [Data layout](docs/data.md) | The data dir, the database, the cache, a CLI on another machine, the settings. |
+| [Who the server answers](docs/access.md) | Where it listens, the token, in a browser and from the CLI, another site's page, a reverse proxy in front. |
 | [The player and the configuration page](docs/player.md) | The screen, the keys, the tabs; the configuration page's six tabs. |
 | [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand, replaying a change on recorded clips. |
 | [OSD profiles](docs/osd-profiles.md) | A layout from a Betaflight dump, a font and a grid. |

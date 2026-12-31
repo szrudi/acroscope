@@ -195,9 +195,12 @@ class DropApiTest(unittest.TestCase):
         # a request target in absolute form names the host it is for, whatever the Host says
         answer = self.raw(b"GET http://drop.example.org/api/sessions HTTP/1.1\r\nHost: player.example.org\r\n\r\n")
         self.assertEqual(answer[:12], b"HTTP/1.1 404", answer[:200])
-        for hdrs in ({"Host": "player.example.org"}, {"Host": "drop.example.org.evil.example"}, {"Host": "xdrop.example.org"}, {"Host": ""}, {"Host": "[::1"},
-                     {"Host": "[::1]:8070"}, {"Host": "player.example.org", "X-Forwarded-Host": "player.example.org"}):
-            self.assertEqual(nobody.request("GET", "/api/sessions", headers=hdrs)[0], 200, hdrs)   # under any other name, or none, the server is as it was
+        # under any other name, or none, the server is as it is without a drop: this one listens on its own machine
+        # alone and asks for no token, so it answers by address and not under a name (tests/test_guard.py)
+        for hdrs, status in (({"Host": "player.example.org"}, 403), ({"Host": "drop.example.org.evil.example"}, 403), ({"Host": "xdrop.example.org"}, 403),
+                             ({"Host": ""}, 403), ({"Host": "[::1"}, 200), ({"Host": "[::1]:8070"}, 200), ({"Host": "127.0.0.1"}, 200),
+                             ({"Host": "player.example.org", "X-Forwarded-Host": "player.example.org"}, 403)):
+            self.assertEqual(nobody.request("GET", "/api/sessions", headers=hdrs)[0], status, hdrs)
 
     def test_the_device_asks_who_it_is(self):
         status, me = self.c.json("GET", "/drop/device")

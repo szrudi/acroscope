@@ -12,10 +12,11 @@ import sys
 import unittest
 from pathlib import Path
 
-# by where the minutes are: ingest's encodes, and the three files that drive a browser
+# by where the minutes are, and by what a part's machine is given: ingest's encodes, and the files that drive a
+# browser (only `pages` has one: a browser test in another part skips, which fails the run)
 PARTS = {
     "ingest": ["test_ingest"],
-    "pages": ["test_player", "test_config_page", "test_share_page"],
+    "pages": ["test_player", "test_config_page", "test_share_page", "test_guard_page"],
 }
 # a module, or a class in one: what may skip here, and nothing else may
 MAY_SKIP = {
