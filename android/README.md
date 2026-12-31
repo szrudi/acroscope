@@ -130,8 +130,8 @@ What it does now (0.3):
     which the phone starts the app anew asks for nothing either: the phone would refuse it like the last, and the
     try would be lost to the asking.
   - **Asked again**: once the app was opened, which is also what gives that time back.
-  - **Opened in that moment**: a refusal that comes while the app is being opened is not kept, and the run asks
-    again with the app in front.
+  - **Opened in that moment**: a refusal that comes while the app is being opened is not kept. A run not given the
+    foreground asks once more with the app in front, before it sends anything.
   - **A flaw in the phone's count** (seen on Android 17; the same code is in 15 and 16): a job put in the
     foreground with the app in front books all the time the phone has been awake since it was switched on. A run
     in a pocket is not touched by it while the app was open in the last six hours. One for which the phone had to

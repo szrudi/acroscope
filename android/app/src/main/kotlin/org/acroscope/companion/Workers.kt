@@ -139,7 +139,8 @@ private const val UPLOADING = "Uploading to acroscope"
  * the app has had its day's time there, by the phone's count, and then gives the foreground to none in the
  * background until the app was in front: after such a stop none asks either. The next try finds that kept, since a
  * job runs one run at a time ([turns]). Neither refusal is kept when the screen is there by the time it would be:
- * to an app in front the phone gives the foreground again, and the job asks again from there.
+ * to an app in front the phone gives the foreground again. A job not given it asks once more then, before its
+ * first byte, and that answer is taken like the first.
  *
  * A job runs in the app's process, and an app the phone holds for nothing (no job of the phone's own in it, no
  * foreground, no screen) it stops within seconds, with what runs in it and without a word. WorkManager can leave a
@@ -210,8 +211,9 @@ private suspend fun <T> CoroutineWorker.inTurn(id: Int, title: String, what: Str
         else -> ""
     })
     try {
-        val given = (atStart || let) && ask(first)  // before the first byte
-        if (let && !given && !there.value) {    // with the screen there by now it goes on, and asks again below
+        var given = (atStart || let) && ask(first)  // before the first byte
+        if (let && !given && there.value) given = ask(first)    // the screen came while it asked: once more, of an app in front now
+        if (let && !given && !there.value) {
             session.refused = true
             if (refused != null) {
                 log.say("$what: not run now, to be tried again as an ordinary job")

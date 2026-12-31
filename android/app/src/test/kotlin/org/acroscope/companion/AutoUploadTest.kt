@@ -103,6 +103,10 @@ class AutoUploadTest {
         }
     }
 
+    /** [phone], and what the pilot does as each ask of a job's reaches it (the first is 1). */
+    private fun pilot(phone: Phone, does: (ask: Int) -> Unit) =
+        ForegroundUpdater { context, id, info -> does(phone.asked.size + 1); phone.setForegroundAsync(context, id, info) }
+
     /** A job to its end, in this thread. One left waiting for what never comes is a failure here after 20 s, not a run
      *  that hangs (one blocked inside a call is not ended by this). */
     private fun <T> ended(job: suspend () -> T): T = runBlocking { withTimeout(20_000) { job() } }
@@ -619,24 +623,32 @@ class AutoUploadTest {
         val id = pending()
         w.background = true
         w.foreground = false                                                     // asked in a pocket, the phone gives it none
-        val go = CountDownLatch(1)
-        w.drop.hold = go                                                         // the run is not over before the phone has answered twice
         val phone = Phone()
-        val worker = TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(phone).build()
-        val run = CoroutineScope(Dispatchers.Default).async { worker.doWork() }
-        try {
-            until { phone.asked.size == 1 }
-            w.session.watched.value = true                                       // the pilot opens the app while the job waits for the phone's answer
-            kotlin.concurrent.thread { while (phone.asked.size < 2 && run.isActive) Thread.sleep(20); w.foreground = true }   // to the app in front the phone gives it
-            until { run.isCompleted || "upload by itself: in the foreground" in logged() }
-        } finally {
-            go.countDown()
-        }
-        assertEquals(Result.success(), ended { run.await() })
+        // the pilot opens the app as the job's ask goes to the phone; to the app in front the phone gives it
+        val opened = pilot(phone) { ask -> if (ask == 1) w.session.watched.value = true else w.foreground = true }
+        assertEquals(Result.success(), ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(opened).build().doWork() })
         assertEquals(2, phone.asked.size)
+        assertEquals(emptyList(), phone.before)                                  // asked again before its first word with the server
         assertEquals(listOf("upload by itself: $MISSING", "upload by itself: in the foreground"), logged().filter { "the foreground" in it && "started" !in it })
         assertFalse(w.store.now.foregroundRefused)
         assertEquals(Stage.COMMITTED, w.store.now.batch(id)!!.stage)
+    }
+
+    // The pilot only passed by: there as the phone's first answer was read, gone by the second, which is no again.
+    // The run must not go on in a pocket, taken by WorkManager for one in the foreground and in none.
+    @Test
+    fun `not given the foreground in the background nor at a second ask, the screen there for a moment between, a run sends nothing and is tried again`() {
+        val id = pending()
+        w.background = true
+        w.foreground = false
+        val phone = Phone()
+        val passing = pilot(phone) { ask -> w.session.watched.value = ask == 1 }
+        assertEquals(Result.retry(), ended { TestListenableWorkerBuilder<AutoUploadWorker>(context).setForegroundUpdater(passing).build().doWork() })
+        assertEquals(2, phone.asked.size)
+        assertEquals(emptyList(), w.drop.calls.toList())                         // not a word with the server
+        assertEquals(Stage.PENDING, w.store.now.batch(id)!!.stage)
+        assertTrue(w.store.now.foregroundRefused)
+        assertEquals("upload by itself: not run now, to be tried again as an ordinary job", logged().last())
     }
 
     @Test
