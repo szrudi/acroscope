@@ -2,6 +2,7 @@ package org.acroscope.companion
 
 import android.app.Application
 import android.content.Context
+import org.acroscope.companion.core.ActivityLog
 import org.acroscope.companion.core.Collector
 import org.acroscope.companion.core.Drop
 import org.acroscope.companion.core.DropClient
@@ -19,9 +20,13 @@ class Graph(
     val runner: Runner,
     drop: (Pairing) -> Drop = { DropClient(it) },
     val clock: () -> ZonedDateTime = ZonedDateTime::now,
+    /** Where the activity log is kept; a test keeps it in memory. */
+    logFile: File? = null,
 ) {
-    val collector = Collector(store, clock)
-    val uploader = Uploader(store, drop)
+    /** What the app did, said by whichever part of it acts: the screen, and the jobs that run with it closed. */
+    val log = ActivityLog(logFile, clock, { store.now.settings })
+    val collector = Collector(store, clock, log = log::say)
+    val uploader = Uploader(store, log::say, drop)
     val session = Session(this)
 }
 
@@ -34,9 +39,10 @@ class App : Application() {
         get() = field ?: built
 
     private fun real(): Graph {
-        // the state (with the token) in the app's own storage, the footage where there is room
+        // the state (with the token) and the activity log in the app's own storage, the footage where there is room
         val files = getExternalFilesDir(null) ?: filesDir
-        return Graph(Store(File(filesDir, "state"), files), SafCards(this), UsbQuads(this), WorkRunner(this))
+        return Graph(Store(File(filesDir, "state"), files), SafCards(this), UsbQuads(this), WorkRunner(this), logFile = File(filesDir, "state/activity.log"))
+            .also { it.log.say("the app started: version ${BuildConfig.VERSION_NAME}") }   // a line each time the phone starts the app's process, for a job too
     }
 }
 

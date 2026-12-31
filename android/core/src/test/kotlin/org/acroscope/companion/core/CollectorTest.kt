@@ -667,4 +667,48 @@ class CollectorTest {
         assertFalse(stuck.deleted)
         assertEquals(Freed(1, up.size, listOf("VID00001.mov: the card is write-protected")), freed)
     }
+
+    /** A collector that says what it does, and what it said. */
+    private val said = mutableListOf<String>()
+    private fun telling() = Collector(store, { now }, Random(7)) { said += it }
+
+    @Test
+    fun `a collect says each clip it kept, by name and size and the batch it went to, and the one it could not keep`() {
+        event("whoop race")
+        val whole = Clip("VID00001.mov", movie(100))
+        val cut = Clip("VID00002.mov", movie(300, finished = false))
+        val out = telling().collect(card(whole, cut, Clip("VID00003.mov", movie(50), breakAt = 20), Clip("VID00004.mov", movie(70))), free = 1L shl 40)
+        val id = store.now.batches.single().id
+        assertEquals(listOf("collected VID00001.mov (${whole.size} B) into batch $id", "collected VID00002.mov (${cut.size} B) into batch $id: no index, the recording was cut off",
+            "not collected: VID00003.mov: card removed"), said)
+        assertEquals("VID00003.mov: card removed", out.error)
+        assertTrue(said.none { "whoop race" in it })                             // where it was flown is not the log's to tell
+    }
+
+    @Test
+    fun `a log taken in is said once, by its name and size`() {
+        val dump = "H Product:Blackbox flight data recorder by Nicholas Sherlock\nH Craft name:OTTO\n".toByteArray()
+        val name = "BTFL_BLACKBOX_LOG_OTTO_20261212_090000_STM32F411.bbl"
+        val item = telling().addLog(name, null) { ByteArrayInputStream(dump) }
+        val id = store.now.batches.single().id
+        assertEquals(listOf("log kept: $name (${item.size} B) in batch $id"), said)
+        telling().addLog(name, null) { ByteArrayInputStream(dump) }              // the same dump again: nothing new, nothing said
+        assertEquals(1, said.size)
+        assertFailsWith<IllegalArgumentException> { telling().addLog("notes.bbl", null) { ByteArrayInputStream("not a log".toByteArray()) } }
+        assertEquals(1, said.size)
+    }
+
+    @Test
+    fun `a free says each clip it deleted from the card, and each the card would not let go`() {
+        val stuck = Clip("VID00001.mov", movie(100)).also { it.refuse = true }
+        val up = Clip("VID00002.mov", movie(110))
+        val waiting = Clip("VID00003.mov", movie(120))
+        collected(Stage.DONE, stuck, up)
+        collected(Stage.PENDING, waiting)
+        val c = card(stuck, up, waiting)
+        val asked = agreed(c)
+        said.clear()
+        Collector(store, { now }, Random(7)) { said += it }.free(c, asked)
+        assertEquals(listOf("not deleted from the card: VID00001.mov: the card is write-protected", "deleted from the card: VID00002.mov (${up.size} B)"), said)
+    }
 }

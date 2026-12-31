@@ -53,9 +53,10 @@ data class Outcome(val items: List<Item>, val error: String?)
  * only once it is whole is it put in its batch: the batch chosen, the file renamed into its folder and put on its
  * list in one change of the state, so a card pulled in the middle leaves nothing half behind, a batch's folder holds
  * only what its list names, and a batch closed for handing in meanwhile is not joined. A collect never writes to the
- * card; [free] is the one thing that changes it.
+ * card; [free] is the one thing that changes it. Each file kept, and each clip deleted from the card, is said to
+ * `log` (the app's [ActivityLog]) by its name and size.
  */
-class Collector(private val store: Store, private val clock: () -> ZonedDateTime, private val random: Random = Random.Default) {
+class Collector(private val store: Store, private val clock: () -> ZonedDateTime, private val random: Random = Random.Default, private val log: (String) -> Unit = {}) {
     companion object {
         /** Room the phone keeps after a collect. */
         const val MARGIN = 256L shl 20
@@ -110,8 +111,10 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 clip.delete()
                 count++
                 bytes += clip.size
+                log("deleted from the card: ${clip.name} (${Format.bytes(clip.size)})")
             } catch (e: Exception) {
                 failed += "${clip.name}: ${e.message ?: e.javaClass.simpleName}"
+                log("not deleted from the card: ${failed.last()}")
             }
         }
         return Freed(count, bytes, failed)
@@ -136,9 +139,12 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 if (copied != clip.size) throw IOException("${copied} of ${clip.size} bytes came off the card")
                 val item = Item(clip.name, clip.size, Kind.CLIP, stamp(), unfinalised = hasIndex(part, clip.name) == Mp4.Index.MISSING,
                     modified = clip.modified, fingerprint = Fingerprint.of(copied) { part.inputStream() })
-                place(part) { s -> batchFor(s, event, clip.name).let { b -> Triple(b, item, Seen(clip.name, clip.size, clip.modified)) } }
+                var into = ""
+                place(part) { s -> batchFor(s, event, clip.name).let { b -> into = b.id; Triple(b, item, Seen(clip.name, clip.size, clip.modified)) } }
                 items += item
+                log("collected ${clip.name} (${Format.bytes(clip.size)}) into batch $into" + if (item.unfinalised) ": no index, the recording was cut off" else "")
             } catch (e: IOException) {
+                log("not collected: ${clip.name}: ${e.message}")
                 return Outcome(items, "${clip.name}: ${e.message}")
             } finally {
                 part?.delete()
@@ -165,13 +171,16 @@ class Collector(private val store: Store, private val clock: () -> ZonedDateTime
                 Names.log(header(head, "Craft name"), header(head, "Board information").substringAfterLast(' ').ifEmpty { "UNKNOWN" }, at.toLocalDateTime())
             }
             val length = part.length()
+            var into: String? = null                                             // the batch it went to; null when it was there already
             return place(part) { s ->
                 val batch = batchFor(s, event, null)
                 val known = s.batch(batch.id)?.items.orEmpty()
+                into = null
                 known.firstOrNull { it.name == wanted && it.size == length }?.let { return@place Triple(batch, it, null) }   // already there: nothing moves
                 val final = generateSequence(1) { it + 1 }.map { if (it == 1) wanted else wanted.removeSuffix(".bbl") + "_$it.bbl" }.first { n -> known.none { it.name == n } }
+                into = batch.id
                 Triple(batch, Item(final, length, Kind.LOG, stamp()), null)
-            }
+            }.also { item -> into?.let { log("log kept: ${item.name} (${Format.bytes(item.size)}) in batch $it") } }
         } finally {
             part.delete()
         }
