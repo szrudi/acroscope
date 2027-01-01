@@ -109,7 +109,7 @@ in Chrome.
 
 | Page | What is in it |
 |---|---|
-| [The companion app](android/README.md) | The Android app: what it does on the card and the quad, its build. |
+| [The companion app](android/README.md) | The Android app: what it does on the card and the quad, installing it, its build. |
 | [The drop](docs/drop.md) | Pairing a device, the upload protocol, what a device may do and hears, a host of its own behind a reverse proxy. |
 | [Ingest](docs/ingest.md) | What happens to a batch, step by step: short, unfinished and unreadable clips, compression, a wrong clock, failures and retries, the batch's record. |
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
@@ -122,7 +122,7 @@ in Chrome.
 | [Sharing a trick](docs/sharing.md) | A moment on a secret link: the bundle, the panel, where it is served, how private it is. |
 | [CLI](docs/cli.md) | Every command, and the units and conventions of the log. |
 | [API](docs/api.md) | Every route. |
-| [Versions and releases](docs/releases.md) | What the numbers mean, which build is running, running a released image, how a release is made. |
+| [Versions and releases](docs/releases.md) | What the numbers mean, which build is running, running a released image, the companion app's APK and whose key signed it, how a release is made. |
 
 ## Code layout
 

@@ -171,7 +171,18 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the screen itself), and what only a phone can say (the card in a reader, a real flight controller on `UsbSerial`, the jobs surviving
   the app being left)
   is said in the PR and checked on Rudi's Pixel. The debug keystore in `android/` is committed on purpose (debug
-  builds from any machine update each other); a release key is never in the repo.
+  builds from any machine update each other); a release key is never in the repo. The release build
+  (`org.acroscope.companion`, #95) comes out of Gradle unsigned and stays so: the release build type gets no signing
+  config (the build stops on one), `android/scripts/sign-apk.sh` signs with the key the environment hands it and with
+  nothing else, and `check-apk.sh` says whether what came out is the release app under the certificate named. The key
+  is a secret of the Actions environment `release` (main only), handed to one job, `sign` in `release.yml`: that job
+  builds nothing, may only read, runs main's own scripts and GitHub's own actions at commits; `tests/test_version.py`
+  (`SigningKeyTest`) holds that job, the job that builds the APK, the trigger and the two scripts beside the key
+  (`sign-apk.sh`, `tools.sh`, by their SHA-256) word for word, so a change there changes the test in the same PR, and
+  is read as what runs with the key. Never read, ask for or look for the
+  key: `android/scripts/test-signing.sh` rehearses the path with a throwaway key, as every pull request's run does.
+  `versionCode` rises with every PR that changes the app (`.github/scripts/app-version.sh` fails a run whose app
+  changed since the last release under the old number).
 - OSD reader (`acroscope/sources/osd.py`): every layout is a profile derived from Betaflight's own (#10,
   `sources/osdprofile.py` over `sources/betaflight.py`: the dump's `osd_*_pos`/`osd_tim1`/`osd_tim2`, the `.mcm`
   font rendered into digit templates, the DVR's grid at x 3, y -4, 24 x 36 px; STATS rows found by their labels). The

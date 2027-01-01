@@ -31,6 +31,16 @@ android {
             applicationIdSuffix = ".debug"               // beside a release build, never over it: their keys differ
             versionNameSuffix = "-debug"
         }
+        // Never signed here, with any key: the build makes app-release-unsigned.apk, which no phone installs, and
+        // scripts/sign-apk.sh signs that afterwards with the key the environment hands it. So Gradle, its plugins
+        // and the libraries never run beside the key, and a build without one cannot come out signed with another.
+        release {
+            signingConfig = null
+            isDebuggable = false
+            // Not minified: the tests run the classes as they are compiled, so no test here reaches what R8 would
+            // make of them, and the app's own lines name an exception by its class. The APK is larger for it.
+            isMinifyEnabled = false
+        }
     }
     buildFeatures {
         compose = true
@@ -44,6 +54,19 @@ android {
         unitTests {
             isIncludeAndroidResources = true
         }
+    }
+}
+
+// The release build stays unsigned, whoever edits the build types: a signing config there (the debug one, to have
+// something that installs) would put a key anyone has under the release app's id.
+afterEvaluate {
+    check(android.buildTypes.getByName("release").signingConfig == null) {
+        "the release build is not signed by Gradle: take the signing config off its build type. scripts/sign-apk.sh signs app-release-unsigned.apk with the key the environment hands it."
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        println("The release APK is unsigned (app/build/outputs/apk/release/app-release-unsigned.apk): no phone installs it as it is. scripts/sign-apk.sh signs it, with the key the environment hands it.")
     }
 }
 
