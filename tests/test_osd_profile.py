@@ -4,6 +4,7 @@ font (tests/osd_synthetic.py; the Configurator's fonts are GPL-3.0 and fetched a
 module every Configurator font is the synthetic one). The real footage is in the proofs on PRs #63 and #64, and in
 the real-data pins (tests/test_realdata.py)."""
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -347,17 +348,17 @@ class RegistryTest(unittest.TestCase):
 
     def test_a_tie_keeps_the_shipped_layout(self):
         same = [(i * 2.0, i * 2.0, 1.0) for i in range(30)]
-        frames = lambda path, fps, layout=None: ((i * 2.0, layout) for i in range(30))
+        frames = lambda path, fps, names: ((i * 2.0, {n: n for n in names}) for i in range(30))
         seq = iter(range(10 ** 6))                 # both layouts read the very same counting timers
         two = {"otto": {"origin": "shipped"}, "zz-mine": {"origin": "yours"}}
-        with mock.patch.object(osd, "layouts", lambda fresh=False: two), mock.patch.object(osd, "_frames", frames), \
+        with mock.patch.object(osd, "layouts", lambda fresh=False: two), mock.patch.object(osd, "_frames_by_layout", frames), \
                 mock.patch.object(osd, "_load_templates", lambda n: {"x": 1}), \
                 mock.patch.object(osd, "read_frame", lambda buf, tpl, name: same[next(seq) % 30]):
             self.assertEqual(osd.detect_layout(Path("clip.mp4")), "otto")
         # and when nothing counts at 1 s/s (a clock off the clip's), the tie at the other rate goes the same way
         fast = [(round(i * 4.4, 1), round(i * 4.4, 1), 1.0) for i in range(30)]
         seq = iter(range(10 ** 6))
-        with mock.patch.object(osd, "layouts", lambda fresh=False: two), mock.patch.object(osd, "_frames", frames), \
+        with mock.patch.object(osd, "layouts", lambda fresh=False: two), mock.patch.object(osd, "_frames_by_layout", frames), \
                 mock.patch.object(osd, "_load_templates", lambda n: {"x": 1}), \
                 mock.patch.object(osd, "read_frame", lambda buf, tpl, name: fast[next(seq) % 30]):
             self.assertEqual(osd.detect_layout(Path("clip.mp4")), "otto")
@@ -411,6 +412,35 @@ class ClipTest(unittest.TestCase):
                 runs = osd.video_arms(osd.read_timers(small, 2.0, layout="synth"))
                 self.assertEqual([round(r["length"]) for r in runs], [8])
 
+
+
+class OneDecodeTest(unittest.TestCase):
+    """detect_layout's frames: one decode of the clip, and each layout gets what a pass of its own would give it."""
+
+    def test_every_layout_gets_its_own_crop(self):
+        """Layouts of different frame sizes (NTSC, PAL, a DVR's own), widths and places, on a clip that is none of their
+        sizes: byte for byte the crops of _frames, as many of them, at the same times."""
+        make = lambda dump=syn.DUMP, **grid: osdprofile.make(dump, mcm=syn.mcm_text(syn.font_chars()), font="synth", grid=grid or None)
+        profiles = {"ntsc": make(), "pal": make(w=720, h=576), "odd": make(x=6, y=-3), "own": make(w=768, h=500, x=7),
+                    "wide": make(syn.DUMP.replace("osd_tim_2_pos = 2422", "osd_tim_2_pos = 2419"))}
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = syn.make_clip(Path(tmp) / "c.mp4", syn.font_chars(), osdprofile.derive(profiles["ntsc"])["grid"], seconds=11, size="704:400")
+            with mock.patch.object(osd, "PROFILE_SOURCE", lambda: ({"version": 1, "profiles": profiles}, "t")), \
+                    mock.patch.object(osd, "SHIPPED", Path(tmp) / "none.json"):
+                self.assertEqual(sorted(osd.layouts()), sorted(profiles), osd.derived_errors())
+                self.assertEqual(len({(*osd._crop(n), *osd._layout(n)["frame"]) for n in profiles}), 5)
+                self.assertEqual(len({osd._crop(n)[2] for n in profiles}), 2)
+                self.assertTrue(any(osd._crop(n)[0] % 2 for n in profiles))          # an odd place: ffmpeg rounds it, for both alike
+                for names in (list(profiles), ["pal"], ["own", "ntsc"]):
+                    got = list(osd._frames_by_layout(clip, 0.5, names))
+                    for n in names:
+                        want = list(osd._frames(clip, 0.5, layout=n))
+                        self.assertGreater(len(want), 4)
+                        self.assertEqual([(t, bufs[n]) for t, bufs in got], want, n)
+                real, run = subprocess.Popen, []
+                with mock.patch.object(osd.subprocess, "Popen", lambda cmd, **k: run.append(cmd) or real(cmd, **k)):
+                    self.assertEqual(osd.detect_layout(clip), "ntsc")
+                self.assertEqual(len([c for c in run if c[0] == "ffmpeg"]), 1)
 
 
 def profile_with(extra: str, **kw) -> dict:
