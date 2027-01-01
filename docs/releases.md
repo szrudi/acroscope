@@ -27,7 +27,7 @@ A build knows its version, and the commit it was made from when something told i
 | Where | What it says |
 |---|---|
 | `acroscope --version` | `acroscope 0.1.0, commit 1a2b3c4 (data …, cache …, store …)`. Without a commit: `acroscope 0.1.0 (data …)`. |
-| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. An open server adds `"open": true` ([Who the server answers](access.md#where-it-listens)). |
+| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. An open server adds `"open": true` ([Who the server answers](access.md#where-it-listens)). A server with `ACROSCOPE_LABEL` set adds `"label": "<that word>"`. |
 | The configuration page | A line under every tab: `acroscope 0.1.0 · 1a2b3c4`, the whole hash on hover. |
 
 - **`acroscope --version` on another machine** is that machine's CLI. The server's own build is what its
@@ -143,6 +143,7 @@ The second instance, in a clone of the branch:
    ACROSCOPE_MEMORY=1536m
    ACROSCOPE_SHARE_URL=https://shares-branch.example.org
    ACROSCOPE_DROP_URL=https://drop-branch.example.org
+   ACROSCOPE_LABEL=branch
    ```
 3. `docker compose -p acroscope-branch config`, and read it: no container name, port or folder in it is the first
    instance's.
@@ -160,6 +161,8 @@ What keeps the two apart:
 - **Where a stack manager can run a command before a deploy**, have it refuse the deploy unless
   `docker compose config` shows the second instance's own folders, names and ports. The file comes from the
   branch, and a branch can change it.
+- **`ACROSCOPE_LABEL`** puts a word beside the name in the header of the second instance's pages, and first in
+  the tab's title, so that the two are told apart at a glance. The first instance, without one, looks as it did.
 - **The limits** leave the first instance its cores and its memory while the second one encodes a batch.
 - **The first instance's port** is as open to the second one's container as to any machine of the network. A
   token on the first ([Who the server answers](access.md)) keeps a branch's code out of it.

@@ -382,5 +382,81 @@ class OpenNoteTest(unittest.TestCase):
             self.assertFalse(page.is_visible("#open"), said)
 
 
+@unittest.skipUnless(browser_available(), "no headless browser: run scripts/browser-setup.sh")
+class LabelTest(unittest.TestCase):
+    """The word a server was given for itself (`label` in GET /api/version, which only a server with
+    ACROSCOPE_LABEL set says: tests/test_version.py), on the player and on the configuration page: beside the name,
+    first in the tab's title, on a phone too. The server here has none, so its answer is stood in for."""
+    PAGES = (("/", "acroscope"), ("/config", "acroscope · configuration"))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Server()
+        cls.addClassCleanup(cls.s.close)
+        cls.pw = sync_playwright().start()
+        cls.addClassCleanup(cls.pw.stop)
+        cls.browser = _browser(cls.pw)
+        cls.addClassCleanup(cls.browser.close)
+
+    def open(self, path: str, said: dict | None, size=DESKTOP):
+        ctx = self.browser.new_context(**size)
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(lambda: self.assertEqual(errors, [], "script errors on the page"))
+        if said is not None:
+            page.route("**/api/version", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(said)))
+        with page.expect_response("**/api/version"):
+            page.goto(self.s.url + path)
+        return page
+
+    def test_a_server_with_a_label_shows_it_on_both_pages(self):
+        for path, title in self.PAGES:
+            for size in (DESKTOP, PHONE):
+                page = self.open(path, {"version": "9.9.9", "commit": None, "label": "acceptance"}, size)
+                page.wait_for_selector("#inst:not([hidden])")
+                self.assertEqual(page.text_content("#inst"), "acceptance", path)
+                self.assertEqual(page.title(), "acceptance · " + title)
+                box = page.evaluate("() => { const r = document.querySelector('#inst').getBoundingClientRect(), h = document.querySelector('header').getBoundingClientRect(); "
+                                    "return [r.width > 0 && r.height > 0, r.left >= 0 && r.right <= innerWidth, r.top >= h.top && r.bottom <= h.bottom]; }")
+                self.assertEqual(box, [True, True, True], (path, size))       # there, whole, and in the header
+
+    def test_on_a_phone_the_label_takes_a_line_of_its_own(self):
+        """The player's header on a phone has no room to spare: the label goes above it, and the session's button is
+        as wide as on a server without one."""
+        wide = dict(PHONE, viewport={"width": PHONE["viewport"]["height"], "height": PHONE["viewport"]["width"]})
+        for size in (PHONE, wide):
+            widths = []
+            for said in ({"version": "9.9.9", "commit": None}, {"version": "9.9.9", "commit": None, "label": "acceptance"}):
+                page = self.open("/", said, size)
+                if "label" in said:
+                    page.wait_for_selector("#inst:not([hidden])")
+                    above = page.evaluate("() => document.querySelector('#inst').getBoundingClientRect().bottom <= document.querySelector('#session').getBoundingClientRect().top")
+                    self.assertTrue(above, size)
+                else:
+                    page.wait_for_timeout(300)
+                widths.append(page.evaluate("() => Math.round(document.querySelector('#session').getBoundingClientRect().width)"))
+            self.assertEqual(widths[0], widths[1], size)
+            self.assertGreater(widths[0], 100, size)
+
+    def test_a_label_is_shown_as_text(self):
+        """It is the operator's word, and still put on the page as text: markup in it is letters."""
+        for path, _ in self.PAGES:
+            page = self.open(path, {"version": "9.9.9", "commit": None, "label": "<b id=planted>x</b>"})
+            page.wait_for_selector("#inst:not([hidden])")
+            self.assertEqual(page.text_content("#inst"), "<b id=planted>x</b>")
+            self.assertEqual(page.locator("#planted").count(), 0)
+
+    def test_and_a_server_without_one_looks_as_it_did(self):
+        for path, title in self.PAGES:
+            for said in (None, {"version": "9.9.9", "commit": None}, {"version": "9.9.9", "commit": None, "label": ""}, {"version": "9.9.9", "commit": None, "label": 7}):
+                page = self.open(path, said)
+                page.wait_for_timeout(300)                                    # the answer is in: time for the page to have used it
+                self.assertFalse(page.is_visible("#inst"), (path, said))
+                self.assertEqual(page.text_content("#inst"), "", (path, said))
+                self.assertEqual(page.title(), title, (path, said))
+
+
 if __name__ == "__main__":
     unittest.main()

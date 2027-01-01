@@ -15,6 +15,9 @@
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; height:100vh; height:100dvh; display:grid; grid-template-rows:44px 1fr; grid-template-columns:minmax(0, 1fr); }   /* the column is the window: an auto one grew to the header's whole content (a long status line) and pushed the right side off screen */
   header { display:flex; align-items:center; gap:14px; padding:0 14px; border-bottom:1px solid var(--line); background:var(--panel) }
   header h1 { font-size:16px; margin:0; color:var(--acc); letter-spacing:.5px; white-space:nowrap; flex:none }
+  #inst { flex:none; padding:1px 8px; border-radius:9px; background:#f5a524; color:#111; font-size:12px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; white-space:nowrap }
+  /* on a phone a line of its own above the rest, so that the session's button keeps its width */
+  body.phone #inst { order:-1; flex-basis:100%; text-align:center; border-radius:4px; font-size:11px; line-height:16px; padding:0 } body.phone header:has(#inst:not([hidden])) { flex-wrap:wrap }
   /* the open session: a button that says it (date · place · tags) and opens the picker */
   #session { display:flex; align-items:center; gap:8px; min-width:0; max-width:440px; background:var(--bg); color:var(--fg); border:1px solid var(--line); padding:4px 10px; border-radius:6px; font-size:14px }
   #session[aria-expanded=true] { border-color:var(--acc) }
@@ -302,6 +305,7 @@
 <div id="ptr">↓ pull to refresh</div>
 <header>
   <h1><img src="/static/brand/icon.svg" alt="" style="height:22px;vertical-align:-5px;margin-right:6px" onerror="this.remove()">acroscope</h1>
+  <span id="inst" hidden></span>
   <button id="session" aria-haspopup="dialog" aria-expanded="false" title="pick a session"><span class="pdot"></span><span class="lbl">sessions</span></button>
   <span class="hbtns"><a class="btn" id="toConfig" href="/config" title="configuration: tags, shares, detection, OSD, devices, the bin">⚙</a></span>
   <span id="status" style="color:var(--dim)"></span>
@@ -399,6 +403,9 @@ const parse = s => { s = String(s).trim(); if (s.includes(':')) { const [m, x] =
 // a 401 is the server asking for its token (this browser's cookie gone, or the token changed): the page is opened again,
 // which leads to where it is asked for; nothing waits on the answer
 const api = (p, o) => fetch(p, o).then(r => r.status === 401 ? (location.reload(), new Promise(() => {})) : r.json());
+// which of a host's servers this is, when it was given a word for it (`label` in GET /api/version, ACROSCOPE_LABEL):
+// beside the name and first in the tab's title. A server without one says none, and the page is as it was.
+api('/api/version').then(v => { if (!v || typeof v.label !== 'string' || !v.label) return; const e = $('#inst'); e.textContent = v.label; e.hidden = false; document.title = v.label + ' · ' + document.title; }).catch(() => {});
 const asList = x => Array.isArray(x) ? x : [];   // a list endpoint that answered {error} (a log that will not decode): nothing to show
 // a clip's readable name ("2026-10-07_007") and its short form ("007"); the file name on disk is its id
 const clipName = f => (S && S.videos.find(x => x.file === f)?.name) || f.replace(/\.[^.]+$/, '');
