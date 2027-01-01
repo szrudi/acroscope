@@ -1,6 +1,8 @@
 """Which acroscope this is, and what becomes a release: the version written once, the commit a build is of, the two
 said by the CLI and the API (the configuration page's line is in test_config_page.py), the release workflow's
-decision, and how CI runs the suite in parts without a skipped test passing unseen. Nothing here needs the data."""
+decision, where the companion app's signing key may go and what its version must do, and how CI runs the suite in
+parts without a skipped test passing unseen. Nothing here needs the data."""
+import hashlib
 import json
 import os
 import re
@@ -295,6 +297,496 @@ class WorkflowsTest(unittest.TestCase):
         """`workflow_run` finds the tests workflow by its name: renamed in one file only, no release would ever start."""
         name = re.search(r"^name: (.+)$", (WORKFLOWS / "tests.yml").read_text(), flags=re.M).group(1)
         self.assertIn(f"\n    workflows: [{name}]\n", (WORKFLOWS / "release.yml").read_text())
+
+
+def jobs(workflow: str) -> dict[str, str]:
+    """A workflow's jobs, each with its lines and without its comments. Read as text: the suite has no YAML reader."""
+    text = "".join(line for line in (WORKFLOWS / workflow).read_text().splitlines(keepends=True) if not line.lstrip().startswith("#"))
+    parts = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def steps(job: str) -> list[str]:
+    return re.split(r"^      - ", job.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+
+
+def needs(job: str) -> set[str]:
+    return set(re.search(r"^    needs: \[?([\w, -]+?)\]?$", job, flags=re.M).group(1).replace(",", " ").split())
+
+
+def head(workflow: str) -> str:
+    """A workflow before its jobs: what starts it, what it may do, what it hands on."""
+    return "".join(line for line in (WORKFLOWS / workflow).read_text().split("\njobs:\n", 1)[0].splitlines(keepends=True)
+                   if not line.lstrip().startswith("#"))
+
+
+def said_to_run(job: str, name: str) -> str:
+    """The shell lines of the step with that name, as the runner hands them to bash."""
+    step = next(s for s in steps(job) if s.startswith(f"name: {name}\n"))
+    return "".join(line[10:] + "\n" for line in step.split("        run: |\n", 1)[1].splitlines())
+
+
+def what_runs(text: str) -> str:
+    """The SHA-256 of a text's lines, without its comment lines and its empty ones."""
+    lines = [line.rstrip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+class SigningKeyTest(unittest.TestCase):
+    """The companion app's release key is a secret of the Actions environment `release`. Which job gets it, what that
+    job may do, and what waits for it, read off the workflow files: a pull request that moves any of this moves
+    these lines too, where a reviewer sees it."""
+
+    KEY = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEY_PASSWORD")
+
+    def test_one_job_has_the_key(self):
+        """release.yml's `sign`, and no other job of any workflow, names the environment or one of its secrets. In
+        that job one step is handed them: the one that runs sign-apk.sh, and nothing else."""
+        holders = {(f.name, name) for f in WORKFLOWS.glob("*.yml") for name, job in jobs(f.name).items()
+                   if "environment:" in job or any(k in job for k in self.KEY)}
+        self.assertEqual(holders, {("release.yml", "sign")})
+        sign = jobs("release.yml")["sign"]
+        self.assertIn("\n    environment: release\n", sign)
+        handed = [s for s in steps(sign) if "secrets." in s]
+        self.assertEqual(len(handed), 1, handed)
+        self.assertEqual(sorted(re.findall(r"secrets\.(\w+)", handed[0])), sorted(self.KEY))
+        self.assertEqual(re.findall(r"^        run: (.+)$", handed[0], flags=re.M),
+                         ['android/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed.apk"'])
+        self.assertNotIn("uses:", handed[0])
+        # and the word is nowhere else but at the registry's login: not in a job's own `env`, not handed to a called
+        # workflow, not read as a whole (`toJSON(secrets)`)
+        named = re.findall(r"secrets\W*\w*", head("release.yml") + "".join(jobs("release.yml").values()))
+        self.assertEqual(sorted(named), ["secrets.ANDROID_KEYSTORE_BASE64", "secrets.ANDROID_KEY_PASSWORD", "secrets.GITHUB_TOKEN"])
+
+    def test_the_job_with_the_key_cannot_write_and_builds_nothing(self):
+        """It may read the repository, and that is all. What it runs from outside is GitHub's own actions, each at a
+        commit (a tag can be moved): no build tool, nothing fetched and run, no cache. The scripts it runs are main's
+        own: its checkout names no commit, so nothing of the commit being released runs beside the key."""
+        release = (WORKFLOWS / "release.yml").read_text()
+        self.assertIn("\npermissions: {}", release)                     # no job gets more than it asks for
+        sign = jobs("release.yml")["sign"]
+        self.assertEqual(re.findall(r"^    permissions:\n((?:      .+\n)+)", sign, flags=re.M), ["      contents: read\n"])
+        self.assertNotIn("write", sign)
+        used = re.findall(r"uses: (\S+)", sign)
+        self.assertEqual(len(used), 3, used)
+        for action in used:
+            self.assertRegex(action, r"^actions/(checkout|download-artifact|upload-artifact)@[0-9a-f]{40}$")
+        self.assertIn("persist-credentials: false", sign)
+        for word in ("ref:", "head_sha", "head_branch", "run-id", "github-token", "continue-on-error", "||"):
+            self.assertNotIn(word, sign)
+        for word in ("gradle", "pip ", "apt-get", "npm", "curl", "wget", "docker", "setup-", "cache", "python"):
+            self.assertNotIn(word, sign)
+
+    # What runs with the key, beside it, or decides that it is used: the SHA-256 of each one's lines (`what_runs`).
+    PINNED = {
+        "release.yml, what starts it": "f46396f4d527e082062e6d862c07b9d8233016dd3edfd99d4c3b3add29ad465c",
+        "release.yml, the job version": "97795427ffd2a9c9d044503a1471f3d2254f661cf716d3cf477ac728beadbddf",
+        "release.yml, the job sign": "f575f12e914fb88c33ab49153ff9ace83508353725b8b76f9cf6daac03b1a7a2",
+        "_app.yml, what it hands on": "01b75d06f69d8f0fc15b42b48feb0933acb8a46ecc0e7b6eac721ab34f38389d",
+        "_app.yml, the job apk": "6d74f3c2055b9d66aa49ad721e94e5661462f50b993855ed5bec23a95f32b905",
+        "android/scripts/sign-apk.sh": "623be46288838e3e828df5e08a8cec5e87a69e48521bc08ed3e4adc732d0bc81",
+        "android/scripts/tools.sh": "ffba66134a702274006058f64a119bc2afefb3d4ab292632e4dc9f98d10aae07",
+        "android/scripts/check-apk.sh": "cd2670890ef1fae5fe1f291c551af1f0f804c676983922fd277bf0a9a0d0355a",
+    }
+
+    def test_what_runs_with_the_key_is_as_it_was_read(self):
+        """The job that is handed the key, the scripts it runs, the job that builds what it signs, and what decides
+        that a release starts: each as it was when somebody last read it with the key in mind. No list of words
+        says what a script may not do with a key, so a change to one of these is a red test, whatever it is."""
+        release, app = jobs("release.yml"), jobs("_app.yml")
+        now = {"release.yml, what starts it": head("release.yml"), "release.yml, the job version": release["version"],
+               "release.yml, the job sign": release["sign"], "_app.yml, what it hands on": head("_app.yml"),
+               "_app.yml, the job apk": app["apk"]}
+        now |= {path: (ROOT / path).read_text() for path in self.PINNED if path.startswith("android/")}
+        self.assertEqual(set(now), set(self.PINNED))
+        for what, text in now.items():
+            with self.subTest(what=what):
+                self.assertEqual(what_runs(text), self.PINNED[what],
+                                 f"{what} changed. It runs with the companion app's release key, or decides what that key signs: "
+                                 f"say so in the pull request, and once the change was read as that, write {what_runs(text)} in PINNED.")
+
+    def test_a_release_starts_from_the_tests_on_main_alone(self):
+        """One thing starts the workflow: the tests' run ending. Its first job goes on only for a push to this
+        repository's main whose tests passed, and every other job waits for that one."""
+        self.assertEqual(re.findall(r"^on:\n((?:  .+\n)+)", head("release.yml"), flags=re.M),
+                         ["  workflow_run:\n    workflows: [tests]\n    types: [completed]\n    branches: [main]\n"])
+        release = jobs("release.yml")
+        self.assertIn("""    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+""", release["version"])
+        for name in set(release) - {"version"}:
+            self.assertIn("version", needs(release[name]), name)
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the workflow's own lines need git and bash")
+    def test_a_release_is_of_a_commit_on_main(self):
+        """A tag called `main` gives its run of the tests the branch's name, and its commit is whatever was pushed.
+        So the first job asks git whether the commit is on main, before it runs anything of that commit: the
+        workflow's own lines, on a checkout as the workflow has it (one commit) of a made-up repository."""
+        version = jobs("release.yml")["version"]
+        named = [s.split("\n", 1)[0] for s in steps(version)]
+        self.assertEqual([n for n in named if n.startswith("name: ")], ["name: the commit is on main", "name: is there a version to release"])
+        self.assertIn("          COMMIT: ${{ github.event.workflow_run.head_sha }}\n", steps(version)[1])
+        lines = said_to_run(version, "the commit is on main")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work, remote = tmp / "work", tmp / "remote.git"
+            work.mkdir()
+            git("init", "-q", "--bare", str(remote), cwd=tmp)
+            git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=remote)
+            git("init", "-q", cwd=work)
+
+            def commit(text: str, *to: str) -> str:
+                (work / "file").write_text(text)
+                git("add", "file", cwd=work)
+                git("commit", "-q", "-m", text, cwd=work)
+                if to:
+                    git("push", "-q", str(remote), *(f"HEAD:{ref}" for ref in to), cwd=work)
+                return git("rev-parse", "HEAD", cwd=work)
+
+            older = commit("one", "refs/heads/main")
+            tip = commit("two", "refs/heads/main")
+            tagged = commit("pushed as a tag called main", "refs/tags/main")
+            git("reset", "-q", "--hard", tip, cwd=work)
+            branch = commit("on a branch of its own", "refs/heads/feat/other")
+            for what, sha, passes in (("main's tip", tip, True), ("an older commit of main", older, True),
+                                      ("a tag called main", tagged, False), ("another branch", branch, False)):
+                with self.subTest(what=what):
+                    checkout = tmp / sha
+                    checkout.mkdir()
+                    git("init", "-q", cwd=checkout)
+                    git("remote", "add", "origin", remote.as_uri(), cwd=checkout)
+                    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha, cwd=checkout)
+                    git("checkout", "-q", "FETCH_HEAD", cwd=checkout)
+                    r = subprocess.run(["bash", "-e", "-c", lines], cwd=checkout, env=os.environ | {"COMMIT": sha}, capture_output=True, text=True)
+                    self.assertEqual(r.returncode == 0, passes, r.stderr)
+
+    def test_the_apk_that_is_signed_is_the_one_that_was_built(self):
+        """An artifact goes by its name, and any job of the run can put another file under it. The job that built
+        the APK says its SHA-256 as its output, which no other job can change, and the job with the key compares
+        what it downloaded with that before the key is used."""
+        apk = jobs("_app.yml")["apk"]
+        self.assertIn("    outputs:\n      unsigned: ${{ steps.unsigned.outputs.sha256 }}\n", apk)
+        said = [s for s in steps(apk) if "id: unsigned\n" in s]
+        self.assertEqual(len(said), 1)
+        self.assertIn('sha256sum android/app/build/outputs/apk/release/app-release-unsigned.apk', said[0])
+        self.assertRegex(head("_app.yml"), r"    outputs:\n      unsigned:\n(        description: .+\n)?        value: \$\{\{ jobs\.apk\.outputs\.unsigned \}\}\n")
+        for job, built in ((jobs("release.yml")["sign"], "needs.app.outputs.unsigned"), (jobs("_app.yml")["rehearse"], "needs.apk.outputs.unsigned")):
+            named = [s.split("\n", 1)[0] for s in steps(job)]
+            compared = [i for i, s in enumerate(steps(job)) if "sha256sum --check" in s]
+            signs = [i for i, s in enumerate(steps(job)) if "scripts/sign-apk.sh" in s or "scripts/test-signing.sh" in s]
+            self.assertEqual((len(compared), len(signs)), (1, 1), named)
+            self.assertIn(f"          SHA256: ${{{{ {built} }}}}\n", steps(job)[compared[0]])
+            self.assertIn('run: echo "$SHA256  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum --check\n', steps(job)[compared[0]])
+            self.assertLess(compared[0], signs[0], named)
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the workflow's own lines need git and bash")
+    def test_a_version_that_is_out_is_not_signed_again(self):
+        """A failed job can be run again days later. By then the version may be out, from another commit: the job
+        with the key asks before the key is used, and not knowing is no yes."""
+        sign = jobs("release.yml")["sign"]
+        named = [s.split("\n", 1)[0] for s in steps(sign)]
+        first, then = "name: still a version to release", "name: signed, with the key this step alone is handed"
+        self.assertLessEqual({first, then}, set(named))
+        self.assertLess(named.index(first), named.index(then))
+        self.assertIn("          TAG: ${{ needs.version.outputs.tag }}\n", sign)
+        lines = said_to_run(sign, "still a version to release")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work, remote = tmp / "work", tmp / "remote.git"
+            work.mkdir()
+            git("init", "-q", "--bare", str(remote), cwd=tmp)
+            git("init", "-q", cwd=work)
+            git("remote", "add", "origin", str(remote), cwd=work)
+            git("commit", "-q", "--allow-empty", "-m", "a commit", cwd=work)
+            git("tag", "v1.2.2", cwd=work)
+            git("tag", "v1.2.30", cwd=work)
+            git("push", "-q", "origin", "HEAD:refs/heads/main", "--tags", cwd=work)
+
+            def asked(tag: str = "v1.2.3"):
+                r = subprocess.run(["bash", "-e", "-c", lines], cwd=work, env=os.environ | {"TAG": tag}, capture_output=True, text=True)
+                return r.returncode, r.stdout + r.stderr
+
+            self.assertEqual(asked(), (0, ""))
+            git("tag", "v1.2.3", cwd=work)
+            git("push", "-q", "origin", "--tags", cwd=work)
+            self.assertEqual(asked(), (1, "v1.2.3 is out already: nothing is signed\n"))
+            shutil.rmtree(remote)
+            self.assertNotEqual(asked()[0], 0)
+
+    def test_the_script_that_signs_says_nothing_of_the_key(self):
+        """sign-apk.sh: no tracing, and the key in no here-document (the shell may write one to a file of its own)."""
+        script = (ROOT / "android" / "scripts" / "sign-apk.sh").read_text()
+        code = "".join(line for line in script.splitlines(keepends=True) if not line.lstrip().startswith("#"))
+        for word in ("set -x", "xtrace", "<<", "echo \"$ANDROID_KEY", "pass:"):
+            self.assertNotIn(word, code)
+        self.assertIn("--ks-pass env:ANDROID_KEY_PASSWORD", code)
+
+    @unittest.skipUnless(shutil.which("bash"), "the script that signs needs bash")
+    def test_without_a_key_nothing_is_signed(self):
+        """A build that was handed no key stops and says so, and leaves no file under the name of a signed APK: not
+        the one it was given, not one from a run before."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unsigned, signed = Path(tmp) / "app-release-unsigned.apk", Path(tmp) / "signed.apk"
+            unsigned.write_bytes(b"an APK")
+            for given in ({}, {"ANDROID_KEYSTORE_BASE64": "a2V5"}, {"ANDROID_KEY_PASSWORD": "a password"}, {"ANDROID_KEYSTORE_BASE64": "", "ANDROID_KEY_PASSWORD": ""}):
+                with self.subTest(given=sorted(given)):
+                    signed.write_bytes(b"an older run's")
+                    env = {k: v for k, v in os.environ.items() if k not in self.KEY} | given
+                    r = subprocess.run(["bash", str(ROOT / "android" / "scripts" / "sign-apk.sh"), str(unsigned), str(signed)], env=env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 1, r.stderr)
+                    self.assertIn("no key: ANDROID_KEYSTORE_BASE64 and ANDROID_KEY_PASSWORD are not both set. Nothing is signed", r.stderr)
+                    self.assertFalse(signed.exists())
+                    self.assertEqual(unsigned.read_bytes(), b"an APK")
+                    self.assertNotIn("a password", r.stdout + r.stderr)
+
+    def test_nothing_goes_out_before_the_app_is_signed(self):
+        """The image is pushed only after the app was built, signed and checked, and the release is made after both:
+        an app that does not build, or a key that is not there, leaves no image, no tag and no release. The key is
+        used last of all that can fail without it: the signing waits for the image's smoke test too."""
+        release = jobs("release.yml")
+        self.assertEqual(needs(release["app"]), {"version"})
+        self.assertEqual(needs(release["sign"]), {"version", "smoke", "app"})
+        self.assertEqual(needs(release["image"]), {"version", "smoke", "sign"})
+        self.assertEqual(needs(release["release"]), {"version", "image", "sign"})
+        self.assertEqual({name for name, job in release.items() if ": write" in job}, {"image", "release"})
+        for name in ("app", "sign", "image", "release"):
+            self.assertIn("\n    if: needs.version.outputs.release == 'true'\n", release[name])
+
+    def test_the_release_carries_the_apk_that_was_checked(self):
+        """The job that makes the release takes the signed APK from the job that checked it, compares it with the
+        SHA-256 that job said, and attaches it as the release is made: one call, so a release is made once, whole."""
+        release = jobs("release.yml")
+        self.assertIn("sha256: ${{ steps.apk.outputs.sha256 }}", release["sign"])
+        made = release["release"]
+        self.assertIn("SHA256: ${{ needs.sign.outputs.sha256 }}", made)
+        self.assertIn("sha256sum --check", made)
+        self.assertLess(made.index("sha256sum --check"), made.index("gh release create"))
+        self.assertEqual(made.count("gh release create"), 1)
+        self.assertNotIn("gh release upload", made)
+        for action in re.findall(r"uses: (\S+)", made):                 # this job may write, and holds the signed APK
+            self.assertRegex(action, r"^actions/(checkout|download-artifact)@[0-9a-f]{40}$")
+        self.assertRegex(made, r'gh release create "\$TAG" "\$APK" "\$APK\.sha256" ')
+
+    def test_the_certificate_is_written_the_same_everywhere(self):
+        """The release key's certificate (public): what the workflow checks the signed APK against is what the two
+        pages tell a pilot to look for."""
+        colons = r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}"
+        pinned = re.findall(rf"^          CERTIFICATE: ({colons})$", (WORKFLOWS / "release.yml").read_text(), flags=re.M)
+        self.assertEqual(len(pinned), 1)
+        for page in ("android/README.md", "docs/releases.md"):
+            text = (ROOT / page).read_text()
+            self.assertEqual(set(re.findall(colons, text)), set(pinned), page)
+            self.assertLessEqual(set(re.findall(r"\b[0-9a-f]{64}\b", text)), {pinned[0].replace(":", "").lower()}, page)
+            self.assertIn(pinned[0].replace(":", "").lower(), text, page)   # as apksigner prints it
+
+    def test_a_pull_request_meets_no_secret(self):
+        """What runs on a pull request (a fork's too) names no secret and no environment, and no workflow runs a pull
+        request's code with the repository's own rights."""
+        for f in WORKFLOWS.glob("*.yml"):
+            text = f.read_text()
+            self.assertNotIn("pull_request_target", text, f.name)
+            if f.name != "release.yml":
+                self.assertNotIn("secrets", text, f.name)
+                self.assertNotIn("environment:", text, f.name)
+                self.assertNotIn(": write", text, f.name)
+
+    def test_a_release_builds_the_app_as_a_pull_request_did(self):
+        """One workflow builds the app, for a pull request and for a release: the versionCode's check and the two
+        builds in one job, the release build's signing rehearsed with a throwaway key in another, the tests in a
+        third. The job that makes the APK a release signs runs the JDK and Gradle on the commit and nothing else:
+        what the tests fetch as they run (a Python package, ffmpeg) is in their own job. The rehearsal runs where a
+        release signs: a job that sets nothing up, with the runner's own JDK and build tools. A release's build takes
+        nothing from a cache."""
+        self.assertIn("    uses: ./.github/workflows/_app.yml\n", jobs("android.yml")["build"])
+        app = jobs("release.yml")["app"]
+        self.assertIn("    uses: ./.github/workflows/_app.yml\n", app)
+        self.assertIn("      cache: false\n", app)
+        built = jobs("_app.yml")
+        self.assertEqual(set(built), {"apk", "rehearse", "test"})
+        for line in ("bash .github/scripts/app-version.sh", ":app:assembleRelease"):
+            self.assertIn(line, built["apk"])
+            self.assertNotIn(line, built["rehearse"] + built["test"])
+        self.assertIn('run: android/scripts/test-signing.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/debug/app-debug.apk"\n', built["rehearse"])
+        self.assertEqual(needs(built["rehearse"]), {"apk"})
+        used = {name: re.findall(r"uses: (\S+)", built[name]) for name in ("apk", "rehearse")}
+        self.assertEqual(sorted(a.split("@")[0] for a in used["apk"]),
+                         ["actions/checkout", "actions/setup-java", "actions/upload-artifact", "actions/upload-artifact", "gradle/actions/setup-gradle"])
+        self.assertEqual(sorted(a.split("@")[0] for a in used["rehearse"]), ["actions/checkout", "actions/download-artifact", "actions/download-artifact"])
+        for action in used["apk"] + used["rehearse"]:                   # each at a commit: a tag can be moved
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+        self.assertEqual(set(used["rehearse"]), {a for a in re.findall(r"uses: (\S+)", jobs("release.yml")["sign"]) if "upload" not in a})
+        for word in ("pip ", "apt-get", "npm", "curl", "wget", "docker", "sudo"):
+            self.assertNotIn(word, built["apk"] + built["rehearse"])
+        for name in ("apk", "test"):
+            self.assertRegex(built[name], r"- uses: gradle/actions/setup-gradle@\S+( +#.*)?\n        if: inputs\.cache\n")
+        for job in built.values():
+            self.assertIn("persist-credentials: false", job)
+            self.assertNotRegex(job, r"with:\n(          .+\n)*          cache:")   # setup-java's own cache
+        self.assertIn(":core:test :app:testDebugUnitTest", built["test"])
+        paths = re.findall(r"paths: (\[.*?\])", (WORKFLOWS / "android.yml").read_text(), flags=re.S)
+        self.assertEqual(len(paths), 2)
+        for listed in paths:                                            # a change to how it is built builds it
+            for path in ('"android/**"', '".github/workflows/_app.yml"', '".github/scripts/app-version.sh"'):
+                self.assertIn(path, listed)
+
+
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the app's version check needs git and bash")
+class AppVersionTest(unittest.TestCase):
+    """.github/scripts/app-version.sh: the companion app's versionCode must have risen since the last release when
+    the app changed since. A made-up checkout with the one file it reads, and a made-up remote with the releases."""
+
+    BUILD = "android/app/build.gradle.kts"
+    SOURCE = "android/app/src/main/kotlin/App.kt"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.work, self.remote = self.tmp / "work", self.tmp / "remote.git"
+        self.work.mkdir()
+        git("init", "-q", "--bare", str(self.remote), cwd=self.tmp)
+        git("init", "-q", cwd=self.work)
+        self.app(7)
+        self.put(self.SOURCE, "class App\n")
+        self.commit()
+
+    def put(self, path: str, text: str):
+        (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / path).write_text(text)
+
+    def app(self, code: int | str, name: str = "0.3.7"):
+        self.put(self.BUILD, f'android {{\n    defaultConfig {{\n        targetSdk = 36\n        versionCode = {code}\n        versionName = "{name}"\n    }}\n}}\n')
+
+    def commit(self):
+        git("add", "-A", cwd=self.work)
+        git("commit", "-q", "-m", "a commit", cwd=self.work)
+
+    def released(self, tag: str):
+        git("tag", tag, cwd=self.work)
+        git("push", "-q", str(self.remote), "HEAD:refs/heads/main", "--tags", cwd=self.work)
+
+    def check(self, work: Path | None = None, remote: Path | str | None = None):
+        r = subprocess.run(["bash", str(SCRIPTS / "app-version.sh"), str(remote or self.remote)], cwd=work or self.work, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_before_the_first_release_there_is_nothing_to_compare(self):
+        self.put(self.SOURCE, "class App // changed\n")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("no release yet", said)
+
+    def test_an_app_that_did_not_change_keeps_its_number(self):
+        self.released("v0.1.0")
+        self.put("acroscope/__init__.py", '__version__ = "0.2.0"\n')
+        self.commit()
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("The companion app is as it was released in v0.1.0 (versionCode 7)", said)
+
+    def test_a_changed_app_whose_number_did_not_rise_fails_in_plain_words(self):
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.put("android/core/src/main/kotlin/Names.kt", "object Names\n")
+        for committed in (False, True):                                 # as a dev machine has it, and as CI does
+            with self.subTest(committed=committed):
+                if committed:
+                    self.commit()
+                code, said = self.check()
+                self.assertEqual(code, 1, said)
+                self.assertIn("The companion app changed since the release v0.1.0", said)
+                self.assertIn("its versionCode is still 7", said)
+                self.assertIn("Raise versionCode in android/app/build.gradle.kts", said)
+                self.assertIn(self.SOURCE, said)                        # what changed, by name
+        self.assertIn(f"(2 files, {self.SOURCE} among them)", self.check()[1])
+
+    def test_a_changed_app_whose_number_rose_passes(self):
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.app(8, "0.3.8")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("its versionCode rose from 7 to 8", said)
+        self.app(8)                                                     # the number alone decides: the name is for people
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_number_that_went_down_fails(self):
+        self.released("v0.1.0")
+        self.app(6)
+        code, said = self.check()
+        self.assertEqual(code, 1, said)
+        self.assertIn("its versionCode went down from 7 to 6", said)
+
+    def test_what_is_not_in_the_apk_does_not_count(self):
+        """The app's README, the scripts beside it and its tests are not in the APK: a change there asks for no new
+        number."""
+        self.released("v0.1.0")
+        for path in ("android/README.md", "android/scripts/sign-apk.sh", "android/app/src/test/kotlin/AppTest.kt", "android/core/src/test/kotlin/NamesTest.kt",
+                     "android/core/src/testFixtures/kotlin/Fake.kt", "tests/test_version.py"):
+            self.put(path, "changed\n")
+        self.commit()
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertIn("as it was released in v0.1.0", said)
+        for path in ("android/gradle/libs.versions.toml", "android/core/src/main/kotlin/Names.kt", "android/app/src/main/AndroidManifest.xml", "android/settings.gradle.kts"):
+            with self.subTest(path=path):
+                self.put(path, "changed\n")
+                self.assertEqual(self.check()[0], 1)
+                (self.work / path).unlink()
+                git("add", "-A", cwd=self.work)
+
+    def test_the_newest_release_is_the_one_it_is_compared_with(self):
+        """By the releases' numbers, 0.10.0 after 0.9.0, and only a release's tag is one."""
+        for tag, number in (("v0.9.0", 9), ("v0.10.0", 12), ("v0.2.0", 3), ("v9.9.9-rc1", 99), ("x/v9.9.9", 98)):
+            self.app(number)
+            self.commit()
+            self.released(tag)
+        self.put(self.SOURCE, "class App // changed\n")
+        for number, passes in ((12, False), (13, True), (10, False)):
+            with self.subTest(versionCode=number):
+                self.app(number)
+                code, said = self.check()
+                self.assertEqual(code == 0, passes, said)
+                self.assertIn("v0.10.0", said)
+
+    def test_a_checkout_without_history_as_ci_has_it(self):
+        """A workflow's checkout holds one commit and no tag: the release is fetched, one commit of it. A whole
+        checkout is left whole."""
+        self.released("v0.1.0")
+        self.put(self.SOURCE, "class App // changed\n")
+        self.commit()
+        git("push", "-q", str(self.remote), "HEAD:refs/heads/main", cwd=self.work)
+        shallow = self.tmp / "shallow"
+        git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "main", self.remote.as_uri(), str(shallow), cwd=self.tmp)
+        code, said = self.check(work=shallow, remote=self.remote.as_uri())
+        self.assertEqual(code, 1, said)
+        self.assertIn("The companion app changed since the release v0.1.0", said)
+        self.assertEqual(self.check()[0], 1)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=self.work), "false")
+        self.assertEqual(git("tag", cwd=shallow), "")                   # and no tag is made in the checkout
+
+    def test_a_remote_that_does_not_answer_is_an_error(self):
+        """Not knowing the releases is no pass."""
+        code, said = self.check(remote=self.remote.with_name("gone.git"))
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("no release yet", said)
+
+    def test_a_build_file_without_the_number_is_an_error(self):
+        for number in ("", "0", "seven", "1.5", "07"):
+            with self.subTest(versionCode=number):
+                self.app(number)
+                code, said = self.check()
+                self.assertEqual(code, 1, said)
+                self.assertIn("no versionCode", said)
+
+    def test_it_reads_the_app_as_it_is(self):
+        """The real build file has the one line the script reads."""
+        self.put(self.BUILD, (ROOT / self.BUILD).read_text())
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r"no release yet: nothing to compare the companion app's versionCode [1-9]\d* with")
 
 
 class SuiteInPartsTest(unittest.TestCase):
