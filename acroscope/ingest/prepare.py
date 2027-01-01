@@ -25,8 +25,8 @@ staged file is only read.
 
 `prepare` runs in a child the server starts (the decoder would hold a request thread's GIL), one file a turn, after
 the batches that are complete (server.jobs.prepare_staged). A child that does not end is stopped there, and `failed`
-notes it as a preparation that failed is noted: neither is tried again. The laptop's push is left out: the inbox is
-the push user's ground.
+notes it as a preparation that failed is noted: neither is tried again. A batch put into the inbox by hand is left
+out: only what a device stages is prepared.
 
 The quota a device's staging is held against counts what it declares. What is decoded of a log is some four times
 its size, on the cache's disk: none is prepared while that disk has less than PREP_MIN_FREE free. A clip's encode

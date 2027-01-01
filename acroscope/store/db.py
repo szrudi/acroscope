@@ -49,8 +49,8 @@ CREATE TABLE IF NOT EXISTS moments (
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, status TEXT NOT NULL, session TEXT, date TEXT, started_at TEXT, finished_at TEXT,
   error TEXT, progress TEXT, result TEXT,
-  device TEXT,    -- the device that handed the batch in through the drop; NULL = pushed into inbox/ directly
-  committed_at TEXT,   -- when its device committed it into the inbox; NULL = pushed (a push has no such moment)
+  device TEXT,    -- the device that handed the batch in through the drop; NULL = put into inbox/ by hand
+  committed_at TEXT,   -- when its device committed it into the inbox; NULL = put there by hand (no such moment)
   retried TEXT,   -- the failure the last retry answered (`error` is the run's own, cleared when it runs again)
   said TEXT);     -- what it says of its session (JSON): `planned`, the place it was filed for, and once its session took them, its words (`arrive`)
 -- what a batch brought, one row per file, written by the run that took it (so a retry knows what is done): a clip
@@ -1225,7 +1225,7 @@ class Db:
 
     def note_fingerprint(self, batch: str, source: str, fingerprint: str, over: bool = True) -> None:
         """The fingerprint of a clip a batch brought, over the one noted under that name before (another file
-        pushed over it); without `over`, only when none is noted under that name. `batch` '' and the clip's file
+        put over it); without `over`, only when none is noted under that name. `batch` '' and the clip's file
         for a clip no batch noted."""
         self.c.execute(f"INSERT OR {'REPLACE' if over else 'IGNORE'} INTO fingerprints (batch, source, fingerprint) VALUES (?, ?, ?)",
                        (batch, source, fingerprint))

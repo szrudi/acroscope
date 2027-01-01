@@ -346,7 +346,7 @@ class NamesTest(_Drop):
         self.assertTrue(str(e.exception).encode())
         self.assertEqual(self.tree(self.staging.parent), ["drop"] + ["drop/" + x for x in self.tree(self.staging)])   # and nothing beside the drop
 
-    def test_a_batch_is_named_like_the_laptops(self):
+    def test_a_batch_is_named_by_its_time_and_a_suffix(self):
         for good in ("20261011-100000-ab12", "20261010-203503-564331", "20261011-100000-a", "20261011-100000-" + "z" * 16):
             self.assertEqual(drop.create(DEV, good, "VID00001.mov", 1), 0, good)
         before = self.tree(self.staging)
@@ -445,11 +445,11 @@ class CommitTest(_Drop):
         self.assertNotIn("device", r)
         d = self.inbox / B
         self.assertEqual(sorted(p.name for p in d.iterdir()), [".done", "VID00001.mov", "VID00002.mov", "import.json", "x.bbl"])
-        self.assertEqual(json.loads((d / ".done").read_text()), man)         # the manifest as the laptop's push writes it
+        self.assertEqual(json.loads((d / ".done").read_text()), man)         # the manifest as the device gave it
         self.assertEqual((d / "VID00002.mov").read_bytes(), CLIP)
         self.assertEqual((d / "x.bbl").read_bytes(), LOG)
         self.assertEqual(self.tree(self.staging / DEV), [])                  # nothing left staged
-        # ingest's own checks take it as they take a pushed batch
+        # ingest's own checks take it as they take any batch
         self.assertEqual(intake.manifest(d), man)
         intake.check_sizes(d, man)
         self.assertEqual([p.name for p in intake.batch_entries(d)], [".done", "VID00001.mov", "VID00002.mov", "import.json", "x.bbl"])
@@ -559,7 +559,7 @@ class CommitTest(_Drop):
     def test_the_commit_is_timed(self):
         """When a batch was handed in is on its row (#112): the time from the commit to done is ingest's own, measured
         from it. The commit that moved the batch is the one that counts; an answer given again changes nothing; and a
-        batch the laptop pushed has no such moment."""
+        batch put into the inbox by hand has no such moment."""
         man = self.whole()
         with mock.patch.object(ingest, "now", return_value=datetime(2026, 10, 11, 10, 5, 0, tzinfo=timezone.utc)):
             with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
@@ -584,9 +584,9 @@ class CommitTest(_Drop):
 
     def test_a_batch_id_is_used_once(self):
         """A device deletes its copy when the server reports its batch done, so a second batch may never go by an id
-        that is taken: in the inbox (pushed there, or committed by another device), or in the database (ingested)."""
+        that is taken: in the inbox (put there by hand, or committed by another device), or in the database (ingested)."""
         man = self.whole()
-        (self.inbox / B).mkdir(parents=True)                                 # the laptop pushed a batch by that name meanwhile
+        (self.inbox / B).mkdir(parents=True)                                 # a batch by that name was put there meanwhile
         (self.inbox / B / "VID00009.mov").write_bytes(b"theirs")
         with self.assertRaises(drop.Conflict):
             drop.commit(DEV, B, man)
@@ -610,7 +610,7 @@ class CommitTest(_Drop):
             drop.create(DEV, b2, "VID00001.mov", 1)
 
     def test_a_link_in_the_inbox_is_not_followed(self):
-        """The inbox is the push user's: a link planted under the batch's name must not take the batch elsewhere."""
+        """The inbox is read as anyone's: a link planted under the batch's name must not take the batch elsewhere."""
         man = self.whole()
         elsewhere = Path(self.tmp.name) / "elsewhere"
         elsewhere.mkdir()
@@ -1085,9 +1085,9 @@ class StagedTest(_Drop):
         self.assertIsNone({r["device"]: r["device_name"] for r in drop.staged()}[DEV])
 
     def test_the_inbox_lists_it_until_the_commit(self):
-        """An uploading batch is in the inbox's list with the pushed and the done ones, in the order of their ids;
+        """An uploading batch is in the inbox's list with the ones put there and the done ones, in the order of their ids;
         once committed it is the pending batch and nothing else."""
-        (self.inbox / "20261011-090000-77").mkdir(parents=True)                  # the laptop's, still arriving
+        (self.inbox / "20261011-090000-77").mkdir(parents=True)                  # put there by hand, still arriving
         self.db.set_batch("20261011-110000-9", status="done", result={"clips": ["2026-10-11_001"], "logs": []})
         self.put("VID00001.mov", CLIP)
         self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()],
@@ -1235,7 +1235,7 @@ class StatusTest(_Drop):
         for dev, batch in ((DEV, B), (OTHER, "20261011-110000-cd34")):
             self.put("VID00001.mov", CLIP, batch, dev)
             drop.commit(dev, batch, {"files": {"VID00001.mov": len(CLIP)}})
-        (self.inbox / "20261011-120000-77").mkdir()                          # and one the laptop pushed
+        (self.inbox / "20261011-120000-77").mkdir()                          # and one put there by hand
         (self.inbox / "20261011-120000-77" / ".done").write_text("")
         self.db.set_batch(B, status="failed", error="ValueError: VID00001.mov: no video stream")
         mine = drop.batches_of(DEV)
@@ -1288,7 +1288,7 @@ class StatusTest(_Drop):
         self.assertEqual(self.db.batch(B)["status"], "failed")
         with self.assertRaises(FileNotFoundError):
             drop.retry(DEV, "20261011-100000-zz")
-        self.db.set_batch("20261011-120000-77", status="failed", error="boom")   # a pushed batch is no device's
+        self.db.set_batch("20261011-120000-77", status="failed", error="boom")   # a batch put there by hand is no device's
         with self.assertRaises(FileNotFoundError):
             drop.retry(DEV, "20261011-120000-77")
         r = drop.retry(DEV, B)
@@ -1516,7 +1516,7 @@ class KnownTest(_Drop):
         for status in ("running", "failed"):
             self.db.set_batch(B, status=status)
             self.assertEqual(drop.known(asked), {"have": [], "arriving": asked}, status)
-        self.db.set_batch(pushed, status="pending")                          # a pushed batch, tried again
+        self.db.set_batch(pushed, status="pending")                          # a batch put there by hand, tried again
         self.db.note_fingerprint(pushed, "VID00009.mov", fp(self.OTHER_CLIP))
         self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
         self.assertEqual(len(self.noted()), 2)

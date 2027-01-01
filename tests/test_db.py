@@ -193,7 +193,7 @@ class BatchRunTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Db(Path(tmp) / "t.db")
             row = lambda: {k: v for k, v in db.batch("b").items() if k in ("status", "started_at", "error", "retried")}
-            db.run_batch("b", "T1")                                         # pushed straight into inbox/: no row before its run
+            db.run_batch("b", "T1")                                         # put into inbox/ by hand: no row before its run
             self.assertEqual(row(), {"status": "running", "started_at": "T1", "error": None, "retried": None})
             db.set_batch("b", status="failed", error="e1")
             self.assertTrue(db.retry_batch("b"))
@@ -414,7 +414,7 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(len(self.db.add_device("x" * 60)["name"]), 60)
 
     def test_a_batch_keeps_its_device(self):
-        """The device that handed a batch in stays on its row through ingest's own updates; a pushed batch has none."""
+        """The device that handed a batch in stays on its row through ingest's own updates; a batch put there by hand has none."""
         self.db.set_batch("20261011-100000-ab12", device="d1")
         self.db.set_batch("20261011-100000-ab12", status="running", progress={"step": "compress"})
         self.db.set_batch("20261011-110000-9", status="done")

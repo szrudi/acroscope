@@ -6,7 +6,7 @@ services:
     image: acroscope:local
     container_name: acroscope
     restart: unless-stopped
-    # runs as root: Data/fpv is owned by CT 109's root (host uid 100000); inbox/ belongs to the push user fpvpush
+    # runs as root: Data/fpv is owned by CT 109's root (host uid 100000)
     ports:
       - "8070:8070"
     volumes:

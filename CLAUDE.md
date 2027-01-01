@@ -39,9 +39,10 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   local database, said on stderr); check with `acroscope --version` (it names the store) before anything that
   writes. joan's `~/gdrive/fpv` is Rudi's Drive folder: notes and gear docs only now (the flight-analysis session's
   `CLAUDE.md`, `app-handover.md`, `video-blackbox-index.md`); the clips and logs left it on 2026-10-10.
-- Ingest (`acroscope/ingest/`): the laptop drops a batch into `inbox/` (`cobra-import-inbox.sh` on Rudi's laptop,
-  via the `fpvpush` user, write-only), the server numbers, compresses, files, decodes and automatches it. The inbox
-  is hostile ground (the push user owns everything in a batch): keep the regular-file/plain-name rules in
+- Ingest (`acroscope/ingest/`): a batch reaches `inbox/` through the drop, or as a folder put there by hand on the
+  server (`.done` last); the server numbers, compresses, files, decodes and automatches it. A batch is read as
+  anyone's, a second wall behind the drop's own checks and the only one for a folder put there by hand: keep the
+  regular-file/plain-name rules in
   `ingest/intake.py` (`batch_entries`/`plain_name`/`_take`). A clip's file name is its id; its readable
   `<date>_NNN` name is a column; `sessions.resolve_clip`/`clip_path` take either, or the number. Never
   `video.resolve_video` in a command.

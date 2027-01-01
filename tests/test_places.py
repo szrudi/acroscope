@@ -284,7 +284,7 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(self.db.arrival(self.D, place="park")["session"], "2026-10-04-a-split")
 
     def test_a_session_keyed_by_the_places_name_is_joined(self):
-        """One made by a batch that said only a name (the laptop's script, an older app), with no place set on it."""
+        """One made by a batch that said only a name (an older app), with no place set on it."""
         self.made("2026-10-04-Sports-Hall")
         self.assertEqual(self.db.arrival(self.D, place="sports hall"), {"session": "2026-10-04-Sports-Hall", "place": "sports hall"})
         self.assertRegex(self.db.arrival("2026-10-05", place="sports hall")["session"], r"^2026-10-05-s[0-9a-f]{10}$")
