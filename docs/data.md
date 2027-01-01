@@ -127,6 +127,7 @@ All of them are environment variables.
 | `ACROSCOPE_CACHE` | the cache | `~/.cache/acroscope` |
 | `ACROSCOPE_URL` | the server a CLI on another machine talks to | the one line of `~/.config/acroscope/url`, else the local database. Set but empty: the local database, the file not read |
 | `ACROSCOPE_TOKEN` | on a server: the token every request is asked for ([Who the server answers](access.md#the-token)). On a CLI on another machine: the token it sends that server | a server asks for none. A CLI reads the one line of `~/.config/acroscope/token`, else sends none. Set but empty: none, the file not read |
+| `ACROSCOPE_LABEL` | a word for this server, shown beside the name in the pages' header and first in the tab's title: for a host that runs two ([A build of a branch beside a release](releases.md#a-build-of-a-branch-beside-a-release)). At most 24 characters | nothing is shown |
 | `ACROSCOPE_FONTS` | a folder of `.mcm` fonts for the [OSD profiles](osd-profiles.md), for a machine without the internet | fetched once into `~/.cache/acroscope-fonts` |
 | `ACROSCOPE_DROP_URL` | the drop's own address, when it has a host of its own ([Behind a reverse proxy](drop.md#behind-a-reverse-proxy)) | the address the configuration page was opened at |
 | `ACROSCOPE_DROP_QUOTA` | bytes all devices together may have staged | 50 GB |

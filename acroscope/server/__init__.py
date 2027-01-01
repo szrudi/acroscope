@@ -30,7 +30,7 @@ from ..match import manual
 from ..review import moments
 from ..sources import blackbox, osdprofile, video
 from ..store import db, edits, sessions
-from ..config import BLACKBOX_DIR, CACHE_DIR, DROP_URL, SHARE_PUSH, SHARE_URL, TOKEN, VIDEOS_DIR
+from ..config import BLACKBOX_DIR, CACHE_DIR, DROP_URL, LABEL, SHARE_PUSH, SHARE_URL, TOKEN, VIDEOS_DIR
 
 
 STATIC = Path(__file__).parent.parent / "static"
@@ -561,7 +561,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "version"]:                   # which build this server is; the commit when the build knew it
                 # `open`, only when it is: nobody is asked for a token and other machines reach the server
                 open_ = not TOKEN and getattr(self.server, "local", None) is False
-                return self._json({"version": __version__, "commit": COMMIT or None, **({"open": True} if open_ else {})})
+                # `label`, only when the server was given one (ACROSCOPE_LABEL): which of a host's servers this is
+                return self._json({"version": __version__, "commit": COMMIT or None, **({"open": True} if open_ else {}),
+                                   **({"label": LABEL} if LABEL else {})})
             if parts[:2] == ["api", "store"]:
                 return self._json({"store": repr(sessions.store()), "data": str(VIDEOS_DIR.parent)})
             if parts == ["api", "tags"]:

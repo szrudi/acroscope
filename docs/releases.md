@@ -27,7 +27,7 @@ A build knows its version, and the commit it was made from when something told i
 | Where | What it says |
 |---|---|
 | `acroscope --version` | `acroscope 0.1.0, commit 1a2b3c4 (data …, cache …, store …)`. Without a commit: `acroscope 0.1.0 (data …)`. |
-| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. An open server adds `"open": true` ([Who the server answers](access.md#where-it-listens)). |
+| `GET /api/version` | `{"version": "0.1.0", "commit": "<the whole hash>"}`. `commit` is `null` without one. An open server adds `"open": true` ([Who the server answers](access.md#where-it-listens)). A server with `ACROSCOPE_LABEL` set adds `"label": "<that word>"`. |
 | The configuration page | A line under every tab: `acroscope 0.1.0 · 1a2b3c4`, the whole hash on hover. |
 
 - **`acroscope --version` on another machine** is that machine's CLI. The server's own build is what its
@@ -101,6 +101,65 @@ To open it to the other machines of a network:
 - **`8070:8070` without a token** opens everything to every machine that can reach this one.
 - **Behind a reverse proxy that asks for a login**, the companion app needs a way past that login for `/drop/`
   alone: [Behind a reverse proxy](drop.md#behind-a-reverse-proxy).
+
+## A build of a branch beside a release
+
+A host that runs a released version can run a second acroscope beside it, built from a branch: a pull request
+tried on real clips before it is merged, on data of its own.
+
+Give the second instance a compose file of the host's own, not the branch's `compose.yaml`. The branch then
+comes in at one place, as the build's context, and changes the code and nothing of what is mounted, published
+or named:
+
+```yaml
+services:
+  acroscope:
+    build:
+      context: https://github.com/szrudi/acroscope.git#${BRANCH:-main}
+      args:
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"     # the Dockerfile reads the commit off .git
+    image: acroscope:branch
+    container_name: acroscope-branch
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    ports:
+      - "8170:8070"
+    volumes:
+      - /srv/acroscope-branch/data:/data
+      - /srv/acroscope-branch/cache:/cache
+      - /srv/acroscope-branch/state:/state
+    environment:
+      ACROSCOPE_LABEL: branch
+      ACROSCOPE_DROP_URL: https://drop-branch.example.org
+```
+
+`BRANCH=<a branch> docker compose -p acroscope-branch up -d --build` builds that branch's newest commit, and
+`http://<the host>:8170/api/version` says which one it is. Without `BRANCH` it is main's.
+
+- **Everything of the host's in that file is the second instance's own**: the project's name (`-p`, or the
+  stack's name in a stack manager), the image's name, the container's, the port and the three folders. A second
+  server on the first one's database folder writes into that database, and nothing in acroscope notices: SQLite
+  lets two servers in. A build kept under the first one's image name is what the first instance starts from next
+  time.
+- **The builder asks the repository for the branch's newest commit at every build**, so a branch that moved is
+  built again. It needs git on the Docker host, and no clone there.
+- **`ACROSCOPE_LABEL`** puts a word beside the name in the header of the second instance's pages, and first in
+  the tab's title, so that the two are told apart at a glance. The first instance, without one, looks as it did.
+- **The limits** leave the first instance its cores and its memory while the second one encodes a batch.
+- **No shares service in that file.** Without `ACROSCOPE_SHARE_URL` a share made there is a folder in its data
+  dir that nothing serves, and the player's preview shows its page.
+- **A branch's code still runs on the host's network**: the first instance's port is as open to the second one's
+  container as to any machine there. A token on the first ([Who the server answers](access.md)) keeps it out.
+  Run only branches you would run by hand.
+
+Its data is its own, never the first instance's folders. It starts empty: put a few clips and logs into its
+`inbox/` as [a batch](ingest.md#a-batch), and it ingests them.
+
+The phone pairs with one server. The companion app's debug build installs beside a release build
+([its README](../android/README.md)), so one of them can be paired with each instance. **Do not free the card on
+the second instance's word**: the app deletes from the card what its server says it has.
 
 ## Making a release
 

@@ -291,13 +291,20 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   that session follows: keep its acroscope bullet in step with CLI changes.
 - Cache: `~/.cache/acroscope` on joan (frames and sheets fetched from the server, the real-data test leftovers);
   `/opt/acroscope/cache` on the LXC (decoded arms, frames, OSD readings, probes). Disposable.
-- Hosted player: Komodo stack `acroscope` on the homelab's acroscope LXC, behind the homelab's SSO. Git-backed
-  against this repo but **not auto-deployed**: after `git push`, Rudi redeploys (or the Komodo API; the call, the
-  addresses and the health check are in the homelab repo, private, see below). A redeploy rebuilds the image; the
-  proxied CLI commands run the deployed code, so a change there is only testable from joan after a redeploy (or
-  against a local server with data pulled through `/video/...` and `/api/file`). Hosting docs: homelab repo
-  `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so read it with
-  `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own CLAUDE.md.
+- Hosted player: two Komodo stacks on the homelab's acroscope LXC, behind the homelab's SSO. **Prod** (`acroscope`)
+  runs a released image, pinned to its version: a merge to main changes nothing there, and a new release reaches it
+  when Rudi says so (a tag bump and a redeploy). **Acceptance** (`acroscope-acc`) is a build of a branch, main or a
+  pull request's, with data of its own: nothing of prod's, and its own upload door for the phone's debug
+  build. Its compose file is the host's own and takes the branch only as the build's context
+  ([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)), so a change to
+  `compose.yaml` here reaches neither stack by itself. Not auto-deployed: a branch is put there and redeployed by
+  hand (the Komodo API; the calls, the addresses and the health checks are in the homelab repo, private, see
+  below). So a change is tried on acceptance **before** its pull request is merged, and the proxied CLI commands
+  run prod's release: what is not released yet is testable from joan against acceptance's server
+  (`ACROSCOPE_URL`), or against a local one with data pulled through `/video/...` and `/api/file`. Hosting docs:
+  homelab repo `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so
+  read it with `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own
+  CLAUDE.md.
 - A local server for trying things: `ACROSCOPE_DB=/tmp/x.db ACROSCOPE_URL= acroscope serve --port 8071`, then the CLI
   against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set, and listens
   on 127.0.0.1 unless `--host` says otherwise. A local
@@ -320,11 +327,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the run unless the script lists it (`MAY_SKIP`: the real-data pins, and a test that needs a user namespace; a
   test that skips for another reason gets its reason there, or the container what it needs); beside them
   `_image-smoke.yml`, which builds the image three ways (the first through
-  `compose.yaml`, as the live stack does) and starts it from `compose.example.yaml` (the file for other people: it
+  `compose.yaml`, from a clone) and starts it from `compose.example.yaml` (the file for other people: it
   pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it without
   one and with one). joan has no Docker: a
-  change to the Dockerfile or to either compose file is tested by that workflow, on the PR. The homelab's
-  `compose.yaml` builds the repo and is the live stack's: it stays as it is.
+  change to the Dockerfile or to either compose file is tested by that workflow, on the PR. `compose.yaml` builds
+  the repo from a clone and is no live stack's file as it is: prod's is the release's `compose.yaml` without its
+  `build:` line and with the image pinned, so a setting added here reaches prod when that file is brought up to a
+  release by hand.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
 
 ## Conventions

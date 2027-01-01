@@ -13,6 +13,7 @@
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; min-height:100vh; min-height:100dvh; display:flex; flex-direction:column }
   header { display:flex; align-items:center; gap:14px; padding:0 14px; height:44px; border-bottom:1px solid var(--line); background:var(--panel); flex:none }
   header h1 { font-size:16px; margin:0; color:var(--acc); letter-spacing:.5px; white-space:nowrap } header h1 a { color:inherit; text-decoration:none } header h1 span { color:var(--dim); font-weight:400 }
+  #inst { flex:none; padding:1px 8px; border-radius:9px; background:#f5a524; color:#111; font-size:12px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; white-space:nowrap }
   header #status { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--dim); font-size:13px }
   .tabs { display:flex; border-bottom:1px solid var(--line); background:var(--panel); flex:none }
   .tabs span { flex:1; text-align:center; padding:9px 0; font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); cursor:pointer; user-select:none }
@@ -99,6 +100,7 @@
 <body>
 <header>
   <h1><a href="/"><img src="/static/brand/icon.svg" alt="" style="height:22px;vertical-align:-5px;margin-right:6px" onerror="this.remove()">acroscope</a> <span>› configuration</span></h1>
+  <span id="inst" hidden></span>
   <span id="status"></span>
   <a class="btn" href="/" id="toPlayer">← player</a>
 </header>
@@ -132,7 +134,9 @@ const get = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined;   // a name l
 // (the whole on hover). A server that does not say leaves the line empty, and nothing waits for it.
 // And, as quietly, that the server is open: it asks nobody for a token and other machines reach it (`open`, which a
 // server says only when it is).
-api('/api/version').then(v => { if (!v || typeof v.version !== 'string') return; const b = $('#build'); b.textContent = 'acroscope ' + v.version + (v.commit ? ' · ' + String(v.commit).slice(0, 7) : ''); if (v.commit) b.title = v.commit;
+// And which of a host's servers this is, when it was given a word for it (`label`): beside the name, and first in the tab's title.
+api('/api/version').then(v => { if (v && typeof v.label === 'string' && v.label) { const e = $('#inst'); e.textContent = v.label; e.hidden = false; document.title = v.label + ' · ' + document.title; }
+  if (!v || typeof v.version !== 'string') return; const b = $('#build'); b.textContent = 'acroscope ' + v.version + (v.commit ? ' · ' + String(v.commit).slice(0, 7) : ''); if (v.commit) b.title = v.commit;
   if (v.open === true) $('#open').textContent = 'No token is asked for: whoever reaches this server reads, changes and deletes what is in it. Set ACROSCOPE_TOKEN where it runs.'; });
 let D = null, DC = null, L = {version: 1}, ETAG = null, TAGS = {categories: [], tags: []}, SESS = [], PLACED = new Map(), craft = null, tab = null, openTricks = new Set();
 // D: the library in force for any quad; DC: for the quad chosen on the detection tab (craft; null is all quads)

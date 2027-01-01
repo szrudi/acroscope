@@ -17,6 +17,8 @@ services:
       # the token every request is asked for (docs/access.md): a secret, so it comes from the stack's environment
       # and never from this file. Unset: the server asks for none, and says at its start that it is open.
       ACROSCOPE_TOKEN: ${ACROSCOPE_TOKEN:-}
+      # a word for this instance, shown beside the name in the pages' header: for a second instance (docs/releases.md)
+      ACROSCOPE_LABEL: ${ACROSCOPE_LABEL:-}
       # shares (#57): the public base URL the links are printed with, and the optional push and revoke commands
       # (a copy to another host or a bucket). They name the host, so they come from the stack's environment
       # (Komodo), not from this file; unset, a share is a folder under /data/shares and `share` prints no link.

@@ -186,10 +186,10 @@ class BuildTest(unittest.TestCase):
         return r.stdout
 
     @contextmanager
-    def server(self):
+    def server(self, **env):
         port = free_port()
         proc = subprocess.Popen([sys.executable, "-m", "acroscope.cli", "serve", "--host", "127.0.0.1", "--port", str(port), "--no-warm"],
-                                cwd=self.root, env=dict(self.env, ACROSCOPE_DB=str(self.root / "served.db")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                cwd=self.root, env=dict(self.env, ACROSCOPE_DB=str(self.root / "served.db"), **env), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             for _ in range(100):
                 try:
@@ -220,6 +220,21 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(json.loads(urllib.request.urlopen(url + "/api/version").read()), {"version": acroscope.__version__, "commit": SHA})
             (self.root / "acroscope" / "COMMIT").write_text(OTHER + "\n")    # the files move on under a running server: it is the build it started as
             self.assertEqual(json.loads(urllib.request.urlopen(url + "/api/version").read())["commit"], SHA)
+
+    def test_the_api_says_the_label_of_a_server_that_has_one(self):
+        """ACROSCOPE_LABEL is a word for one of a host's servers (a build of a branch beside a release). The API
+        says it only when it is set: as one line, its white space single, cut at 24 characters. A server without
+        one, or with an empty one, answers as it always did."""
+        def said(**env) -> dict:
+            with self.server(**env) as url:
+                return json.loads(urllib.request.urlopen(url + "/api/version").read())
+        plain = {"version": acroscope.__version__, "commit": None}
+        self.assertEqual(said(), plain)
+        self.assertEqual(said(ACROSCOPE_LABEL=""), plain)
+        self.assertEqual(said(ACROSCOPE_LABEL="  \t "), plain)
+        self.assertEqual(said(ACROSCOPE_LABEL="acceptance"), {**plain, "label": "acceptance"})
+        self.assertEqual(said(ACROSCOPE_LABEL="  pull \n request\t 12 ")["label"], "pull request 12")
+        self.assertEqual(said(ACROSCOPE_LABEL="x" * 40)["label"], "x" * 24)
 
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "the release workflow's script needs git and bash")
