@@ -852,6 +852,8 @@ class StartTest(unittest.TestCase):
             self.assertIn("WARNING", err, host)
             self.assertIn("ACROSCOPE_TOKEN", err)
             self.assertIn("deletes", err)
+            self.assertNotIn("other machines reach", err)              # it cannot see where a container's port is published
+            self.assertIn("127.0.0.1, as compose.example.yaml", err)
             self.assertGreaterEqual(len(err.strip().splitlines()), 3)     # loud: lines of its own, not a word on the first
             self.assertNotIn("WARNING", out)
 
