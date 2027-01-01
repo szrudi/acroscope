@@ -356,7 +356,7 @@ class SigningKeyTest(unittest.TestCase):
         # and the word is nowhere else but at the registry's login: not in a job's own `env`, not handed to a called
         # workflow, not read as a whole (`toJSON(secrets)`)
         named = re.findall(r"secrets\W*\w*", head("release.yml") + "".join(jobs("release.yml").values()))
-        self.assertEqual(sorted(named), ["secrets.ANDROID_KEYSTORE_BASE64", "secrets.ANDROID_KEY_PASSWORD", "secrets.GITHUB_TOKEN"])
+        self.assertEqual(sorted(named), ["secrets.ACROSCOPE_ANDROID_KEYSTORE_BASE64", "secrets.ANDROID_KEY_PASSWORD", "secrets.GITHUB_TOKEN"])
 
     def test_the_job_with_the_key_cannot_write_and_builds_nothing(self):
         """It may read the repository, and that is all. What it runs from outside is GitHub's own actions, each at a
