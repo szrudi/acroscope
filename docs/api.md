@@ -2,17 +2,27 @@
 
 What the player and a CLI on another machine use: JSON over HTTP on the server, port 8070. `<s>` is a session.
 
-The server has no authentication of its own: every route here answers anything that reaches the port. The one
-exception is `/drop/`, which asks for a paired device's token (see [The drop](drop.md)).
+Where the server has a token (`ACROSCOPE_TOKEN`), every route here asks every request for it: as
+`Authorization: Bearer <token>`, or as the cookie the page at `/login` gives a browser. Without one, every route
+answers what reaches the port. `/drop/` asks for a paired device's own token either way (see [The drop](drop.md)).
+[Who the server answers](access.md) has the rules.
+
+The token is one, shared by everybody who uses the server. There are no accounts, and `/login` is only the address
+of the page that asks a browser for it.
+
+A page the server sends (the player, the configuration page, the page that asks for the token, the share preview)
+comes with `Content-Security-Policy: frame-ancestors 'self'`: only a page of the same origin shows it in a
+[frame](access.md#in-a-frame).
 
 An error is `{"error": "..."}`. The status says what kind:
 
 | Status | When |
 |---|---|
+| 401 | the server's token is asked for, and the request has none or a wrong one |
 | 404 | what is asked for is not there |
-| 400 | a write with a value that is refused |
-| 403 | `/api/file` for a file outside the cache |
-| 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played |
+| 400 | a write with a value that is refused; a body whose end cannot be told (chunked, a `Content-Length` that is no number, two of them, a header line that cannot be read); a body sent with a `GET` or a `HEAD`; an address that cannot be read |
+| 403 | a write that [another site's page](access.md#a-write-from-another-sites-page) sent; a request [under a name](access.md#under-a-name) to a server on its own machine without a token; `/api/file` for a file outside the cache |
+| 409 | a request that no longer fits: a stale etag, a batch that did not fail, a clip whose session is gone, a clip in the bin that cannot be played, a session in the bin asked to play |
 | 503 | a log is still being decoded: try again shortly |
 | 500 | anything else |
 
@@ -52,6 +62,7 @@ An error is `{"error": "..."}`. The status says what kind:
 | `POST /api/session/<s>/move` | `{video, to}`: a clip to another session. |
 | `POST /api/session/<s>/merge` | `{into}` |
 | `DELETE /api/session/<s>/clip?video=` | The clip into `trash/<date>/<s>/`, its matches and moments kept by the bin. |
+| `DELETE /api/session/<s>` | The session whole into [the bin](bin.md#a-deleted-session): `{session, trash, clips, logs, matches, moments}`. 400 while a batch is being brought into it. |
 | `POST /api/scan` | Registers every session folder. |
 | `POST /api/import` | `{session?}`: the pre-database `session.json` files, once. |
 
@@ -71,8 +82,10 @@ An error is `{"error": "..."}`. The status says what kind:
 | `GET /api/inbox` | The batches and their status. A batch a device is still uploading is listed as `uploading`, with what has arrived of it (see [The drop](drop.md#an-upload-in-the-inbox)). |
 | `POST /api/inbox/<batch>/retry` | A failed batch, tried again. |
 | `GET /api/bin` | The clips in `trash/` by id: kind, why, size, session, days left, asked/error. |
+| `GET /api/bin` | A session deleted whole is an item too, `kind: "session"`, with `clips`, `logs`, `matches`, `moments` and its `place`; each of its clips follows it and names it in `of`. |
 | `GET /api/bin/<id>/play` | The clip as the browser plays it (an H.264 copy of one that is not). |
 | `POST /api/bin/<id>/restore` | `{to?}`: a clip asked back for the server's turn (`{asked: true, ...}`). A deleted one whose session is gone, with no `to`: 409 with `session: true`. |
+| `POST /api/bin/<id>/restore` | The id of a deleted session: `{to?}`, the session asked back whole. |
 | `GET /api/devices` | The devices paired for the drop (never a token), and the drop's own address when it has one. |
 | `POST /api/devices` | `{name}`: a new device with its token, in this answer only. |
 | `DELETE /api/devices/<id>` | Revokes one. |
@@ -124,10 +137,10 @@ An error is `{"error": "..."}`. The status says what kind:
 | Route | Body, and what it does |
 |---|---|
 | `GET /api/shares[?session=&all=1]` | The shares that are up (with the clip's name and the moment's title), plus whether the server has a public URL. |
-| `POST /api/share/preview` | `{session, moment \| video, start?, end?, pad?, text?, sticks?, audio?, poster?}`: the bundle rendered into the cache, served back at `/share-preview/<id>/` (the player's look before publishing). |
+| `POST /api/share/preview` | `{session, moment \| video, start?, end?, pad?, text?, sticks?, audio?, poster?}`: the bundle rendered into the cache, served back at `/share-preview/<id>/` (the player's look before publishing). Without `start` and `end` the window is the moment and `pad` s each side: 2, or 0 for a moment of 10 s or longer, unless given. |
 | `DELETE /api/share/preview/<id>` | Drops a preview. |
 | `POST /api/share` | The same plus `{expires?, preview?}`: published (a preview whose facts still match is taken as it is). Gives the share's row with its url. |
-| `POST /api/share/<token>` | The same, as an edit of a share that is up: the bundle made again and swapped in under its token, the row updated, the expiry kept unless given. |
+| `POST /api/share/<token>` | The same, as an edit of a share that is up: the bundle made again and swapped in under its token, the row updated, the expiry kept unless given. The body names what the share is of, as its row has it (the session, and the moment or, for a clip's own window, the clip under any of its names). Another moment or clip is a 400 that says both, before anything is cut. One that is not there is a 404, as on the other share routes. |
 | `DELETE /api/share/<token>` | Takes one down. |
 
 ## For a CLI on another machine
@@ -138,3 +151,16 @@ An error is `{"error": "..."}`. The status says what kind:
 | `GET /api/cli/<job>` | The job, for the client to poll. |
 | `GET /api/file?path=` | A file the command made on the server (a frame, a sheet): the cache only. |
 | `GET /api/store` | Which store the server uses, and its data dir. |
+
+## The token's page
+
+| Route | What it gives |
+|---|---|
+| `GET /login?next=` | The page that asks for the server's token. With the token already, or on a server without one: on to `next`. |
+| `POST /login?next=` | `token=...` as a form's body: the cookie for it and the way to `next`, or the page again with a 401. `next` is `/` or `/config` with its query; anything else is `/`. |
+
+## The server's build
+
+| Route | What it gives |
+|---|---|
+| `GET /api/version` | `{version, commit}`: which acroscope the server is. `commit` is the whole hash, or `null` when the build does not know it (see [Which build is running](releases.md#which-build-is-running)). `open: true` is there only on a server that other machines reach and that asks for no token ([Where it listens](access.md#where-it-listens)). |

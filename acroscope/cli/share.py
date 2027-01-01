@@ -35,7 +35,7 @@ def add(sp) -> None:
     """This group's subcommands."""
     p = sp.add_parser("share", help="publish one moment on a secret link: the clip around it (no sound, no metadata) with the sticks drawn over it, as a static bundle")
     p.add_argument("session"); p.add_argument("moment", help="the moment's id (m12)")
-    p.add_argument("--pad", type=float, default=2.0, help=f"seconds kept before and after the moment (default 2, at most {share.PAD_MAX:g})")
+    p.add_argument("--pad", type=float, help=f"seconds kept before and after the moment, at most {share.PAD_MAX:g} (default {share.PAD:g}, and 0 for a moment of {share.PAD_UNDER:g} s or longer)")
     p.add_argument("--text", help="the line shown under the clip (default: the moment's title; never the session or the date)")
     p.add_argument("--expires", help=f"30d, 12h, 2w or never (default {share.DEFAULT_EXPIRY}; with --update the share's own unless given): the bundle is taken down after that")
     p.add_argument("--no-sticks", action="store_true", help="the clip alone (a clip without a blackbox match)")
@@ -43,7 +43,7 @@ def add(sp) -> None:
     p.add_argument("--poster", metavar="T", help="the frame at this video time as the page's poster and the preview image messengers show (none by default)")
     p.add_argument("--from", dest="start", help="the window's start in video time (instead of the moment minus --pad)")
     p.add_argument("--to", dest="end", help="the window's end in video time")
-    p.add_argument("--update", metavar="TOKEN", help="edit the share with this token instead of making a new one: the bundle made again, the link kept")
+    p.add_argument("--update", metavar="TOKEN", help="edit the share with this token instead of making a new one: the bundle made again from what this command says (the window and the text too: say them again to keep them), the link kept; the moment is the share's own, another one is refused")
     p.set_defaults(f=cmd_share)
     p = sp.add_parser("unshare", help="take a share down: its bundle removed (and the revoke command run, when set), the link dead")
     p.add_argument("token"); p.set_defaults(f=cmd_unshare)

@@ -1,10 +1,13 @@
 """The drop (#75) on its own: a device's batch staged file by file on a scratch data dir and handed to the inbox
 whole. No server here; tests/test_drop_api.py drives the routes."""
 import errno
+import hashlib
 import io
 import json
 import os
 import shutil
+import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -25,6 +28,11 @@ CLIP, LOG = b"\x00\x00\x00\x14ftypqt  " + bytes(range(256)) * 3, b"H Product:Bla
 SIDECAR = json.dumps({"date": "2026-10-11", "session": "park"}).encode()
 
 
+def fp(data: bytes) -> str:
+    """The fingerprint of a file shorter than a MiB, worked out here: its size and all of it."""
+    return hashlib.sha256(struct.pack(">q", len(data)) + data).hexdigest()
+
+
 class _Drop(unittest.TestCase):
     """A scratch data dir and database, the drop and the inbox pointed at them."""
     def setUp(self):
@@ -34,6 +42,7 @@ class _Drop(unittest.TestCase):
         self.inbox, self.staging = root / "data" / "inbox", root / "data" / "drop"
         self.db = Db(root / "t.db")
         for p in (mock.patch.object(ingest, "INBOX_DIR", self.inbox), mock.patch.object(drop, "DROP_DIR", self.staging),
+                  mock.patch.object(drop, "CACHE_DIR", root / "cache"),          # what is prepared for a staged file is kept there
                   mock.patch.object(drop, "DROP_MIN_FREE", 0), mock.patch.object(sessions, "_store", self.db),
                   mock.patch.object(sessions, "SERVER_URL", "")):
             p.start()
@@ -337,7 +346,7 @@ class NamesTest(_Drop):
         self.assertTrue(str(e.exception).encode())
         self.assertEqual(self.tree(self.staging.parent), ["drop"] + ["drop/" + x for x in self.tree(self.staging)])   # and nothing beside the drop
 
-    def test_a_batch_is_named_like_the_laptops(self):
+    def test_a_batch_is_named_by_its_time_and_a_suffix(self):
         for good in ("20261011-100000-ab12", "20261010-203503-564331", "20261011-100000-a", "20261011-100000-" + "z" * 16):
             self.assertEqual(drop.create(DEV, good, "VID00001.mov", 1), 0, good)
         before = self.tree(self.staging)
@@ -436,11 +445,11 @@ class CommitTest(_Drop):
         self.assertNotIn("device", r)
         d = self.inbox / B
         self.assertEqual(sorted(p.name for p in d.iterdir()), [".done", "VID00001.mov", "VID00002.mov", "import.json", "x.bbl"])
-        self.assertEqual(json.loads((d / ".done").read_text()), man)         # the manifest as the laptop's push writes it
+        self.assertEqual(json.loads((d / ".done").read_text()), man)         # the manifest as the device gave it
         self.assertEqual((d / "VID00002.mov").read_bytes(), CLIP)
         self.assertEqual((d / "x.bbl").read_bytes(), LOG)
         self.assertEqual(self.tree(self.staging / DEV), [])                  # nothing left staged
-        # ingest's own checks take it as they take a pushed batch
+        # ingest's own checks take it as they take any batch
         self.assertEqual(intake.manifest(d), man)
         intake.check_sizes(d, man)
         self.assertEqual([p.name for p in intake.batch_entries(d)], [".done", "VID00001.mov", "VID00002.mov", "import.json", "x.bbl"])
@@ -453,6 +462,36 @@ class CommitTest(_Drop):
         row = self.db.batch(B)
         self.assertEqual((row["status"], row["device"]), ("pending", DEV))
         self.assertEqual(oct((d / "VID00001.mov").stat().st_mode & 0o777), "0o644")
+
+    def test_a_staged_clip_the_server_cannot_read_refuses_the_commit_in_words(self):
+        """The server cannot read a clip it holds staged (its disk gives an error, the file is not its to read): the
+        commit was an error with nothing said, which a device takes for a server to try again later, for days. It is
+        a refusal in the drop's own words, naming the clip and whose trouble it is, with the system's words (they
+        name the server's folders) in the log. Nothing was changed by then, so nothing is: the batch stays staged
+        whole, nothing of it is noted, and the same commit hands it in once the clip can be read."""
+        man = self.whole()
+        before = self.tree(self.staging)
+        real, said = drop.fingerprints.of, []
+
+        def of(f):
+            if f.name == "VID00002.mov":
+                raise OSError(errno.EIO, "Input/output error", str(f))
+            return real(f)
+        with mock.patch.object(drop.fingerprints, "of", of), mock.patch("builtins.print", lambda *a, **k: said.append(" ".join(map(str, a)))):
+            for _ in range(2):                                               # asked again, said again: nothing was kept of the try
+                with self.assertRaises(drop.Refused) as e:
+                    drop.commit(DEV, B, man)
+                self.assertIs(type(e.exception), drop.Refused)               # a plain refusal (400), none of those a device answers by itself
+                self.assertEqual(str(e.exception), "VID00002.mov: the server cannot read the copy it has of this clip, so the batch is not "
+                                                   "handed in. That is the server's trouble, not the clip's, and your copy is untouched: the server's log says why")
+        self.assertEqual(said, [f"drop: {B}/VID00002.mov cannot be read, its commit refused: OSError: [Errno 5] Input/output error: "
+                                f"'{self.staged('VID00002.mov')}'"] * 2)
+        self.assertEqual(self.tree(self.staging), before)                    # staged as it was, the manifest's marker not written
+        self.assertEqual((self.db.batch(B), self.tree(self.inbox), ingest.pending()), (None, [], []))
+        self.assertEqual(self.db.c.execute("SELECT COUNT(*) FROM fingerprints").fetchone()[0], 0)
+        self.assertEqual(drop.offset(DEV, B, "VID00002.mov"), (len(CLIP), len(CLIP)))     # what the device asks next: all of it is here
+        r = drop.commit(DEV, B, man)
+        self.assertEqual((r["status"], r["clips"], ingest.pending()), ("pending", 2, [B]))
 
     def test_only_a_whole_batch_is_committed(self):
         self.put("VID00001.mov", CLIP)
@@ -520,7 +559,7 @@ class CommitTest(_Drop):
     def test_the_commit_is_timed(self):
         """When a batch was handed in is on its row (#112): the time from the commit to done is ingest's own, measured
         from it. The commit that moved the batch is the one that counts; an answer given again changes nothing; and a
-        batch the laptop pushed has no such moment."""
+        batch put into the inbox by hand has no such moment."""
         man = self.whole()
         with mock.patch.object(ingest, "now", return_value=datetime(2026, 10, 11, 10, 5, 0, tzinfo=timezone.utc)):
             with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
@@ -545,9 +584,9 @@ class CommitTest(_Drop):
 
     def test_a_batch_id_is_used_once(self):
         """A device deletes its copy when the server reports its batch done, so a second batch may never go by an id
-        that is taken: in the inbox (pushed there, or committed by another device), or in the database (ingested)."""
+        that is taken: in the inbox (put there by hand, or committed by another device), or in the database (ingested)."""
         man = self.whole()
-        (self.inbox / B).mkdir(parents=True)                                 # the laptop pushed a batch by that name meanwhile
+        (self.inbox / B).mkdir(parents=True)                                 # a batch by that name was put there meanwhile
         (self.inbox / B / "VID00009.mov").write_bytes(b"theirs")
         with self.assertRaises(drop.Conflict):
             drop.commit(DEV, B, man)
@@ -571,7 +610,7 @@ class CommitTest(_Drop):
             drop.create(DEV, b2, "VID00001.mov", 1)
 
     def test_a_link_in_the_inbox_is_not_followed(self):
-        """The inbox is the push user's: a link planted under the batch's name must not take the batch elsewhere."""
+        """The inbox is read as anyone's: a link planted under the batch's name must not take the batch elsewhere."""
         man = self.whole()
         elsewhere = Path(self.tmp.name) / "elsewhere"
         elsewhere.mkdir()
@@ -1046,9 +1085,9 @@ class StagedTest(_Drop):
         self.assertIsNone({r["device"]: r["device_name"] for r in drop.staged()}[DEV])
 
     def test_the_inbox_lists_it_until_the_commit(self):
-        """An uploading batch is in the inbox's list with the pushed and the done ones, in the order of their ids;
+        """An uploading batch is in the inbox's list with the ones put there and the done ones, in the order of their ids;
         once committed it is the pending batch and nothing else."""
-        (self.inbox / "20261011-090000-77").mkdir(parents=True)                  # the laptop's, still arriving
+        (self.inbox / "20261011-090000-77").mkdir(parents=True)                  # put there by hand, still arriving
         self.db.set_batch("20261011-110000-9", status="done", result={"clips": ["2026-10-11_001"], "logs": []})
         self.put("VID00001.mov", CLIP)
         self.assertEqual([(b["id"], b["status"]) for b in ingest.list_inbox()],
@@ -1196,7 +1235,7 @@ class StatusTest(_Drop):
         for dev, batch in ((DEV, B), (OTHER, "20261011-110000-cd34")):
             self.put("VID00001.mov", CLIP, batch, dev)
             drop.commit(dev, batch, {"files": {"VID00001.mov": len(CLIP)}})
-        (self.inbox / "20261011-120000-77").mkdir()                          # and one the laptop pushed
+        (self.inbox / "20261011-120000-77").mkdir()                          # and one put there by hand
         (self.inbox / "20261011-120000-77" / ".done").write_text("")
         self.db.set_batch(B, status="failed", error="ValueError: VID00001.mov: no video stream")
         mine = drop.batches_of(DEV)
@@ -1249,7 +1288,7 @@ class StatusTest(_Drop):
         self.assertEqual(self.db.batch(B)["status"], "failed")
         with self.assertRaises(FileNotFoundError):
             drop.retry(DEV, "20261011-100000-zz")
-        self.db.set_batch("20261011-120000-77", status="failed", error="boom")   # a pushed batch is no device's
+        self.db.set_batch("20261011-120000-77", status="failed", error="boom")   # a batch put there by hand is no device's
         with self.assertRaises(FileNotFoundError):
             drop.retry(DEV, "20261011-120000-77")
         r = drop.retry(DEV, B)
@@ -1320,6 +1359,258 @@ class StatusTest(_Drop):
         self.db.set_place("OLD MILL")                                                          # dropped and named again: one place
         self.assertEqual(drop.labels(), {"events": ["home", "city park", "OLD MILL", "sports hall", "field", "attic"],
                                          "tags": ["with-friends", "gear-test", "race-practice"]})
+
+
+class WordsTest(unittest.TestCase):
+    def test_the_systems_own_words_with_a_slash_in_them_are_no_folders(self):
+        """A device is told what went wrong without the server's folders. "Input/output error" is no folder: told as
+        "output error" it named nothing a pilot or the server's keeper could look up."""
+        told = lambda error: drop._public({"id": B, "error": error})["error"]
+        self.assertEqual(told("Failed: ffprobe exited 1: VID0001.mov: Input/output error"), "Failed: ffprobe exited 1: VID0001.mov: Input/output error")
+        self.assertEqual(told("OSError: [Errno 121] Remote I/O error: '/srv/data/originals/.ingest/b/taken/VID0001.mov'"), "OSError: [Errno 121] Remote I/O error: 'VID0001.mov'")
+        self.assertEqual(told("ffmpeg exited 1: Input/x.mov: No such file; srv/data/Input/output error.mov; I/O.mov"), "ffmpeg exited 1: x.mov: No such file; output error.mov; O.mov")
+
+
+class KnownTest(_Drop):
+    """Which clips the server has (#135): asked by fingerprint, answered whichever device sent the clip."""
+    OTHER_CLIP = CLIP + b"another recording"
+    B2 = "20261011-110000-cd34"
+
+    def noted(self) -> dict:
+        return {(r["batch"], r["source"]): r["fingerprint"] for r in self.db.c.execute("SELECT * FROM fingerprints")}
+
+    def test_a_clip_staged_whole_is_arriving_whoever_staged_it(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP, self.B2, OTHER)
+        drop.create(DEV, B, "VID00003.mov", 500)
+        drop.append(DEV, B, "VID00003.mov", 0, io.BytesIO(bytes(499)), 499)  # a byte short of whole
+        self.put("x.bbl", LOG)                                               # a log and the sidecar are no clips
+        self.put("import.json", SIDECAR)
+        asked = [fp(self.OTHER_CLIP), fp(bytes(499)), fp(bytes(500)), fp(LOG), fp(SIDECAR), fp(CLIP), "0" * 64]
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(self.OTHER_CLIP), fp(CLIP)]})   # in the order asked
+        self.assertEqual(drop.known([fp(CLIP), fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})         # asked twice, said once
+        self.assertEqual(self.noted(), {})                                   # nothing is noted of what is only staged
+
+    def test_what_is_asked_is_a_list_of_fingerprints(self):
+        self.put("VID00001.mov", CLIP)
+        for bad in (None, fp(CLIP), {fp(CLIP): 1}, [fp(CLIP)[:63]], [fp(CLIP) + "0"], [fp(CLIP).upper()], ["g" * 64], [7], [None],
+                    [[fp(CLIP)]], [fp(CLIP) + "\n"], [fp(CLIP), "x"]):
+            with self.assertRaises(ValueError, msg=repr(bad)) as e:
+                drop.known(bad)
+            self.assertNotIsInstance(e.exception, drop.Refused)                # a 400: nothing a retry mends
+        self.assertEqual(drop.known([]), {"have": [], "arriving": []})
+
+    def test_a_piece_arriving_on_a_file_keeps_it_out(self):
+        """An empty piece at the end of a whole file is a piece all the same: while it holds the file, the file is
+        not read."""
+        self.put("VID00001.mov", CLIP)
+        f = self.staged("VID00001.mov")
+        with mock.patch.dict(drop._busy, {f: None}):
+            self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": []})
+        self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+
+    def test_another_file_under_the_name_is_the_one_answered_for(self):
+        """Taken back and sent again as another recording of the same length, within the clock's tick: what was
+        read of the first is not said of the second."""
+        twin = bytes(reversed(CLIP))
+        self.put("VID00001.mov", CLIP)
+        self.assertEqual(drop.known([fp(CLIP), fp(twin)]), {"have": [], "arriving": [fp(CLIP)]})
+        was = os.stat(self.staged("VID00001.mov"))
+        drop.terminate(DEV, B, "VID00001.mov")
+        self.put("VID00001.mov", twin)
+        os.utime(self.staged("VID00001.mov"), ns=(was.st_atime_ns, was.st_mtime_ns))
+        self.assertEqual(drop.known([fp(CLIP), fp(twin)]), {"have": [], "arriving": [fp(twin)]})
+
+    def test_what_left_the_staging_is_arriving_no_more(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP, self.B2, OTHER)
+        asked = [fp(CLIP), fp(self.OTHER_CLIP)]
+        self.assertEqual(drop.known(asked)["arriving"], asked)
+        drop.terminate(DEV, B, "VID00001.mov")
+        self.assertEqual(drop.known(asked)["arriving"], [fp(self.OTHER_CLIP)])
+        drop.forget(OTHER)
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": []})
+        self.assertEqual(drop._prints, {})                                   # and nothing is kept of them
+
+    def test_a_committed_batch_is_arriving_until_ingest_is_done_with_it(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        self.put("x.bbl", LOG)
+        asked = [fp(CLIP), fp(self.OTHER_CLIP), fp(LOG)]
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP), "x.bbl": len(LOG)}})   # the second clip is left out
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})      # the clips the manifest names: no log, nothing left out
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.db.set_batch(B, status="running")
+        self.db.add_batch_clip(B, "VID00001.mov", "c0123456789.mp4", "2026-10-11-park")     # filed, the batch not done
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.db.set_batch(B, status="failed")
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.db.set_batch(B, status="done")
+        self.assertEqual(drop.known(asked), {"have": [fp(CLIP)], "arriving": []})
+
+    def test_one_the_server_has_is_not_arriving_as_well(self):
+        self.db.set_batch(self.B2, status="done")
+        self.db.note_fingerprint(self.B2, "VID00009.mov", fp(CLIP))
+        self.db.add_batch_clip(self.B2, "VID00009.mov", "c0123456789.mp4", "2026-10-11-park")
+        self.put("VID00001.mov", CLIP)                                       # and a device is sending it again
+        self.assertEqual(drop.known([fp(CLIP)]), {"have": [fp(CLIP)], "arriving": []})
+
+    def test_the_fingerprints_are_noted_before_the_batch_moves(self):
+        """A commit cut short after its note leaves the batch noted and still staged: arriving either way. The
+        commit that finishes it notes what that one names."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        both = {"files": {"VID00001.mov": len(CLIP), "VID00002.mov": len(self.OTHER_CLIP)}}
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, both)
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP), (B, "VID00002.mov"): fp(self.OTHER_CLIP)})
+        drop.terminate(DEV, B, "VID00002.mov")                               # the device took a clip out of the batch meanwhile
+        self.assertEqual(drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})["status"], "pending")
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+
+    def test_a_commit_under_an_id_ingest_took_from_changes_nothing_that_is_had(self):
+        """A batch whose last write failed once its folder had left the inbox, tried again by its device, is pending
+        with no folder: to that device its id reads as free (_taken). A commit under it puts no other file's
+        fingerprint under a name the batch took in: ingest takes no clip twice, so the batch would end done and
+        the server would say it has a clip it never took."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        shutil.rmtree(self.inbox / B)                                        # ingest took the clip in, and its folder went
+        self.db.add_batch_clip(B, "VID00001.mov", "c0123456789.mp4", "2026-10-11-park")
+        self.db.set_batch(B, status="pending")                               # failed on its last write, then tried again
+        self.put("VID00001.mov", self.OTHER_CLIP)                            # another recording under the name
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(self.OTHER_CLIP)}})
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})
+        self.db.set_batch(B, status="done")                                  # ingest: nothing to take under a name it has noted
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [fp(CLIP)], "arriving": []})
+
+    def test_what_a_commit_cut_short_noted_goes_with_the_staging(self):
+        """A commit stopped between its note and the move leaves the batch noted, pending and still staged. Its
+        clips are arriving as staged clips are, and no longer: one taken back since, or dropped with a batch nobody
+        finished, is not arriving for good (no device would ever send it)."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        both = {"files": {"VID00001.mov": len(CLIP), "VID00002.mov": len(self.OTHER_CLIP)}}
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, both)
+        asked = [fp(CLIP), fp(self.OTHER_CLIP)]
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # both staged, whole
+        drop.terminate(DEV, B, "VID00002.mov")
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertEqual(drop.expire(now=time.time() + 30 * 86400, log=lambda m: None), [f"{DEV}/{B}"])
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": []})
+        self.assertEqual(self.noted(), {})
+        self.assertEqual(self.db.batch(B)["status"], "pending")              # the batch's row stays: its device may send it again
+
+    def test_only_what_a_commit_noted_and_never_moved_is_forgotten(self):
+        """Not what is noted of a batch waiting in the inbox, of one ingest has begun on (whatever became of its
+        folder there), or of one no device handed in: those clips left the staging for the inbox."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, pushed = [fp(CLIP)], "20261011-120000-push"
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})  # pending, in the inbox
+        shutil.rmtree(self.inbox / B)
+        for status in ("running", "failed"):
+            self.db.set_batch(B, status=status)
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked}, status)
+        self.db.set_batch(pushed, status="pending")                          # a batch put there by hand, tried again
+        self.db.note_fingerprint(pushed, "VID00009.mov", fp(self.OTHER_CLIP))
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+        self.assertEqual(len(self.noted()), 2)
+
+    def test_an_inbox_that_cannot_be_looked_at_forgets_nothing(self):
+        """A batch waiting in the inbox is told from one that never moved by its folder there. With the inbox not
+        there (the data's disk not mounted) or not to be read, no folder is known to be gone."""
+        self.put("VID00001.mov", CLIP)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        asked, noted = [fp(CLIP)], self.noted()
+        with mock.patch.object(ingest, "INBOX_DIR", self.inbox.parent / "nowhere"):
+            self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.inbox.chmod(0)                                                  # (root looks all the same: the folder is there)
+        self.addCleanup(self.inbox.chmod, 0o755)
+        self.assertEqual(drop.known(asked), {"have": [], "arriving": asked})
+        self.assertEqual(self.noted(), noted)
+
+    def test_a_forgetting_that_fails_costs_no_answer(self):
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.os, "rename", side_effect=OSError("died here")):
+            with self.assertRaises(OSError):
+                drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        said = io.StringIO()
+        with mock.patch.object(Db, "forget_fingerprints", side_effect=sqlite3.OperationalError("database is locked")), \
+                mock.patch("sys.stdout", said):
+            self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+        self.assertIn("database is locked", said.getvalue())                 # into the server's log
+        self.assertEqual(self.noted(), {(B, "VID00001.mov"): fp(CLIP)})      # for the next question to forget
+
+    def test_a_staged_clip_gone_from_beside_the_server_holds_no_question_back(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)
+        self.staged("VID00001.mov").unlink()                                 # declared still, and not there
+        self.assertEqual(drop.known([fp(CLIP), fp(self.OTHER_CLIP)]), {"have": [], "arriving": [fp(self.OTHER_CLIP)]})
+
+    @mock.patch.dict(drop._prints, clear=True)
+    def test_what_was_read_for_a_commit_is_not_kept(self):
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP, self.B2, OTHER)
+        drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        self.assertEqual(drop._prints, {})                                   # with no question asked meanwhile, too
+        self.assertEqual(drop.known([fp(self.OTHER_CLIP)])["arriving"], [fp(self.OTHER_CLIP)])
+        self.assertEqual(list(drop._prints), [self.staged("VID00002.mov", self.B2, OTHER)])
+
+    def test_a_staged_clip_is_read_once_for_as_long_as_it_stays_as_it_is(self):
+        twin = bytes(reversed(CLIP))
+        self.put("VID00001.mov", CLIP)
+        with mock.patch.object(drop.fingerprints, "of", wraps=drop.fingerprints.of) as of:
+            for _ in range(3):
+                self.assertEqual(drop.known([fp(CLIP)])["arriving"], [fp(CLIP)])
+            self.assertEqual(of.call_count, 1)
+            f = self.staged("VID00001.mov")
+            was = os.stat(f)
+            f.write_bytes(twin)                                              # changed from beside the server, at its length
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns + 2_000_000_000))    # a step any filesystem keeps
+            self.assertEqual(drop.known([fp(CLIP), fp(twin)])["arriving"], [fp(twin)])
+            self.assertEqual(of.call_count, 2)
+
+    def test_a_clip_that_cannot_be_read_refuses_the_commit_whole(self):
+        """The clips are read before the commit changes anything: what it would have left out is still staged, and
+        nothing says the batch is complete."""
+        self.put("VID00001.mov", CLIP)
+        self.put("VID00002.mov", self.OTHER_CLIP)                            # staged, and not in the manifest
+        before = self.tree(self.staging)
+        with mock.patch.object(drop.fingerprints, "of", side_effect=OSError(errno.EIO, "Input/output error")), mock.patch("builtins.print"):
+            with self.assertRaises(drop.Refused):
+                drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})
+        self.assertEqual((self.tree(self.inbox), self.db.batch(B), self.noted()), ([], None, {}))
+        self.assertEqual(self.tree(self.staging), before)                    # as it was: no file gone, no .done
+        self.assertEqual(drop.offset(DEV, B, "VID00002.mov"), (len(self.OTHER_CLIP), len(self.OTHER_CLIP)))
+        self.assertEqual(drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})["status"], "pending")
+
+    def test_a_question_that_meets_a_commit_finds_the_clip(self):
+        """The staging is read before the database: a commit takes a clip out of the first and into the second, so
+        a question that falls around one finds the clip in one of them. Never in neither."""
+        self.put("VID00001.mov", CLIP)
+        real = drop._staged_prints
+
+        def staged_then_committed():
+            drop.commit(DEV, B, {"files": {"VID00001.mov": len(CLIP)}})       # between the question's two looks
+            return real()
+        with mock.patch.object(drop, "_staged_prints", staged_then_committed):
+            self.assertEqual(drop.known([fp(CLIP)]), {"have": [], "arriving": [fp(CLIP)]})
+
+    def test_a_question_waits_for_a_change_to_the_staging(self):
+        self.put("VID00001.mov", CLIP)
+        out = []
+        with drop._meta:
+            t = threading.Thread(target=lambda: out.append(drop.known([fp(CLIP)])))
+            t.start()
+            t.join(0.3)
+            self.assertTrue(t.is_alive())                                    # held until the change is whole
+        t.join(5)
+        self.assertEqual(out, [{"have": [], "arriving": [fp(CLIP)]}])
 
 
 if __name__ == "__main__":

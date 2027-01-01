@@ -41,6 +41,8 @@ TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_LEN = 24
 TOKEN_RE = re.compile(r"[a-z0-9]{16,64}")   # ours are 24; the bounds keep a stray short or endless string out
 PREVIEW_RE = re.compile(r"[a-z0-9]{12,32}")  # a preview's id: 16 of the same alphabet
+PAD = 2.0                  # seconds of padding each side of a short moment, unless said otherwise
+PAD_UNDER = 10.0           # a moment this long was marked as it is meant to be seen: no padding of its own
 PAD_MAX = 10.0             # seconds of padding each side, at most
 MAX_SECONDS = 120.0        # a share is one trick, not a clip
 MIN_SECONDS = 0.5          # a moment that is a point gets this much around it
@@ -89,6 +91,12 @@ def parse_expiry(spec: str, start: datetime | None = None) -> str | None:
     except OverflowError:                                    # past what a timedelta or a date can hold
         raise ValueError(bad) from None
     return until.replace(microsecond=0).isoformat()
+
+
+def default_pad(start: float, end: float) -> float:
+    """The padding of a moment when none is given: PAD, or nothing from PAD_UNDER s on (to the hundredth a moment is
+    kept in). The player's share panel has a copy (`shPad` in index.html); a test holds the two together."""
+    return PAD if round(end - start, 2) < PAD_UNDER else 0.0
 
 
 def window(start: float, end: float, pad: float, duration: float) -> tuple[float, float]:
@@ -226,13 +234,10 @@ def _root_page() -> None:
 
 # ---- what a share is made of ---------------------------------------------------------------------------------------
 
-def resolve(session: str, moment: str | None = None, video: str | None = None, start: float | None = None,
-            end: float | None = None, pad: float = 2.0, text: str | None = None, sticks: bool = True,
-            audio: bool = False, poster: float | None = None) -> dict:
-    """The facts of a share before anything is rendered: the clip (the moment's, or `video`), the window (the
-    moment plus `pad`, or `start`/`end` as given, inside the clip), the text (the moment's title unless given), the
-    stick samples when wanted (from the match that covers the window's moment; a ValueError names --no-sticks when
-    none does), the poster time (inside the window). Raises FileNotFoundError for a moment or clip that is not."""
+def subject(session: str, moment: str | None = None, video: str | None = None) -> tuple[dict, dict | None, str]:
+    """What a share is of, from the names a caller gives: the session as loaded, the moment (None for a clip's own
+    window) and the clip's file name (the moment's, or `video` under any of its names). Raises FileNotFoundError
+    for a session, a moment or a clip that is not."""
     if sessions.remote():
         raise ValueError("share runs where the clips are (on the server: this command is proxied there)")
     s = sessions.load(session)
@@ -248,6 +253,17 @@ def resolve(session: str, moment: str | None = None, video: str | None = None, s
         raise ValueError("a share is a moment (its id), or a clip with a start and an end")
     else:
         video = sessions.resolve_clip(session, video)
+    return s, m, video
+
+
+def resolve(session: str, moment: str | None = None, video: str | None = None, start: float | None = None,
+            end: float | None = None, pad: float | None = None, text: str | None = None, sticks: bool = True,
+            audio: bool = False, poster: float | None = None) -> dict:
+    """The facts of a share before anything is rendered: the clip (the moment's, or `video`), the window (the
+    moment plus `pad` (`default_pad` when None), or `start`/`end` as given, inside the clip), the text (the moment's title unless given), the
+    stick samples when wanted (from the match that covers the window's moment; a ValueError names --no-sticks when
+    none does), the poster time (inside the window). Raises FileNotFoundError for a moment or clip that is not."""
+    s, m, video = subject(session, moment, video)
     src = VIDEOS_DIR / session / video
     if not src.is_file():
         raise FileNotFoundError(f"{session}/{video}: the clip is not here")
@@ -260,7 +276,7 @@ def resolve(session: str, moment: str | None = None, video: str | None = None, s
             raise ValueError("a window needs both a start and an end")
         w0, w1 = window(float(start), float(end), 0.0, duration)
     elif m:
-        w0, w1 = window(m["start"], m["end"], pad, duration)
+        w0, w1 = window(m["start"], m["end"], default_pad(m["start"], m["end"]) if pad is None else pad, duration)
     else:
         raise ValueError("a clip without a moment needs a start and an end")
     if poster is not None:
@@ -349,6 +365,29 @@ def drop_preview(pid: str) -> bool:
     return True
 
 
+def editing(token: str, session: str, moment: str | None = None, video: str | None = None, **_) -> dict:
+    """The row of the share an edit names, for an edit that may go on: the share is up, and the session, the clip
+    and the moment named are its own, as the row has them (a rename, a move and a renumbering carry the row along;
+    a clip goes by any of its names). An edit changes the window, the text and the settings, never what the share
+    is of: the row would go on naming its moment over another one's clip and title. ValueError says both."""
+    if not token_ok(token):
+        raise ValueError(f"{token!r}: not a share token")
+    row = sessions.store().share(token)
+    if row is None:
+        raise FileNotFoundError(f"{token}: no such share")
+    if row["state"] != "active":
+        raise ValueError(f"{token}: {row['state']}, not a share to edit; publish it again instead")
+    _, m, video = subject(session, moment, video)
+    own, named = (row["session"], row["video"], row["moment"]), (session, video, m["id"] if m else None)
+    if named != own:
+        say = lambda session, video, moment: f"{moment} in {session}" if moment else f"the clip {video} in {session} (no moment)"
+        if say(*own) == say(*named):                          # the moment was put on another clip under its id: the clips tell them apart
+            say = lambda session, video, moment: f"{moment} on {video} in {session}"
+        raise ValueError(f"{token}: a share of {say(*own)}, not of {say(*named)}; an update edits the share as it is, "
+                         "what else is to be shared gets a link of its own")
+    return row
+
+
 def publish(expires: str | None = DEFAULT_EXPIRY, preview_id: str | None = None, log=lambda m: None, token: str | None = None, **what) -> dict:
     """Publish: the window cut from its clip (or taken from a preview whose facts still match), the page written,
     the bundle pushed when a push is configured, the share recorded; in that order, and nothing is left when a step
@@ -358,13 +397,7 @@ def publish(expires: str | None = DEFAULT_EXPIRY, preview_id: str | None = None,
     check_hooks()
     store = sessions.store()
     if token is not None:
-        if not token_ok(token):
-            raise ValueError(f"{token!r}: not a share token")
-        row = store.share(token)
-        if row is None:
-            raise FileNotFoundError(f"{token}: no such share")
-        if row["state"] != "active":
-            raise ValueError(f"{token}: {row['state']}, not a share to edit; publish it again instead")
+        row = editing(token, **what)
         expires_at = row["expires_at"] if expires is None else parse_expiry(expires)
     else:
         expires_at = parse_expiry(expires or DEFAULT_EXPIRY)
@@ -433,7 +466,7 @@ def publish(expires: str | None = DEFAULT_EXPIRY, preview_id: str | None = None,
     return {**_row(row), "dir": str(final)}
 
 
-def render(session: str, moment_id: str, pad: float = 2.0, text: str | None = None, expires: str | None = None,
+def render(session: str, moment_id: str, pad: float | None = None, text: str | None = None, expires: str | None = None,
            sticks: bool = True, audio: bool = False, poster: float | None = None, start: float | None = None,
            end: float | None = None, token: str | None = None, log=lambda m: None) -> dict:
     """The CLI's one-step publish of a moment, or with `token` the edit of a share that is up."""

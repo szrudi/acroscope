@@ -1,11 +1,11 @@
-"""Phase 1's commands: inbox, ingest, recut, and the devices that may hand a batch in through the drop.
+"""Phase 1's commands: inbox, ingest, prepare, recut, and the devices that may hand a batch in through the drop.
 """
 import math
 import sys
 from datetime import datetime
 
 from .. import ingest
-from ..ingest import recut, trash
+from ..ingest import prepare, recut, trash
 from ..store import sessions
 from .common import _session, out
 
@@ -49,7 +49,8 @@ def cmd_inbox(a):
             continue
         extra = f"  -> {b['session']}" + (f" ({b['place']})" if b.get("place") else "") if b.get("session") else ""       # the place: its key may say nothing of it
         prog = b.get("progress") or {}
-        p = f"  {prog.get('step', '')} {prog.get('clip', '')} {prog.get('pct', '')}%".rstrip(" %") if prog else ""
+        pct = "" if prog.get("pct") is None else prog["pct"]         # none to show: a clip that was prepared ahead
+        p = f"  {prog.get('step', '')} {prog.get('clip', '')} {pct}%".rstrip(" %") if prog else ""
         r = b.get("result") or {}
         since = "".join(f", {len(r[k])} {w}" for k, w in (("gone", "deleted"), ("short", "too short"), ("broken", "unreadable"), ("repaired", "repaired")) if r.get(k))
         err = f"  ERROR {b['error']}" if b.get("error") else ""
@@ -72,6 +73,25 @@ def cmd_ingest(a):
             failed += 1
     if failed:
         sys.exit(1)
+
+
+def cmd_prepare(a):
+    if sessions.remote():
+        sys.exit("prepare runs where the data is: on the server (unset ACROSCOPE_URL there)")
+    # what the work says of itself as it goes only for someone at a terminal: the server's child has the server's log
+    # for its stderr, and how many segments a staged log has is its device's to choose. There it says what failed, once.
+    progress = (lambda m: print(m, file=sys.stderr)) if sys.stderr.isatty() else None
+    try:
+        rec = prepare.prepare(a.device, a.batch, a.name, progress=progress)
+    except prepare.NoRoom as e:              # by its exit to the server's turn, which starts it again; in words to its log
+        twice = isinstance(e, prepare.NoRoomTwice)
+        held = "its disk is short of the room for its rebuild and its encode" if twice else "its disk is short of room"
+        print(f"prepare {a.batch}/{a.name}: held back, {held}", file=sys.stderr)
+        out({"batch": a.batch, "name": a.name, "prepared": False, "held": held})
+        sys.exit(prepare.HELD_BACK_TWICE if twice else prepare.HELD_BACK)
+    if rec and "error" in rec:               # into the server's log: ingest will do the work, and this is why it was not done ahead
+        print(f"prepare {a.batch}/{a.name}: {rec['error']}", file=sys.stderr)
+    out({"batch": a.batch, "name": a.name, "prepared": bool(rec and "error" not in rec)} | ({"error": rec["error"]} if rec and "error" in rec else {}))
 
 
 def cmd_devices(a):
@@ -125,11 +145,15 @@ def cmd_bin(a):
             why = f"too short ({length} s), batch {it['batch']}"
         elif it["kind"] == "broken":
             why = f"unreadable ({it['why'] or '?'}), batch {it['batch']}"
+        elif it["kind"] == "session":
+            n = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"
+            why = f"session deleted, {n(it['clips'], 'clip')} and {n(it['logs'], 'log')}, with {it['moments']} moments and {it['matches']} matches"
         else:
             why = f"deleted, with {it['moments']} moments and {it['matches']} matches"
         left = "last day" if not it["left"] else f"{it['left']} day{'' if it['left'] == 1 else 's'} left"
         state = f"  ERROR {it['error']}" if it.get("error") else "  (asked back)" if it.get("asked") else ""
-        print(f"  {it['id']}  {it['name']} ({_size(it['size'])}) {why} -> {it['session']}  {left}{state}")
+        place = f" ({it['place']})" if it.get("place") else ""             # the place: a session's key may say nothing of it
+        print(f"{'    ' if it.get('of') else ''}  {it['id']}  {it['name']} ({_size(it['size'])}) {why} -> {it['session']}{place}  {left}{state}")
 
 
 def cmd_recut(a):
@@ -141,6 +165,8 @@ def add(sp) -> None:
     p = sp.add_parser("inbox", help="the batches in inbox/ and their status"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_inbox)
     p = sp.add_parser("ingest", help="consume inbox batches now (all pending ones, or the named ones); the server does this on its own")
     p.add_argument("batches", nargs="*"); p.set_defaults(f=cmd_ingest)
+    p = sp.add_parser("prepare", help="prepare a file a device has staged, ahead of its batch's commit (a log decoded, a clip compressed and its clock read); the server does this on its own")
+    p.add_argument("device"); p.add_argument("batch"); p.add_argument("name"); p.set_defaults(f=cmd_prepare)
     p = sp.add_parser("bin", help="the bin: the clips in trash/ (deleted, or too short to keep), why and for how long; restore <id> asks one back, "
                                   "and the server brings it in on its next turn")
     p.add_argument("action", nargs="?", choices=["restore"]); p.add_argument("item", nargs="?")

@@ -16,6 +16,7 @@ CHANGE = 8.0               # and frame-to-frame change (mean |difference|, 64x48
                            # live picture 0.3-3: dusk, a grey sky with the OSD on, 2026-10-14 schammer 018 and 022)
 MIN_GAP = 5.0              # only cut no-signal runs at least this long (brief breakups mid-flight are kept)
 PAD = 1.0                  # seconds of context kept around each cut
+ANALYSIS_TIMEOUT = 900     # seconds one try of the no-signal analysis may take: an ffmpeg that hangs is stopped and tried once more
 
 
 # ---- the compressor (cobra-compress.py as functions) ---------------------------------------------------------------
@@ -32,9 +33,9 @@ def signal_stats(path: Path) -> tuple[list[float], list[float]]:
                f"[y]scale=64:48:flags=area,tblend=all_mode=difference,signalstats,metadata=print:file={b}[rb]",
                "-map", "[ra]", "-f", "null", "-", "-map", "[rb]", "-f", "null", "-"]
         try:
-            video.run(cmd, timeout=900)
+            video.run(cmd, timeout=ANALYSIS_TIMEOUT)
         except subprocess.TimeoutExpired:   # ffmpeg hung here once (2026-10-09, main thread spinning); a rerun passed
-            video.run(cmd, timeout=900)
+            video.run(cmd, timeout=ANALYSIS_TIMEOUT)
         ra, rb = a.read_text(), b.read_text()
     lo = [float(x) for x in re.findall(r"YLOW=([\d.]+)", ra)]
     hi = [float(x) for x in re.findall(r"YHIGH=([\d.]+)", ra)]
@@ -69,13 +70,24 @@ def keep_segments(ranges: list[float], duration: float, changes: list[float] | N
     return [(max(0.0, s - PAD), min(duration, e + PAD)) for s, e in merged]
 
 
+def _sound(segs: list[tuple[float, float]]) -> str:
+    """The audio filter for the kept stretches: one trim each, joined. Not `aselect`: in Ubuntu's ffmpeg 8.0.1 it
+    keeps every sample, so the clip stayed as long as before. Ignored for a clip without sound."""
+    trims = [f"atrim={s:.2f}:{e:.2f},asetpts=PTS-STARTPTS" for s, e in segs]
+    if len(trims) == 1:
+        return trims[0]
+    n = len(trims)
+    return (f"asplit={n}" + "".join(f"[i{k}]" for k in range(n)) + ";" + "".join(f"[i{k}]{t}[o{k}];" for k, t in enumerate(trims))
+            + "".join(f"[o{k}]" for k in range(n)) + f"concat=n={n}:v=0:a=1")
+
+
 def encode(src: Path, dst: Path, segs: list[tuple[float, float]], progress=None) -> None:
     """The kept stretches of src as one H.264 clip (config.H264_ARGS: what the player wants), niced."""
     sel = "+".join(f"between(t,{s:.2f},{e:.2f})" for s, e in segs)
     kept = sum(e - s for s, e in segs) or 1
     part = dst.with_name(dst.name + ".part.mp4")
     cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-progress", "pipe:1", "-y",
-           "-i", str(src), "-vf", f"select='{sel}',setpts=N/FRAME_RATE/TB", "-af", f"aselect='{sel}',asetpts=N/SR/TB",
+           "-i", str(src), "-vf", f"select='{sel}',setpts=N/FRAME_RATE/TB", "-af", _sound(segs),
            *H264_ARGS, str(part)]
     with tempfile.TemporaryFile("w+") as err:                # its words for the error, never a pipe that could fill
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True)

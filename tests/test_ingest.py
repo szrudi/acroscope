@@ -14,10 +14,15 @@ import unittest
 from pathlib import Path
 
 from acroscope import ingest
-from acroscope.ingest import clock, encode, intake, repair
-from acroscope.sources import blackbox, video
+from acroscope.ingest import clock, encode, fingerprints, intake, repair
+from acroscope.sources import blackbox, osd, video
 from acroscope.store import upkeep
 from acroscope.store.db import Db
+
+try:
+    from tests import osd_synthetic as syn
+except ImportError:
+    import osd_synthetic as syn
 
 
 MIDDLE = {
@@ -27,10 +32,11 @@ MIDDLE = {
 
 
 def make_clip(path: Path, middle: str = "static") -> None:
-    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio."""
+    """3 s of colour bars, 7 s of `middle`, 3 s of bars; MJPEG in a .mov like the Cobra's, with audio. 13 s to the
+    sample: the silence has its own end (ffmpeg's -shortest ends a sound with no end somewhere past the picture)."""
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     f"testsrc=d=3:s=160x120:r=30[a];{MIDDLE[middle]}[b];testsrc=d=3:s=160x120:r=30[c];[a][b][c]concat=n=3:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=13", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -71,14 +77,14 @@ def make_unfinished(path: Path, seconds: float, fps: int = 30, size=(160, 120), 
 
 def make_breakup_clip(path: Path) -> None:
     """A signal that breaks up all through a flight: 2 s of bars and 6 s of static, seven times, then 2 s of bars.
-    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original."""
+    compress keeps 4 s (the bars, 1 s of padding each side) every 8 s of the original. 58 s to the sample."""
     parts = []
     for i in range(7):
         parts += [f"testsrc=d=2:s=160x120:r=30[b{i}]", f"{MIDDLE['static'].replace('d=7', 'd=6')}[s{i}]"]
     labels = "".join(f"[b{i}][s{i}]" for i in range(7))
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     ";".join(parts) + f";testsrc=d=2:s=160x120:r=30[e];{labels}[e]concat=n=15:v=1:a=0",
-                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=58", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p",
                     "-c:a", "pcm_s16le", str(path)], check=True)
 
 
@@ -135,6 +141,9 @@ def _compress_or_fail(src, dst, *a, **k):
 encode.compress = _compress_or_fail"""
 
 
+FONT = syn.mcm_text(syn.font_chars())     # a made-up MAX7456 font, standing in for every font the shipped profiles name
+
+
 class _Scratch(unittest.TestCase):
     """A scratch data dir and database; the CLI runs in a child against them."""
     def setUp(self):
@@ -142,8 +151,16 @@ class _Scratch(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.data = self.root / "data"
         (self.data / "videos").mkdir(parents=True)
+        # a child's clock step reads the OSD with the shipped profiles, which derive from the fonts they name: those
+        # fonts here, made up, and a proxy nobody listens on, so nothing is fetched and the real fonts are not needed
+        # (a machine that never had them, offline, ran no reading at all: #68)
+        fonts = self.root / "fonts"
+        fonts.mkdir()
+        for name in {p["font"]["name"] for p in osd.shipped().values()}:
+            (fonts / f"{name}.mcm").write_text(FONT)
         self.env = dict(os.environ, ACROSCOPE_DATA=str(self.data), ACROSCOPE_DB=str(self.root / "t.db"),
-                        ACROSCOPE_CACHE=str(self.root / "cache"), ACROSCOPE_URL="")
+                        ACROSCOPE_CACHE=str(self.root / "cache"), ACROSCOPE_URL="", ACROSCOPE_FONTS=str(fonts),
+                        https_proxy="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -151,10 +168,85 @@ class _Scratch(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=self.env, capture_output=True, text=True)
 
+    def standin(self, tool: str = "ffprobe") -> None:
+        """An ffprobe of the tests' own, first on the children's PATH. For a file whose path ends in what STANDIN_FOR
+        says (in self.env) it says STANDIN_SAYS after the file's path, as ffprobe says what it found, prints
+        STANDIN_OUT and ends with STANDIN_EXIT (KILL: by a signal); for every other file, and with none named, it
+        is the real one. With STANDIN_ONCE (a file's path) only until that file is there: a failure that passes."""
+        bin_ = self.root / "standin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / tool).write_text(f"""#!/bin/sh
+for last; do :; done
+case "$last" in *"${{STANDIN_FOR:-//}}")
+    if [ -n "$STANDIN_ONCE" ]; then
+        [ -e "$STANDIN_ONCE" ] && exec {shutil.which(tool)} "$@"
+        : > "$STANDIN_ONCE"
+    fi
+    [ -n "$STANDIN_SAYS" ] && echo "$last: $STANDIN_SAYS" >&2
+    printf %s "$STANDIN_OUT"
+    [ "$STANDIN_EXIT" = KILL ] && kill -9 $$
+    exit "${{STANDIN_EXIT:-0}}"
+esac
+exec {shutil.which(tool)} "$@"
+""")
+        (bin_ / tool).chmod(0o755)
+        self.env["PATH"] = f"{bin_}:{self.env['PATH']}"
+
+
+def clip_lengths(path: Path) -> dict:
+    """What ffprobe counts in a clip: its length in seconds, the picture's frames and the sound's samples (PCM)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,nb_frames", "-of", "json",
+                          str(path)], capture_output=True, text=True, check=True).stdout
+    j = json.loads(out)
+    return {"seconds": float(j["format"]["duration"]), **{x["codec_type"]: int(x["nb_frames"]) for x in j["streams"]}}
+
+
+class ClipMakersTest(unittest.TestCase):
+    """#66: the clips these tests cut and time are as long as they say, to the frame and to the sample, however busy
+    the machine is: the sound ends with the picture, and a test that measures a cut or a duration measures ingest."""
+    def test_a_made_clip_ends_with_its_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for make, seconds in ((make_clip, 13), (make_breakup_clip, 58)):
+                with self.subTest(make=make.__name__):
+                    clip = Path(tmp) / f"{make.__name__}.mov"
+                    make(clip)
+                    self.assertEqual(clip_lengths(clip), {"seconds": float(seconds), "video": seconds * 30, "audio": seconds * 48000})
+
+
+class CutTest(unittest.TestCase):
+    """The cut takes the sound with the picture. Ubuntu's ffmpeg 8.0.1 has an `aselect` that keeps every sample, which
+    left a cut clip as long as before, so CI runs this class on that ffmpeg too (.github/workflows/tests.yml)."""
+    def test_the_sound_is_cut_with_the_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "tone.mov"                 # 13 s, silent but for a tone from 5 s to 8 s
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=13:s=160x120:r=30", "-f", "lavfi", "-i",
+                            "aevalsrc='if(between(t,5,8),sin(2*PI*440*t),0)':s=48000:d=13", "-c:v", "mjpeg", "-c:a",
+                            "pcm_s16le", str(src)], check=True)
+            for segs, kept, tone in (([(0.0, 4.0), (9.0, 13.0)], 8.0, False), ([(0.0, 2.0), (6.0, 7.0), (11.0, 13.0)], 5.0, True),
+                                     ([(9.0, 13.0)], 4.0, False)):
+                with self.subTest(segs=segs):
+                    dst = Path(tmp) / f"cut{len(segs)}.mp4"
+                    encode.encode(src, dst, segs)
+                    for kind in ("v:0", "a:0"):
+                        self.assertAlmostEqual(float(subprocess.run(
+                            ["ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "stream=duration", "-of",
+                             "csv=p=0", str(dst)], capture_output=True, text=True, check=True).stdout), kept, delta=0.1, msg=kind)
+                    said = subprocess.run(["ffmpeg", "-i", str(dst), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                                          capture_output=True, text=True, check=True).stderr
+                    loudest = float(said.split("max_volume:")[1].split()[0])
+                    self.assertEqual(loudest > -20, tone, f"loudest {loudest} dB: the sound is not from the kept stretches")
+
+    def test_a_clip_without_sound_is_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "mute.mov", Path(tmp) / "cut.mp4"
+            make_short_clip(src, 13)
+            encode.encode(src, dst, [(0.0, 4.0), (9.0, 13.0)])
+            self.assertAlmostEqual(video.probe(dst)["duration"], 8.0, delta=0.1)
+
 
 class InboxOrderTest(_Scratch):
     def test_batches_in_the_order_they_came(self):
-        """By batch id (the push's timestamp), whatever their state: a finished batch whose folder is gone does not
+        """By batch id (a device's begins with the batch's time), whatever their state: a finished batch whose folder is gone does not
         go after one still arriving (the player shows the list newest first, so new batches went to the bottom and
         jumped to the top when done)."""
         inbox = self.data / "inbox"
@@ -182,6 +274,66 @@ class IngestTest(_Scratch):
         gone = upkeep.cleanup_trash(root=t, today="2026-10-11", days=7, log=lambda m: None)
         self.assertEqual(gone, ["2026-10-01"])
         self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-05", "2026-10-11", "not-a-date"])
+
+    def test_a_trash_day_goes_the_day_after_its_last(self):
+        """A deleted clip waits TRASH_DAYS: seven days on, its day's folder is still there, and the day after it goes."""
+        t = self.data / "trash"
+        for day in ("2026-10-03", "2026-10-04"):
+            (t / day / "2026-10-01-x").mkdir(parents=True)
+            (t / day / "2026-10-01-x" / "c1.mp4").write_bytes(b"x")
+        self.assertEqual(upkeep.TRASH_DAYS, 7)
+        gone = upkeep.cleanup_trash(root=t, today="2026-10-11", log=lambda m: None)
+        self.assertEqual(gone, ["2026-10-03"])
+        self.assertEqual(sorted(p.name for p in t.iterdir()), ["2026-10-04"])
+
+    def test_housekeeping_keeps_a_week_of_backups(self):
+        """The nightly copy of the database in state/: today's, and with it the seven newest are kept."""
+        state = self.data / "state"
+        state.mkdir()
+        old = [f"acroscope-2026-09-{d:02}.db" for d in range(1, 10)]                # nine nights before
+        for name in old:
+            (state / name).write_bytes(b"an older copy")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = f"acroscope-{datetime.now(timezone.utc):%Y-%m-%d}.db"
+        self.assertEqual(Path(json.loads(r.stdout)["backup"]).name, today)
+        self.assertEqual(sorted(p.name for p in state.iterdir()), [*old[3:], today])
+
+    def test_housekeeping_goes_on_past_a_step_that_fails(self):
+        """The night's run is a row of steps, and one that failed took every step after it down with it: the note of
+        the fingerprints is the first, the backup of the database nearly the last. Each step that fails is said, in
+        the result and on stderr, and the rest still run; the run ends 1, so whoever started it hears."""
+        S = "2026-10-11-x"
+        db = Db(self.root / "t.db")
+        # a note of a clip in the trash that the fingerprints' step cannot read (no path has a NUL in it)
+        db.set_batch("old", status="done")
+        db.add_batch_clip("old", "VID0009.mov", "", S, trash="trash/2026-10-11/x\0y/short/VID0009.mov", length=2.0)
+        # an original past its date that will not go: a folder where the file should be, which no unlink takes
+        db.upsert_video(S, "c1.mp4", 12.0, "h264", name="2026-10-11_001")
+        db.set_video_fields(S, "c1.mp4", original=f"originals/{S}/c1.mov", original_until="2000-01-01T00:00:00+00:00")
+        db.note_fingerprint("", "c1.mp4", "a" * 64)
+        (self.data / "originals" / S / "c1.mov").mkdir(parents=True)
+        week_old = self.data / "trash" / "2026-01-01" / S
+        week_old.mkdir(parents=True)
+        (week_old / "c0.mp4").write_bytes(b"x")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(sorted(out["failed"]), ["fingerprints_noted", "originals_removed"])
+        self.assertIn("null", out["failed"]["fingerprints_noted"])
+        self.assertRegex(out["failed"]["originals_removed"], "^(IsADirectory|Permission)Error: ")     # Linux's word, and the BSDs'
+        for step in out["failed"]:                                           # no result of a step that had none
+            self.assertNotIn(step, out)
+            self.assertIn(f"housekeeping: {step}: {out['failed'][step]}", r.stderr)
+        self.assertEqual(out["trash_emptied"], ["2026-01-01"])               # the steps after them ran
+        self.assertFalse(week_old.exists())
+        self.assertEqual([p.name for p in (self.data / "state").iterdir()], [Path(out["backup"]).name])
+        self.assertEqual(out["staged_dropped"], [])
+        # a night with nothing wrong says no such thing, and ends well
+        shutil.rmtree(self.data / "originals" / S)
+        db.c.execute("DELETE FROM batch_clips WHERE batch = 'old'")
+        r = self.cli("housekeeping")
+        self.assertEqual((r.returncode, "failed" in json.loads(r.stdout)), (0, False), r.stderr)
 
     def test_only_a_folder_named_by_a_real_day_is_a_trash_day(self):
         """#124's follow-up: fromisoformat also reads an ISO week date and a date without dashes as a day, so these
@@ -323,7 +475,7 @@ class IngestTest(_Scratch):
             with self.subTest(k=k):
                 src = self.root / f"c{k}.mp4"
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=4:s=160x120:r=60", "-f", "lavfi",
-                                "-i", "anullsrc=r=32000:cl=mono", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+                                "-i", "anullsrc=r=32000:cl=mono:d=4", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
                 rt = {"layout": "x", "rows": [{"t": t / 2, "top": round(t / 2 * k + 1.3, 2), "bottom": int(t / 2 * k + 1.3)} for t in range(8)]}
                 with mock.patch.object(clock, "clock_fit", return_value=k), mock.patch.object(ingest.osd, "read_timers", return_value=rt):
                     got = clock.fix_clock(src, [[0.0, 4.0]], log=lambda m: None)
@@ -369,8 +521,8 @@ class IngestTest(_Scratch):
                 src, dst = self.root / f"{middle}.mov", self.root / f"{middle}.mp4"
                 make_clip(src, middle)
                 res = encode.compress(src, dst)
-                self.assertEqual([s for s, e in res["kept"]], [s for s, e in kept], res)
-                self.assertTrue(all(abs(e - k[1]) <= 0.5 for (s, e), k in zip(res["kept"], kept)), res)   # -shortest: ends a little past 13 s
+                self.assertEqual(res["kept"], kept, res)
+                self.assertEqual(res["source_duration"], 13.0, res)
 
     def test_a_batchs_name_is_the_place_of_the_session_it_makes(self):
         """#127: the place comes with the session, whichever file makes it: a batch of logs alone too. A batch that
@@ -435,11 +587,8 @@ class IngestTest(_Scratch):
         v = s["videos"][0]
         self.assertTrue(v["file"].startswith("c") and v["file"].endswith(".mp4"))
         self.assertEqual(v["codec"], "h264")
-        # the 7 s of grey cut, 1 s of padding kept; the clip's end lands a little past 13 s (ffmpeg's -shortest with audio)
-        self.assertEqual(v["cuts"][0], [0, 4.0])
-        self.assertEqual(v["cuts"][1][0], 9.0)
-        self.assertTrue(13.0 <= v["cuts"][1][1] <= 13.5, v["cuts"])
-        self.assertAlmostEqual(v["duration"], 8.0, delta=1.5)
+        self.assertEqual(v["cuts"], [[0, 4.0], [9.0, 13.0]])                       # the 7 s of grey cut, 1 s of padding kept
+        self.assertAlmostEqual(v["duration"], 8.0, delta=0.1)
         self.assertTrue(v["original"].startswith("originals/2026-10-11-Test-Flight/") and v["original_until"])
         self.assertTrue((self.data / v["original"]).exists())
         self.assertTrue((self.data / "videos" / "2026-10-11-Test-Flight" / v["file"]).exists())
@@ -472,6 +621,253 @@ class IngestTest(_Scratch):
         self.assertFalse((self.data / v["original"]).exists())
         self.assertTrue(list((self.data / "state").glob("acroscope-*.db")))
 
+    def test_a_folder_put_into_the_inbox_by_hand(self):
+        """The way in that needs no device (docs/ingest.md, "By hand"): a folder under a name of its maker's choosing,
+        its files, and `.done` last. Without the marker it is listed as arriving and the server's turn takes nothing
+        out of it; with it the turn files the batch by its sidecar, as no device's and with no commit. A folder put
+        there again under that name is taken for the batch that is done, and waits."""
+        LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
+        b = self.data / "inbox" / "a day at the field"
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True)
+        listed = lambda: [(x["id"], x["status"]) for x in json.loads(self.cli("inbox", "--json").stdout)]
+
+        def put():
+            b.mkdir(parents=True)
+            (b / LOG).write_bytes(b"H Product:Blackbox flight data recorder\n")
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "place": "the field", "tags": ["cruising"]}))
+        put()
+        self.assertEqual(listed(), [("a day at the field", "arriving")])
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((listed(), sorted(f.name for f in b.iterdir())), ([("a day at the field", "arriving")], [LOG, "import.json"]))
+        (b / ".done").write_text("")                                         # the marker, last: empty will do
+        self.assertEqual(listed(), [("a day at the field", "pending")])
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ingest a day at the field", r.stdout)
+        db = Db(self.root / "t.db")
+        row = db.batch("a day at the field")
+        self.assertEqual((row["status"], row["device"], row["committed_at"], b.exists()), ("done", None, None, False))
+        s = db.load(row["session"])
+        self.assertEqual((s["session"][:10], s["place"], s["tags"], s["blackbox"]), ("2026-10-11", "the field", ["cruising"], [LOG]))
+        put()                                                                # the same name again, whole
+        (b / ".done").write_text("")
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ingest a day", r.stdout)
+        self.assertEqual((listed(), sorted(f.name for f in b.iterdir())), ([("a day at the field", "done")], [".done", LOG, "import.json"]))
+
+    def test_what_counts_in_a_folder_put_there_by_hand(self):
+        """docs/ingest.md, "By hand", of what is in the folder: a clip and a log are known by their names, in capitals
+        or small letters, and a file under any other name is left where it is (one that begins with a dot goes with
+        the marker): the batch is done without it and its folder stays. A manifest that says another size than is
+        there, more or less, fails the batch. With no sidecar the day is the folder's own, not its name's. A batch that
+        failed is not tried again by itself, put right or not: the retry does that. And what waits under a done
+        batch's name is a new batch under a new one."""
+        b, again = self.data / "inbox" / "20261231-153000", self.data / "inbox" / "20261231-160000"
+        turn = lambda: subprocess.run([sys.executable, "-c", "from acroscope.server import jobs\njobs.ingest_pending()"],
+                                      env=self.env, capture_output=True, text=True)
+        listed = lambda: [(x["id"], x["status"], x["clips"], x["logs"]) for x in json.loads(self.cli("inbox", "--json").stdout)]
+        files = lambda d: sorted(f.name for f in d.iterdir())
+        clips = ("VID0001.mov", "vid0002.MP4", "Vid0003.avi")
+        others = ["GH010001.MP4", "VID0004.txt", "notes.txt"]                 # another camera's name, another ending, no clip at all
+        b.mkdir(parents=True)
+        for name in (*clips, *others):
+            (b / name).write_bytes(b"what is in it is not asked yet")
+        (b / "FLIGHT.BBL").write_bytes(b"H Product:Blackbox flight data recorder\n")
+        (b / ".DS_Store").write_bytes(b"what a file manager leaves")
+        self.assertEqual(listed(), [("20261231-153000", "arriving", 3, 1)])
+        for name in clips:                                                   # what becomes of a clip is the other tests': the log goes on alone
+            (b / name).unlink()
+        (b / ".done").write_text(json.dumps({"files": {"FLIGHT.BBL": 4096}}))   # a copy cut short: the manifest says more than is there
+        day = datetime(2026, 10, 11, 12).timestamp()                         # the folder's own day, as the server's clock reads it
+        os.utime(b, (day, day))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((listed(), db.batch("20261231-153000")["error"]),
+                         ([("20261231-153000", "failed", 0, 1)], "ValueError: FLIGHT.BBL: 40 bytes, the manifest says 4096"))
+        with self.assertRaisesRegex(ValueError, "^FLIGHT.BBL: 40 bytes, the manifest says 39$"):      # and one that says less
+            intake.check_sizes(b, {"files": {"FLIGHT.BBL": 39}})
+        (b / ".done").write_text("")                                         # put right
+        os.utime(b, (day, day))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ingest 2026", r.stdout)                            # not by itself
+        self.assertEqual((listed(), files(b)), ([("20261231-153000", "failed", 0, 1)], [".DS_Store", ".done", "FLIGHT.BBL", *others]))
+        self.assertTrue(db.retry_batch("20261231-153000"))                   # what the inbox tab's retry asks for
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = db.batch("20261231-153000")
+        self.assertEqual((row["status"], row["session"], db.load(row["session"])["blackbox"]), ("done", "2026-10-11-unsorted", ["FLIGHT.BBL"]))
+        self.assertEqual(([x[:2] for x in listed()], files(b)), ([("20261231-153000", "done")], others))    # left behind, the batch done all the same
+        (b / "second.bbl").write_bytes(b"H Product:Blackbox flight data recorder\nH another\n")
+        (b / ".done").write_text("")
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((r.stdout, files(b)), ("", [".done", *others, "second.bbl"]))      # under the done batch's name: it waits
+        b.rename(again)
+        os.utime(again, (day + 86400, day + 86400))
+        r = turn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = db.batch("20261231-160000")
+        self.assertEqual((row["status"], row["session"], db.load(row["session"])["blackbox"], files(again)),
+                         ("done", "2026-10-12-unsorted", ["second.bbl"], others))
+
+    # ---- fingerprints (#135) -----------------------------------------------------------------------------------------
+
+    def prints(self, db) -> dict:
+        return {(r["batch"], r["source"]): r["fingerprint"] for r in db.c.execute("SELECT * FROM fingerprints")}
+
+    def test_every_clip_a_batch_brings_has_its_fingerprint_noted(self):
+        """From the bytes as they came, as ingest takes the clip in, whatever becomes of it: filed, too short to
+        keep, set aside as unreadable. Of a batch put there by hand too: no commit noted them."""
+        b = self.data / "inbox" / "prints"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        make_short_clip(b / "VID0002.mov", 3)
+        (b / "VID0003.mov").write_bytes(b"no movie at all " * 64)
+        (b / "x.bbl").write_bytes(b"H Product:Blackbox flight data recorder by Nicholas Sherlock\n" + bytes(300))
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "prints"}))
+        (b / ".done").write_text("")
+        want = {("prints", f"VID000{i}.mov"): fingerprints.of(b / f"VID000{i}.mov") for i in (1, 2, 3)}
+        r = self.run_patched("prints", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.batch("prints")["result"], {"clips": ["2026-10-11_001"], "logs": ["x.bbl"], "short": ["VID0002.mov"], "broken": ["VID0003.mov"]})
+        self.assertEqual(self.prints(db), want)                              # the clips, not the log
+        self.assertEqual(db.fingerprints(list(want.values())), dict.fromkeys(want.values(), "have"))
+        original = self.data / db.load("2026-10-11-prints")["videos"][0]["original"]
+        self.assertEqual(fingerprints.of(original), want[("prints", "VID0001.mov")])           # the original is the clip as it came
+
+    def test_a_clip_ingest_failed_on_is_arriving_and_the_copy_pushed_over_it_is_the_one_had(self):
+        b = self.data / "inbox" / "b5"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        (b / ".done").write_text("")
+        first = fingerprints.of(b / "VID0001.mov")
+        self.env["FAIL_ENCODE"] = "VID0001.mov"
+        r = self.run_patched("b5", FAIL_ENCODE)
+        self.assertNotEqual(r.returncode, 0)
+        del self.env["FAIL_ENCODE"]
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("b5")["status"], db.batch_clips("b5")), ("failed", {}))
+        self.assertEqual(db.fingerprints([first]), {first: "arriving"})      # taken and not filed: on the server, not through ingest
+        make_clip(b / "VID0001.mov", middle="dusk")                          # another copy is put over it
+        second = fingerprints.of(b / "VID0001.mov")
+        self.assertNotEqual(first, second)
+        db.retry_batch("b5")
+        r = self.run_patched("b5", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.prints(db), {("b5", "VID0001.mov"): second})
+        self.assertEqual(db.fingerprints([first, second]), {second: "have"})
+
+    def test_a_done_batch_has_only_the_clips_it_took_in(self):
+        """A clip a run failed on and that was taken out of the batch before the retry: the batch is done without
+        it, and what was noted of it when the run took it is not `have`. Nothing lets a card be freed of a clip
+        ingest never took in."""
+        b = self.data / "inbox" / "b6"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        make_clip(b / "VID0002.mov")
+        (b / ".done").write_text("")
+        short, failed = fingerprints.of(b / "VID0001.mov"), fingerprints.of(b / "VID0002.mov")
+        self.env["FAIL_ENCODE"] = "VID0002.mov"
+        r = self.run_patched("b6", FAIL_ENCODE)
+        self.assertNotEqual(r.returncode, 0)
+        del self.env["FAIL_ENCODE"]
+        db = Db(self.root / "t.db")
+        self.assertEqual(db.fingerprints([short, failed]), {short: "arriving", failed: "arriving"})
+        (b / "VID0002.mov").unlink()                                         # back in the batch after the failure, and taken out by hand
+        db.retry_batch("b6")
+        r = self.run_patched("b6", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((db.batch("b6")["status"], db.batch_clips("b6")), ("done", {"VID0001.mov": ""}))
+        self.assertEqual(db.fingerprints([short, failed]), {short: "have"})
+
+    def test_a_copy_pushed_over_is_the_one_noted_though_the_run_that_took_it_stopped_before_its_note(self):
+        """A run takes the copy put over a clip and stops before it has noted it: killed there, or the note
+        fails. The clip waits in taking/, not among the ones a run noted, so the retry notes it over what is noted
+        of the copy before. Else the batch, done, would have the first copy, whose bytes are gone, and not the
+        clip it filed."""
+        stops = {"b7": "ingest.fingerprints.of = lambda f: os._exit(9)",
+                 "b8": "def locked(*a, **k):\n    raise sqlite3.OperationalError('database is locked')\ndb.Db.note_fingerprint = locked"}
+        for batch, stop in stops.items():
+            with self.subTest(batch):
+                b = self.data / "inbox" / batch
+                b.mkdir(parents=True)
+                make_clip(b / "VID0001.mov")
+                (b / ".done").write_text("")
+                first = fingerprints.of(b / "VID0001.mov")
+                self.env["FAIL_ENCODE"] = "VID0001.mov"
+                self.assertNotEqual(self.run_patched(batch, FAIL_ENCODE).returncode, 0)
+                del self.env["FAIL_ENCODE"]
+                make_clip(b / "VID0001.mov", middle="dusk")                  # another copy is put over it
+                second = fingerprints.of(b / "VID0001.mov")
+                db = Db(self.root / "t.db")
+                db.retry_batch(batch)
+                self.assertNotEqual(self.run_patched(batch, stop).returncode, 0)
+                waiting = self.data / "originals" / ".ingest" / batch / "taking" / "VID0001.mov"
+                self.assertEqual(fingerprints.of(waiting), second)           # taken, not noted, and told from one that is
+                self.assertEqual(self.prints(db)[(batch, "VID0001.mov")], first)
+                db.fail_interrupted("the server stopped")                    # what a start does of a run it finds running
+                db.retry_batch(batch)
+                r = self.run_patched(batch, "ingest._cli = lambda *a: 0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.prints(db)[(batch, "VID0001.mov")], second)
+                self.assertEqual(db.fingerprints([first, second]), {second: "have"})
+                self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())      # nothing left on root's side
+
+    def test_housekeeping_reads_a_trash_day_on_its_last_night_before_it_goes(self):
+        """The fingerprints first, the trash's old days after: a clip held from before in a day housekeeping
+        empties this very run is still read."""
+        old = self.data / "trash" / "2000-01-01" / "2026-10-11-old" / "short" / "VID0001.mov"
+        old.parent.mkdir(parents=True)
+        make_short_clip(old, 3)
+        came = fingerprints.of(old)
+        db = Db(self.root / "t.db")
+        db.set_batch("old", status="done")
+        db.add_batch_clip("old", "VID0001.mov", "", "2026-10-11-old", trash=str(old.relative_to(self.data)), length=3.0)
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["fingerprints_noted"], out["trash_emptied"]), (1, ["2000-01-01"]))
+        self.assertFalse(old.exists())
+        self.assertEqual(db.fingerprints([came]), {came: "have"})
+
+    def test_housekeeping_notes_the_fingerprints_of_the_clips_held_from_before(self):
+        """A clip ingested before the server kept fingerprints gets its own from the bytes as it came, wherever ingest
+        and the pilot left them: its original (before the same run lets one past its days go), the trash's copy of
+        one too short to keep or unreadable, the original a deleted clip took into the bin."""
+        b = self.data / "inbox" / "old"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        make_short_clip(b / "VID0002.mov", 3)
+        (b / "VID0003.mov").write_bytes(b"no movie at all " * 64)
+        make_clip(b / "VID0004.mov", middle="dusk")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "old"}))
+        (b / ".done").write_text("")
+        came = {("old", f"VID000{i}.mov"): fingerprints.of(b / f"VID000{i}.mov") for i in (1, 2, 3, 4)}
+        self.assertEqual(len(set(came.values())), 4)
+        r = self.run_patched("old", "ingest._cli = lambda *a: 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual(self.prints(db), came)
+        first, deleted = db.load("2026-10-11-old")["videos"]
+        r = self.cli("session", "delete", "2026-10-11-old", deleted["file"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db.c.execute("DELETE FROM fingerprints")                             # as a database from before has it
+        db.set_video_fields("2026-10-11-old", first["file"], original_until="2000-01-01T00:00:00+00:00")
+        r = self.cli("housekeeping")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["fingerprints_noted"], out["originals_removed"]), (4, [first["original"]]))
+        self.assertFalse((self.data / first["original"]).exists())
+        self.assertEqual(self.prints(db), came)
+        self.assertEqual(db.fingerprints(list(came.values())), dict.fromkeys(came.values(), "have"))
+        self.assertEqual(json.loads(self.cli("housekeeping").stdout)["fingerprints_noted"], 0)
+
     def test_failed_clip_waits_in_the_inbox(self):
         """A clip that cannot be compressed stays in the batch for the retry; nothing is moved or half-recorded. The
         error carries what ffmpeg said."""
@@ -493,7 +889,7 @@ class IngestTest(_Scratch):
         self.assertEqual(list((self.data / "videos").iterdir()), [])
         self.assertEqual(list((self.data / "videos").glob("*/*")), [])
         self.assertEqual(db.batch_clips("b3"), {})
-        make_clip(b / "VID0001.mov")                                 # the laptop pushes a good copy
+        make_clip(b / "VID0001.mov")                                 # a good copy is put there
         said = db.batch("b3")["error"]
         db.retry_batch("b3")                                         # what POST /api/inbox/b3/retry does
         self.assertEqual([b["id"] for b in json.loads(self.cli("inbox", "--json").stdout) if b["status"] == "pending"], ["b3"])
@@ -521,10 +917,9 @@ class IngestTest(_Scratch):
         r = self.cli("recut", S, "001")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
-        self.assertEqual(res["cuts"][0][0], 0.0)
-        self.assertEqual(len(res["cuts"]), 1)                                 # nothing cut now
+        self.assertEqual(res["cuts"], [[0.0, 13.0]])                          # nothing cut now
         s = db.load(S)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual(json.loads(json.dumps(s["videos"][0]["cuts"])), res["cuts"])
         ms = {m["title"]: (m["start"], m["end"]) for m in s["moments"]}
         self.assertEqual(ms, {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
@@ -580,7 +975,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (4.4, 6.6), "after the cut": (22.0, 24.2)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -591,7 +986,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 1.0)
         s = db.load(S)
         self.assertIsNone(s["videos"][0].get("timescale"))
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.6)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0, delta=0.1)
         self.assertEqual({m["title"]: (m["start"], m["end"]) for m in s["moments"]},
                          {"before the cut": (2.0, 3.0), "after the cut": (10.0, 11.0)})
         self.assertEqual([(m["arm"], m["offset"]) for m in s["matches"]], [(1, 4.5)])
@@ -616,7 +1011,7 @@ class IngestTest(_Scratch):
         rows = osd_rows(v["cuts"], 2.2)
         self.assertGreater(clock.clock_fit(rows), 4.0)                   # what a fit without the stretches would re-time by
         self.assertEqual(v["timescale"], 2.2)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.2, delta=0.5)
 
         # the recut reads the clock again, through the same kept stretches: the OSD at 2.0x this time, so a recut that
         # read it is told apart from one that could not and kept the stored 2.2 (the stand-in missed: #65's sweep)
@@ -624,7 +1019,7 @@ class IngestTest(_Scratch):
         self.assertAlmostEqual(res["timescale"], 2.0, delta=0.05)
         v = db.load(S)["videos"][0]
         self.assertAlmostEqual(v["timescale"], 2.0, delta=0.05)
-        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=3.0)
+        self.assertAlmostEqual(v["duration"], 30.0 * 2.0, delta=0.5)
 
     def test_recut_keeps_the_clock_it_cannot_read(self):
         """Review on #30: a re-timed clip (timescale 2.2) recut where the OSD cannot be read keeps its clock: the new
@@ -647,7 +1042,7 @@ class IngestTest(_Scratch):
         self.assertEqual(res["timescale"], 2.2)
         s = db.load(S)
         self.assertEqual(s["videos"][0]["timescale"], 2.2)
-        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=1.5)
+        self.assertAlmostEqual(s["videos"][0]["duration"], 13.0 * 2.2, delta=0.1)
         self.assertEqual([(m["start"], m["end"]) for m in s["moments"]], [(11.0, 13.2)])
 
     def test_the_clock_reading_goes_with_the_clip(self):
@@ -752,7 +1147,7 @@ clock.fix_clock = fix""")
         """#127: a sidecar that says where it was flown (the companion app's) makes a session keyed by its date and
         an id, with the place, the tags and the note on it. The next batch of that day and place joins it, whichever
         comes first and whatever each brings: one of logs alone makes the session with its place too, and one that
-        says only the place's name (the laptop's script) finds it."""
+        says only the place's name (an older app) finds it."""
         quiet = "ingest._cli = lambda *a: 0"                             # no decode, no automatch: not what this is about
         def batch(name, sidecar, clip=None, log=None):
             b = self.data / "inbox" / name
@@ -947,8 +1342,71 @@ db.Db.add_batch_clip = add"""
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_consistent(self.root / "t.db", "late", 2)
 
+    def test_a_batch_whose_last_write_failed_is_finished_by_the_retry(self):
+        """The database refuses the batch's last write, the one that says done ("database is locked"). Its folder
+        had left the inbox by then: failed, tried again and pending, with no folder for a run to take up, the batch
+        stayed pending and its clips on their way for good. Done is said while the folder and its marker are still
+        there: a write that fails leaves both, and the retry finds a batch with nothing left to take and says it."""
+        b = self.two_clip_batch("last")
+        mine = fingerprints.of(b / "VID0001.mov")
+        r = self.run_patched("last", """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    if fields.get("status") == "done":
+        raise sqlite3.OperationalError("database is locked")
+    return real(self, batch, **fields)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0""")
+        self.assertIn("database is locked", r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("failed", "OperationalError: database is locked"))
+        self.assertEqual(sorted(p.name for p in b.iterdir()), [".done"])     # its clips are in; what a run looks for is still there
+        self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})
+        self.assertTrue(db.retry_batch("last"))                              # the player's retry, a device's
+        r = self.cli("ingest")                                               # and the server's turn takes it up: every pending batch
+        self.assertEqual((r.returncode, json.loads(r.stdout or "{}").get("batch")), (0, "last"), r.stdout + r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("last")["status"], db.batch("last")["error"]), ("done", None))
+        self.assertEqual(db.fingerprints([mine]), {mine: "have"})
+        self.assert_consistent(self.root / "t.db", "last", 2)
+
+    def test_a_done_batch_stays_done_whatever_becomes_of_its_folder(self):
+        """Once done is said, what is left of the batch in the inbox is only cleared away: a folder that cannot be
+        cleared is said in the log and changes nothing, and a run that stops right after it said done leaves a done
+        batch that no run takes up again."""
+        for i, (case, patch) in enumerate({
+                "the folder cannot be cleared": """real = ingest.intake.batch_entries
+def entries(d):
+    if not any(f.name.lower().endswith(".mov") for f in d.iterdir()):
+        raise OSError(30, "Read-only file system", str(d))
+    return real(d)
+ingest.intake.batch_entries = entries
+ingest._cli = lambda *a: 0""",
+                "the run stops as soon as it has said done": """real = db.Db.set_batch
+def set_batch(self, batch, **fields):
+    real(self, batch, **fields)
+    if fields.get("status") == "done":
+        os._exit(9)
+db.Db.set_batch = set_batch
+ingest._cli = lambda *a: 0"""}.items()):
+            with self.subTest(case):
+                batch = f"left{i}"
+                shutil.rmtree(self.data / "inbox", ignore_errors=True)       # the case before left its folder, as it should
+                b = self.two_clip_batch(batch)
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": f"left {i}"}))
+                self.env["ACROSCOPE_DB"] = str(self.root / f"l{i}.db")
+                shutil.rmtree(self.data / "originals", ignore_errors=True)
+                r = self.run_patched(batch, patch)
+                self.assertEqual(r.returncode, 9 if i else 0, r.stderr)
+                db = Db(self.root / f"l{i}.db")
+                self.assertEqual((db.batch(batch)["status"], db.batch(batch)["error"]), ("done", None))
+                self.assertEqual(len(db.load(f"2026-10-11-left-{i}")["videos"]), 2)
+                self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "import.json"])
+                if not i:
+                    self.assertIn(f"{batch}: done; its folder in the inbox could not be cleared (OSError: [Errno 30] Read-only file system", r.stdout)
+                self.assertEqual(self.cli("ingest").stdout.strip(), "nothing to ingest")
+
     def test_retry_with_a_manifest(self):
-        """The first clip went in, the second was bad; the laptop pushes a good second clip and a new manifest. The
+        """The first clip went in, the second was bad; a good second clip is put there with a new manifest. The
         clip already taken out of the batch must not fail the size check of the retry."""
         b = self.data / "inbox" / "man"
         b.mkdir(parents=True)
@@ -960,7 +1418,7 @@ db.Db.add_batch_clip = add"""
         self.assertNotEqual(self.run_patched("man", FAIL_ENCODE).returncode, 0)
         del self.env["FAIL_ENCODE"]
         self.assertFalse((b / "VID0001.mov").exists())                   # in
-        make_clip(b / "VID0002.mov")                                     # the laptop pushes a good copy, and a new manifest
+        make_clip(b / "VID0002.mov")                                     # a good copy is put there, and a new manifest
         (b / ".done").write_text(json.dumps({"files": dict(sizes, **{"VID0002.mov": (b / "VID0002.mov").stat().st_size})}))
         failed = Db(self.root / "t.db").batch("man")["error"]
         r = self.cli("ingest", "man")                                     # run again by hand: no retry asked for
@@ -1312,6 +1770,40 @@ encode.compress = compress"""
         p = Path(self.env["CALLS"])
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
+    def test_a_decode_that_takes_too_long_is_stopped(self):
+        """A log of very many tiny segments is cheap to make and decodes for minutes, with more of them for days;
+        the batch waited for that child, and every batch behind it. Each log's decode has a limit
+        (ingest.DECODE_LIMIT): past it the child is stopped and the batch's log says so, the log is kept and
+        attached, with an index that has no arms and says `stopped`, automatch runs without starting that decode
+        again, and the batch ends done."""
+        LOG = f"BTFL_BLACKBOX_LOG_X_20261011_120000_{os.getpid()}.bbl"                    # this run's own: the process list is the machine's
+        b, S = self.log_batch("slowlog", "slow", 1)
+        (b / "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl").unlink()
+        (b / LOG).write_bytes(b"H\n\n" * 10000)                         # the first line 10,000 times: as many segments, half a minute of decoding
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        r = self.run_patched("slowlog", "ingest.DECODE_LIMIT = 2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        batch = {x["id"]: x for x in db.batches()}["slowlog"]
+        self.assertEqual((batch["status"], batch["result"]["logs"], db.load(S)["blackbox"]), ("done", [LOG], [LOG]))
+        self.assertEqual((self.data / "blackbox" / LOG).stat().st_size, 30000)
+        idx = json.loads((self.root / "cache" / "arms" / Path(LOG).stem / "arms.json").read_text())
+        self.assertEqual((idx["arms"], idx["stopped"]), ([], 2))
+        said = [x for x in r.stdout.splitlines() if x.startswith(f"slowlog: {LOG}: ")]
+        self.assertEqual(len(said), 1, r.stdout)
+        for words in ("longer than 2 s", "stopped", "kept", "no arms", f"acroscope arms {LOG} --force"):
+            self.assertIn(words, said[0])
+        self.assertIn("slowlog: automatch 2026-10-11_001: 0 of 1 matched", r.stdout)       # it ran, and to its end
+        self.assertNotIn("failed", r.stdout)
+        ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        self.assertNotIn(f"arms {LOG}", ps)                                                # the child is gone, not left to run
+        from unittest import mock
+        lines = []                                                                         # the real limit is said in minutes
+        with mock.patch.object(ingest.blackbox, "stopped", lambda b: {"a (1).bbl": 900}.get(b)):
+            ingest._say_stopped("b1", ["a (1).bbl", "b.bbl"], lines.append)
+        self.assertEqual(lines, ["b1: a (1).bbl: its decode took longer than 15 min and was stopped. The log is kept, with no arms: "
+                                 "nothing is matched to it. `acroscope arms 'a (1).bbl' --force` decodes it by hand."])   # a command to paste, whatever the name
+
     def test_the_log_first_and_a_match_after_each_clip(self):
         """2026-11-23: seven clips and a log, and nothing of the log to see until the last clip was compressed. The
         log goes in before the first clip and its decode starts beside the encode; each clip is automatched once it
@@ -1389,7 +1881,7 @@ encode.compress = compress"""
     def test_a_bad_clip_does_not_hold_back_the_log(self):
         """2026-11-22: the batch stopped at a clip it could not take, and its log, which came after the clips, stayed
         in the batch with it: no arms, no matches for the clips that went in. Taken first, the log is in, decoded and
-        has matched the clips before the bad one; the retry (a good copy pushed over the bad one) passes the size
+        has matched the clips before the bad one; the retry (a good copy put over the bad one) passes the size
         check without the log, which is no longer in the batch, and does not attach it twice. (A clip that cannot be
         read at all is set aside since: the bad one here is one the encoder fails on.)"""
         LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
@@ -1408,7 +1900,7 @@ encode.compress = compress"""
         self.assertEqual([(m["video"], m["arm"]) for m in db.load(S)["matches"]], [(c1, 1)])
         self.assertTrue((b / "VID0002.mov").exists())                    # waits for the retry
         Path(self.env["CALLS"]).unlink()
-        make_clip(b / "VID0002.mov")                                     # the laptop pushes a good copy, and a new manifest
+        make_clip(b / "VID0002.mov")                                     # a good copy is put there, and a new manifest
         man = json.loads((b / ".done").read_text())
         man["files"]["VID0002.mov"] = (b / "VID0002.mov").stat().st_size
         (b / ".done").write_text(json.dumps(man))
@@ -1450,7 +1942,7 @@ db.Db.record_log = record_log""",
 
     def lone_log(self, batch: str, session: str, log: str, data: bytes = b"H Product:Blackbox flight data recorder\n",
                  manifest: bool = True) -> Path:
-        """A batch of one log, with a sidecar and, with `manifest`, a manifest (the laptop's marker may be empty)."""
+        """A batch of one log, with a sidecar and, with `manifest`, a manifest (a marker may be empty)."""
         b = self.data / "inbox" / batch
         b.mkdir(parents=True, exist_ok=True)
         (b / log).write_bytes(data)
@@ -1514,8 +2006,8 @@ db.Db.record_log = record_log""",
         self.assertFalse((self.data / "originals" / ".ingest" / "stopclip").exists())
 
     def test_a_log_pushed_again_after_the_run_stopped_on_it(self):
-        """The run dies on a log, and the sender pushes the batch's log again before the retry. The retry finishes
-        the one the run took, then meets the new push as it meets any log: the same dump again is the one file
+        """The run dies on a log, and the batch's log is put there again before the retry. The retry finishes
+        the one the run took, then meets the new one as it meets any log: the same dump again is the one file
         kept, another dump under that name is kept beside it. No read of a log is dropped for another."""
         first = b"H the first read\n"
         for i, second in enumerate((first, b"H the second read, whole\n")):
@@ -1540,7 +2032,7 @@ db.Db.record_log = record_log""",
                 self.assertFalse((self.data / "originals" / ".ingest" / batch).exists())
 
     def test_a_log_swapped_for_a_link_is_never_recorded(self):
-        """The inbox is the push user's: a log swapped for a link between the look at the batch and the take is
+        """A batch is read as anyone's: a log swapped for a link between the look at the batch and the take is
         refused as it was, and with the record now before the move into blackbox/, before any row names it: no
         link in blackbox/, no log attached, nothing kept on root's side."""
         LOG = "BTFL_BLACKBOX_LOG_X_20261011_120000_B.bbl"
@@ -1562,7 +2054,7 @@ ingest.intake._take = take""")
         self.assertEqual(self.calls(), [])
 
     def test_the_same_dump_again_is_one_file(self):
-        """A log that is in blackbox/ already, byte for byte (the dump pushed with another batch), is not kept
+        """A log that is in blackbox/ already, byte for byte (the dump came with another batch), is not kept
         twice: the batch is given the one there, and that file stays as it is. Another dump under that name is kept
         beside it, one of the very same size too, and is the batch's under the name it has there: in its row,
         attached, decoded. That one again is still one file."""
@@ -1984,6 +2476,172 @@ video.probe = probe""")
         self.assertEqual(Db(self.root / "t.db").batch("pass")["result"],
                          {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [], "repaired": ["VID0002.mov"]})
 
+    def test_a_clip_ffprobe_could_not_look_at_stays_in_its_batch(self):
+        """ffprobe ends above 0 for the server's own reasons too (no memory, a disk that gives an error, an ffprobe
+        that never started), and a good clip was set aside as unreadable for it: its batch done, the server said to
+        have the clip, the trash letting it go 90 days on. Such an end says nothing of the clip. The batch fails and
+        says so by the clip's name, nothing is set aside, the clip waits on the server's side of the batch and is
+        on its way, not had; the try that finds ffprobe well brings it in."""
+        b = self.data / "inbox" / "look"
+        b.mkdir(parents=True)
+        make_clip(b / "VID0001.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "look"}))
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        clip, mine = (b / "VID0001.mov").read_bytes(), fingerprints.of(b / "VID0001.mov")
+        taken = self.data / "originals" / ".ingest" / "look" / "taken" / "VID0001.mov"
+        self.standin()
+        ends = {"no memory": ("1", "Cannot allocate memory", "{}"),
+                "a disk that gives an error": ("1", "Input/output error", "{}"),
+                "an error said, and an end as if all were well": ("0", "Input/output error", '{"streams": [], "format": {}}'),
+                "never started": ("127", "", ""),
+                "killed behind a wrapper": ("137", "", ""),
+                "an end above 0 without a word": ("1", "", "{}"),
+                "killed": ("KILL", "", ""),
+                "an end that looks well with nothing said at all": ("0", "", "")}
+        for case, (code, says, out) in ends.items():
+            with self.subTest(case):
+                self.env.update(STANDIN_FOR="VID0001.mov", STANDIN_EXIT=code, STANDIN_SAYS=says, STANDIN_OUT=out)
+                r = self.cli("ingest", "look")
+                self.assertNotEqual(r.returncode, 0)
+                db = Db(self.root / "t.db")
+                rec = db.batch("look")
+                self.assertEqual((rec["status"], rec["result"]), ("failed", None))
+                # in the pilot's words, by the clip's own name: what happened, whose trouble it is, what comes next
+                self.assertIn("VID0001.mov: the server could not look at it, which says nothing of the clip: it is kept, and the "
+                              "next try looks again (a clip that every try ends on like this may be damaged after all)", rec["error"])
+                self.assertTrue(rec["error"].startswith("Failed: ffprobe") and rec["error"].endswith(f"; VID0001.mov: {says}" if says else ""), rec["error"])
+                # what a device is told of it is the start of it, cut: what it means for the clip is said whole
+                from acroscope.ingest import drop
+                self.assertIn("VID0001.mov: " + ingest.NOT_LOOKED_AT, drop._public({"error": rec["error"] + " and more of ffprobe's own words" * 20})["error"])
+                self.assertNotIn(str(self.root), rec["error"])
+                self.assertEqual(sorted((self.data / "trash").rglob("*")) if (self.data / "trash").exists() else [], [])
+                self.assertEqual(taken.read_bytes(), clip)
+                self.assertEqual((db.batch_clips("look"), db.fingerprints([mine])), ({}, {mine: "arriving"}))
+        self.env["STANDIN_FOR"] = ""
+        r = self.cli("ingest", "look")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.assertEqual((db.batch("look")["status"], db.batch("look")["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": []}))
+        [v] = db.load("2026-10-11-look")["videos"]
+        self.assertEqual((self.data / v["original"]).read_bytes(), clip)
+        self.assertEqual(db.fingerprints([mine]), {mine: "have"})
+        self.assertFalse((self.data / "trash").exists())
+
+    def test_a_clip_ffprobe_cannot_read_is_still_set_aside_and_an_unfinished_one_rebuilt(self):
+        """What ffprobe says of the clip itself stands, through the same stand-in: a file that is no video goes into
+        broken/, a recording that never finished is rebuilt, the good clip beside them comes in, the batch is done."""
+        b = self.data / "inbox" / "kinds"
+        b.mkdir(parents=True)
+        (b / "VID0001.mov").write_text("not a video")
+        make_unfinished(b / "VID0002.mov", 10)
+        make_clip(b / "VID0003.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "kinds"}))
+        (b / ".done").write_text("")
+        self.standin()
+        # ffprobe's own words for a file with no index, by the stand-in: the end a damaged clip gets
+        self.env.update(STANDIN_FOR="VID0001.mov", STANDIN_EXIT="1", STANDIN_SAYS="Invalid data found when processing input", STANDIN_OUT="{}")
+        r = self.cli("ingest", "kinds")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = Db(self.root / "t.db").batch("kinds")
+        self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001", "2026-10-11_002"], "logs": [],
+                                                                    "broken": ["VID0001.mov"], "repaired": ["VID0002.mov"]}))
+
+    def test_a_word_that_sets_a_clip_aside_is_checked_before_it_is_acted_on(self):
+        """ffprobe names the server's trouble only when its first read fails. A read that fails after that comes out
+        as a word on the data ("moov atom not found") or as an answer with a wrong length, and a good clip went into
+        broken/ or short/ on it, its batch done and the clip said to be held. Such a word is checked first: the
+        server reads the file whole, and looks a second time. A failure that passed says another thing then, and a
+        disk that does not give the bytes says so to the server's own read. Either fails the batch, the clip kept."""
+        short = json.dumps({"streams": [{"codec_name": "mjpeg", "width": 320, "height": 240, "r_frame_rate": "90000/1"}], "format": {"duration": "0.200000"}})
+        bad_disk = """real = open
+class Bad:
+    def __init__(self, f): self.f = f
+    def __enter__(self): return self
+    def __exit__(self, *a): self.f.close()
+    def read(self, n=-1): raise OSError(5, "Input/output error")
+ingest.open = lambda p, *a, **k: Bad(real(p, *a, **k)) if str(p).endswith("/taken/VID0001.mov") else real(p, *a, **k)"""
+        self.standin()
+        for i, (case, (code, says, out, once, patch, why, trash)) in enumerate({
+                "unreadable, said once": ("1", "Invalid data found when processing input", "{}", True, "", "two looks at it said two things: cannot be read, then kept (LONG s)", "broken"),
+                "too short, said once": ("0", "", short, True, "", "two looks at it said two things: too short (0.2 s), then kept (LONG s)", "short"),
+                "unreadable every time, on a disk that does not give the bytes": ("1", "Invalid data found when processing input", "{}", False, bad_disk,
+                                                                                    "Input/output error, as the server read the file whole", "broken"),
+                "too short every time, on such a disk": ("0", "", short, False, bad_disk, "Input/output error, as the server read the file whole", "short")}.items()):
+            with self.subTest(case):
+                batch = f"sure{i}"
+                b = self.data / "inbox" / batch
+                b.mkdir(parents=True)
+                make_clip(b / "VID0001.mov")
+                (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": batch}))
+                (b / ".done").write_text("")
+                clip, mine = (b / "VID0001.mov").read_bytes(), fingerprints.of(b / "VID0001.mov")
+                self.env.update(ACROSCOPE_DB=str(self.root / f"s{i}.db"), STANDIN_FOR="/taken/VID0001.mov", STANDIN_EXIT=code, STANDIN_SAYS=says, STANDIN_OUT=out,
+                                STANDIN_ONCE=str(self.root / f"once{i}") if once else "")
+                r = self.run_patched(batch, patch)
+                db = Db(self.root / f"s{i}.db")
+                rec = db.batch(batch)
+                self.assertEqual((r.returncode != 0, rec["status"], rec["result"]), (True, "failed", None), r.stdout + r.stderr)
+                import re
+                self.assertRegex(rec["error"], re.escape(f"VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: {why}").replace("LONG", r"13\.\d+"))
+                self.assertNotIn(str(self.root), rec["error"])
+                self.assertFalse((self.data / "trash").exists())                 # not into {trash}/, where it went
+                self.assertEqual((self.data / "originals" / ".ingest" / batch / "taken" / "VID0001.mov").read_bytes(), clip)
+                self.assertEqual((db.batch_clips(batch), db.fingerprints([mine])), ({}, {mine: "arriving"}))
+                self.env["STANDIN_FOR"] = ""                                     # the disk is well again
+                r = self.cli("ingest", batch)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                rec = Db(self.root / f"s{i}.db").batch(batch)                    # and nothing of the wrong word was kept for this try
+                self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": []}))
+                shutil.rmtree(self.data / "originals")
+                shutil.rmtree(self.data / "videos")
+
+    def test_a_clip_no_try_can_look_at_holds_back_what_comes_after_it(self):
+        """The price of not judging in doubt: a clip damaged so that ffprobe speaks of the server's memory (a count
+        in its index read as a size no machine has) ends every try this way. The clips before it are in, it and the
+        ones after it wait, the batch stays failed and says which clip, and nothing is called held that is not."""
+        b = self.data / "inbox" / "held"
+        b.mkdir(parents=True)
+        for n in (1, 2, 3):
+            make_clip(b / f"VID000{n}.mov")
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "held"}))
+        (b / ".done").write_text(json.dumps({"files": {f.name: f.stat().st_size for f in b.iterdir() if not f.name.startswith(".")}}))
+        mine = fingerprints.of(b / "VID0001.mov")                            # the three are one recording, copied
+        self.standin()
+        self.env.update(STANDIN_FOR="VID0002.mov", STANDIN_EXIT="1", STANDIN_SAYS="Cannot allocate memory", STANDIN_OUT="{}")
+        for _ in range(2):
+            self.assertNotEqual(self.cli("ingest", "held").returncode, 0)
+            db = Db(self.root / "t.db")
+            rec = db.batch("held")
+            self.assertEqual((rec["status"], rec["result"]), ("failed", {"clips": ["2026-10-11_001"], "logs": []}))
+            self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0002.mov: {ingest.NOT_LOOKED_AT}; VID0002.mov: Cannot allocate memory")
+            self.assertEqual(sorted(p.name for p in b.iterdir()), [".done", "VID0003.mov", "import.json"])
+            self.assertEqual(sorted(db.batch_clips("held")), ["VID0001.mov"])
+            self.assertEqual(db.fingerprints([mine]), {mine: "arriving"})    # the first is in, its batch not done: not had yet
+        self.assertFalse((self.data / "trash").exists())
+
+    def test_an_unfinished_recording_ffprobe_could_not_check_rebuilt_is_no_broken_clip(self):
+        """A recording that never finished is rebuilt, and the rebuilt file read back by ffprobe. When that look fails
+        for the server's reasons the recording was set aside ("ffprobe cannot read it rebuilt"), the only copy of a
+        flight among what nobody looks at. It fails the batch like the first look does, and the retry rebuilds it."""
+        b = self.data / "inbox" / "again"
+        b.mkdir(parents=True)
+        make_unfinished(b / "VID0001.mov", 10)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "again"}))
+        (b / ".done").write_text("")
+        self.standin()
+        self.env.update(STANDIN_FOR="/repaired/VID0001.mov", STANDIN_EXIT="1", STANDIN_SAYS="Cannot allocate memory", STANDIN_OUT="{}")
+        r = self.cli("ingest", "again")
+        self.assertNotEqual(r.returncode, 0)
+        rec = Db(self.root / "t.db").batch("again")
+        self.assertEqual((rec["status"], rec["result"]), ("failed", None))
+        self.assertEqual(rec["error"], f"Failed: ffprobe exited 1: VID0001.mov: {ingest.NOT_LOOKED_AT}; VID0001.mov: Cannot allocate memory")
+        self.assertFalse((self.data / "trash").exists())
+        self.env["STANDIN_FOR"] = ""
+        r = self.cli("ingest", "again")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = Db(self.root / "t.db").batch("again")
+        self.assertEqual((rec["status"], rec["result"]), ("done", {"clips": ["2026-10-11_001"], "logs": [], "repaired": ["VID0001.mov"]}))
+
     def test_a_long_named_unreadable_clip_is_noted_without_the_servers_folders(self):
         """ffprobe's lines are cut to a length before they are noted: the clip's path is replaced by its name before
         that, so a long name leaves none of the server's folders in the note."""
@@ -2138,7 +2796,7 @@ class RepairTest(unittest.TestCase):
         self.assertEqual((r["frames"], r["cut"]), (300, True))
 
     def test_a_crafted_file_is_refused_in_time(self):
-        """The inbox is the push user's: a file of frame starts that never end, or of headers that walk on and on,
+        """A batch is read as anyone's: a file of frame starts that never end, or of headers that walk on and on,
         is refused in a second or two, never minutes (one scan stalls the batches, the scan and housekeeping)."""
         head = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ") + struct.pack(">I4s", 8, b"wide") + struct.pack(">I4s", 0, b"mdat")
         sof = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"            # a 16x16 picture
@@ -2233,6 +2891,140 @@ class RepairTest(unittest.TestCase):
         self.assertFalse(video.server_side("[mov @ 0x1] dimensions not set; Could not write header"))
 
 
+    def test_an_end_that_says_nothing_of_the_file(self):
+        """ffprobe's end is a word on the file only when it looked at it. Killed, never started (the shell's and the
+        loader's exits, 126 to 159), an end above 0 without a word, words that name the server's own trouble (its
+        memory, its disk, its file handles, a mount that went), or an end as if all were well with no answer in it:
+        each is a failure, never an unreadable file. Its own words on what is in the file make it unreadable, with
+        whatever exit of its own: ffmpeg's are an error's number cut to a byte."""
+        clip = self.root / "c.mov"
+        clip.write_bytes(b"x")
+        real, kept = video.subprocess.run, video.cache
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        self.addCleanup(setattr, video, "cache", kept)
+        video.cache = lambda *parts: self.root.joinpath("cache", *parts)     # what a look keeps, where the test sees it
+
+        def ends(code: int, out: str = "{}", said: str = ""):
+            video.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, code, out, said)
+        nothing = {"streams": [], "format": {}}
+        for case, end in {
+                "no memory": (1, "{}", f"{clip}: Cannot allocate memory"),
+                "a disk error": (1, "{}", f"{clip}: Input/output error"),
+                "no file handle left": (1, "{}", f"{clip}: Too many open files"),
+                "not allowed to read it": (1, "{}", f"{clip}: Permission denied"),
+                "the file is not there": (1, "{}", f"{clip}: No such file or directory"),
+                "a mount that went": (1, "{}", f"{clip}: Stale file handle"),
+                "a mount that does not answer": (1, "{}", f"{clip}: Connection timed out"),
+                "a mount cut off": (1, "{}", f"{clip}: Transport endpoint is not connected"),
+                "no thread to be had": (245, "", "[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable"),
+                "not a word": (1, "{}", ""),
+                "only an empty line": (1, "{}", " \n"),
+                "not to be run": (126, "", ""),
+                "never started": (127, "", "ffprobe: error while loading shared libraries: libavdevice.so.61: failed to map segment from shared object"),
+                "killed behind a wrapper": (137, "", ""),
+                "the last of the shell's exits": (159, "{}", f"{clip}: Invalid data found when processing input"),
+                "killed": (-9, "", ""),
+                "no answer": (0, "", ""),
+                "half an answer": (0, '{"streams": [', ""),
+                "an answer that is no object": (0, "[]", ""),
+                "the server's trouble said, and an end as if all were well": (0, json.dumps(nothing), f"{clip}: Input/output error"),
+                "the same, with a picture found": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "width": 1, "height": 1, "r_frame_rate": "30/1"}],
+                                                                  "format": {"duration": "2.0"}}), f"{clip}: Input/output error")}.items():
+            with self.subTest(case):
+                ends(*end)
+                with self.assertRaises(video.Failed) as e:
+                    video.probe(clip)
+                self.assertNotIsInstance(e.exception, video.Unreadable)
+                self.assertIsInstance(e.exception, subprocess.CalledProcessError)   # what the scan takes for a clip not there yet
+                self.assertFalse((self.root / "cache").exists())              # and nothing is kept of such a look
+        for case, end in {
+                "no index": (1, "{}", f"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n{clip}: Invalid data found when processing input"),
+                "ends too soon": (1, "{}", f"{clip}: End of file"),
+                "an index nothing can be made of": (0, json.dumps(nothing), ""),
+                "a frame rate of 1/0": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}), ""),
+                "a length that is no number": (0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "30/1"}], "format": {"duration": "N/A"}}), ""),
+                "the last exit below the shell's": (125, "{}", f"{clip}: Invalid data found when processing input"),
+                "the first above them": (160, "{}", f"{clip}: Invalid data found when processing input"),
+                "ffmpeg's own exit for data it cannot read": (183, "{}", f"{clip}: Invalid data found when processing input")}.items():
+            with self.subTest(case):
+                ends(*end)
+                with self.assertRaises(video.Unreadable):
+                    video.probe(clip)
+        ends(0, "", "")
+        self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: it ended without an answer")
+        ends(0, json.dumps({"streams": [{"codec_name": "mjpeg", "r_frame_rate": "1/0"}], "format": {"duration": "2.0"}}))
+        self.assertEqual(str(self.failed(lambda: video.probe(clip))), f"ffprobe: {clip}: no length or frame rate that is a number in it (ffprobe says 2.0 s, 1/0 a second)")
+
+    def test_what_is_kept_of_a_look_can_be_dropped_and_is_not_believed_when_it_is_cut_short(self):
+        """probe keeps its answer by the file's name, size and time. One written onto a full disk is half an answer:
+        it failed every batch that met it, in words nobody could read. It is asked again. And forget drops what is
+        kept, for the look that has to be ffprobe's own (the check before a clip is set aside, a file made anew)."""
+        clip = self.root / "c.mov"
+        make_short_clip(clip, 2)
+        kept, asked = video.cache, []
+        self.addCleanup(setattr, video, "cache", kept)
+        real = video.subprocess.run
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video.cache = lambda *parts: self.root.joinpath("cache", *parts)
+        video.subprocess.run = lambda cmd, **k: asked.append(1) or real(cmd, **k)
+        (self.root / "cache" / "probe" / self.root.name).mkdir(parents=True)
+        first = video.probe(clip)
+        self.assertEqual((first["duration"], video.probe(clip), len(asked)), (2.0, first, 1))     # kept: asked once
+        [entry] = (self.root / "cache").rglob("*.json")
+        entry.write_text(entry.read_text()[:20])
+        self.assertEqual((video.probe(clip), len(asked)), (first, 2))
+        self.assertEqual(json.loads(entry.read_text()), first)                # and kept whole again
+        entry.write_text(json.dumps(dict(first, duration=0.2)))              # an answer that was wrong
+        self.assertEqual(video.probe(clip)["duration"], 0.2)
+        video.forget(clip)
+        self.assertEqual((video.probe(clip), len(asked)), (first, 3))
+        video.forget(clip)
+        video.forget(clip)                                                    # nothing kept is nothing to drop
+
+    def test_a_file_rebuilt_anew_is_looked_at_anew(self):
+        """The rebuilt file is read back by ffprobe each time it is made: what was kept of a file made before it,
+        under its name, with its size and in the same second, is not of this one (the second look that checks a
+        clip before it is set aside rebuilds it again)."""
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        kept, real, asked = video._kept, video.subprocess.run, []
+        self.addCleanup(setattr, video, "_kept", kept)
+        self.addCleanup(setattr, video.subprocess, "run", real)
+        video._kept = lambda path, st: self.root / f"kept.{path.name}.{st.st_size}.json"      # as if all were made in one second
+        video.subprocess.run = lambda cmd, **k: asked.append(cmd[-1]) or real(cmd, **k)
+        for _ in range(3):
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertEqual(asked, [str(self.root / "out.mov")] * 3)
+
+    def failed(self, do) -> video.Failed:
+        with self.assertRaises(video.Failed) as e:
+            do()
+        return e.exception
+
+    def test_an_ffmpeg_that_never_wrote_is_no_broken_clip(self):
+        """The rebuild's ffmpeg never started, was killed behind a wrapper, or ended above 0 without a word: nothing
+        said of the clip's frames, so the batch's retry rebuilds it. What it says of the frames it was given is the
+        clip's."""
+        bin_ = self.root / "bin"
+        bin_.mkdir()
+        src = self.root / "in.mov"
+        make_unfinished(src, 2)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = f"{bin_}:{path}"
+        for case, script in {"never started": "exit 127", "killed behind a wrapper": "exit 137", "not a word": "exit 1",
+                             "no thread to be had": "echo '[out#0/mov @ 0x1] pthread_create() failed: Resource temporarily unavailable' >&2; exit 245"}.items():
+            with self.subTest(case):
+                (bin_ / "ffmpeg").write_text(f"#!/bin/sh\ncat > /dev/null\n{script}\n")
+                (bin_ / "ffmpeg").chmod(0o755)
+                e = self.failed(lambda: repair.rebuild(src, self.root / "out.mov"))
+                self.assertNotIsInstance(e, repair.NotRepairable)
+        (bin_ / "ffmpeg").write_text("#!/bin/sh\ncat > /dev/null\necho 'pipe:0: Invalid data found when processing input' >&2\nexit 1\n")
+        with self.assertRaises(repair.NotRepairable) as e:
+            repair.rebuild(src, self.root / "out.mov")
+        self.assertIn("Invalid data found when processing input", str(e.exception))
+
+
 class HostileInboxTest(_Scratch):
     def test_symlink_and_manifest_paths_fail_the_batch(self):
         b = self.data / "inbox" / "evil"
@@ -2255,6 +3047,36 @@ class HostileInboxTest(_Scratch):
         self.assertEqual(db.batches()[0]["status"], "failed")
         with self.assertRaises(ValueError):
             intake.plain_name("a/b")
+
+    def test_a_folders_own_names_are_no_file_names(self):
+        """`.` and `..` have no slash in them and are their own basename: named in a manifest they would be the batch
+        folder and the inbox. A name that only starts with a dot is a file's (.done is one)."""
+        for name in (".", ".."):
+            with self.assertRaisesRegex(ValueError, "not a plain file name", msg=name):
+                intake.plain_name(name)
+        self.assertEqual(intake.plain_name(".done"), ".done")
+
+    def test_a_file_swapped_after_the_look_is_not_taken(self):
+        """Whoever put the batch there has its folder until the move: a file that was a plain one when the batch was looked
+        at can be a link, or have a second name, by the time it is taken. Neither is kept, and what a link points
+        at is left as it was."""
+        b = self.data / "inbox" / "swap"
+        b.mkdir(parents=True)
+        target = self.root / "roots-own"
+        target.write_text("not the batch's")
+        target.chmod(0o600)
+        swaps = {"a link": lambda clip: (clip.unlink(), clip.symlink_to(target)),
+                 "a second name": lambda clip: os.link(clip, b.parent / "kept-by-its-maker")}
+        for what, swap in swaps.items():
+            with self.subTest(what):
+                clip, dst = b / "VID0001.mov", self.root / "taken" / what / "VID0001.mov"
+                clip.write_bytes(b"a clip")
+                self.assertEqual(intake.batch_entries(b), [clip])               # the look: one plain file
+                swap(clip)
+                with self.assertRaisesRegex(ValueError, "VID0001.mov: was swapped for a link or hard-linked"):
+                    intake._take(clip, dst)
+                self.assertFalse(os.path.lexists(dst))
+                self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("not the batch's", 0o600))
 
 
 class BinTest(_Scratch):
@@ -2682,6 +3504,81 @@ class BinTest(_Scratch):
         self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["session"], "2026-10-11-bigger")
         self.assertFalse(Db(self.root / "t.db").exists("2026-10-11-big"))
         self.assertEqual(len(Db(self.root / "t.db").load("2026-10-11-bigger")["videos"]), 3)
+
+    def test_a_short_clip_brought_back_says_what_its_batch_said(self):
+        """A batch of only short clips makes no session, so what its sidecar said of it had nowhere to go (#18). The
+        first clip brought back makes the session, and says it: the place, the tags, the note. The next clip of the
+        batch says nothing more, so what the pilot changed since stays. A session that is there when a clip comes back
+        keeps what it has."""
+        from acroscope.store.db import session_key
+
+        def batch(name, clips, **said):
+            b = self.data / "inbox" / name
+            b.mkdir(parents=True)
+            for c in clips:
+                make_short_clip(b / c, 3)
+            (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "imported_at": "2026-10-11T18:00:00+00:00", **said}))
+            (b / ".done").write_text("")
+            r = self.cli("ingest", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        batch("words", ("VID0001.mov", "VID0002.mov"), place="park", tags=["race-practice", "windy"], note="the gate fell over")
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        self.assertEqual(db.c.execute("SELECT name FROM sessions").fetchall(), [])
+        one, two = sorted(self.bin(), key=lambda it: it["name"])
+        S = session_key("2026-10-11", "park")
+        self.assertEqual(self.back(one["id"])["session"], S)
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("park", ["race-practice", "windy"], "the gate fell over"))
+        db.describe(S, tags=["windy"], note="")                              # the pilot's word since
+        self.back(two["id"])
+        s = db.load(S)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), ("park", ["windy"], "", 2))
+        batch("later", ("VID0003.mov", "VID0004.mov"), place="hall", tags=["indoor"], note="lights off")
+        H = session_key("2026-10-11", "hall")
+        (self.data / "videos" / H).mkdir()                                   # there before a clip of the batch is back
+        self.assertEqual(self.cli("refresh", H, "--no-probe").returncode, 0)
+        db.describe(H, tags=["mine"], note="my own")
+        it = next(it for it in self.bin() if it["name"] == "VID0003.mov")
+        self.assertEqual(self.back(it["id"])["session"], H)
+        s = db.load(H)
+        self.assertEqual((s["place"], s["tags"], s["note"], len(s["videos"])), (None, ["mine"], "my own", 1))
+        named = next(it for it in self.bin() if it["name"] == "VID0004.mov")   # into a session the pilot names: made, and said too
+        self.assertEqual(self.back(named["id"], "--to", "2026-10-11-elsewhere")["session"], "2026-10-11-elsewhere")
+        s = db.load("2026-10-11-elsewhere")
+        self.assertEqual((s["place"], s["tags"], s["note"]), ("hall", ["indoor"], "lights off"))
+
+    def test_a_short_clip_brought_back_is_still_the_clip_that_came(self):
+        """A clip too short to keep has its fingerprint from when its batch took it (#135), and brought back from the
+        Bin it is that batch's clip: the same row, no second one, and housekeeping reads nothing again. A rebuilt one
+        too, whose original is the rebuild from then on: what is noted of it is the recording as it came."""
+        b = self.data / "inbox" / "blips"
+        b.mkdir(parents=True)
+        make_short_clip(b / "VID0001.mov", 3)
+        make_unfinished(b / "VID0002.mov", 1)
+        (b / "import.json").write_text(json.dumps({"date": "2026-10-11", "session": "blips"}))
+        (b / ".done").write_text("")
+        came = {("blips", n): fingerprints.of(b / n) for n in ("VID0001.mov", "VID0002.mov")}
+        r = self.cli("ingest", "blips")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = Db(self.root / "t.db")
+        self.addCleanup(db.c.close)
+        prints = lambda: {(r["batch"], r["source"]): r["fingerprint"] for r in db.c.execute("SELECT * FROM fingerprints")}
+        have = dict.fromkeys(came.values(), "have")
+        self.assertEqual((prints(), db.fingerprints(list(came.values()))), (came, have))
+        items = self.bin()
+        self.assertEqual(sorted(it["kind"] for it in items), ["short", "short"])
+        for it in items:
+            self.back(it["id"])
+        videos = db.load("2026-10-11-blips")["videos"]
+        self.assertEqual((len(videos), self.bin()), (2, []))
+        self.assertEqual((prints(), db.fingerprints(list(came.values()))), (came, have))
+        self.assertEqual(json.loads(self.cli("housekeeping").stdout)["fingerprints_noted"], 0)
+        self.assertEqual(prints(), came)
+        by_file = {file: source for source, file in db.batch_clips("blips").items()}
+        originals = {by_file[v["file"]]: fingerprints.of(self.data / v["original"]) for v in videos}
+        self.assertEqual(originals["VID0001.mov"], came[("blips", "VID0001.mov")])           # as it came
+        self.assertNotEqual(originals["VID0002.mov"], came[("blips", "VID0002.mov")])        # the rebuild: what came went with it
 
     def test_a_short_clip_that_fails_to_come_back_stays_in_the_bin(self):
         """The encode fails, the move of the encode into videos/, or the record once its files are in place: the clip

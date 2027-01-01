@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .. import ingest, share
-from ..ingest import trash
+from ..ingest import fingerprints, trash
 from ..sources import blackbox, video
 from ..store import edits, sessions, upkeep
 from ..config import DATA_DIR
@@ -130,6 +130,9 @@ def cmd_import_json(a):
 
 
 def cmd_session(a):
+    if (a.arg is None) != (a.action == "delete-session"):
+        sys.exit("acroscope: session delete-session <session> takes the session alone (delete <session> <clip> deletes one clip)"
+                 if a.action == "delete-session" else f"acroscope: session {a.action} <session> needs what it is about (see --help)")
     s = _session(a.session)
     if a.action == "rename":
         r = edits.rename_session(s, a.arg)
@@ -141,20 +144,42 @@ def cmd_session(a):
         r = edits.merge_sessions(s, a.arg)
     elif a.action == "delete":
         return out(edits.delete_clip(s, a.arg))
+    elif a.action == "delete-session":
+        d = sessions.load(s)
+        if not a.yes and (d["moments"] or d["matches"]):      # tagging and matching work: not thrown away in passing
+            n, m = len(d["moments"]), len(d["matches"])
+            sys.exit(f"acroscope: {s}: its {n} moment{'' if n == 1 else 's'} and {m} match{'' if m == 1 else 'es'} go with it "
+                     f"(the bin keeps them for {upkeep.TRASH_DAYS} days): add --yes")
+        return out(edits.delete_session(s))
     out({"session": r["session"], "videos": len(r["videos"]), "matches": len(r["matches"]), "moments": len(r["moments"])})
 
 
 def cmd_housekeeping(a):
+    """The night's steps, each by the name its result has, in this order. A step that fails is said (`failed`: its
+    name and why, and a line on stderr) and has no result; the steps after it still run, so no step takes the
+    backup down with it, and the run ends 1."""
     if sessions.remote():
         sys.exit("housekeeping runs on the server")
-    out({"originals_removed": ingest.cleanup_originals(log=lambda m: print(m, file=sys.stderr)),
-         "trash_emptied": upkeep.cleanup_trash(log=lambda m: print(m, file=sys.stderr)),
-         "bin_forgotten": trash.tidy(log=lambda m: print(m, file=sys.stderr)),     # the rows of what the trash let go
-         "shares_taken_down": share.cleanup_expired(log=lambda m: print(m, file=sys.stderr)),
-         "shares_refreshed": share.refresh_pages(log=lambda m: print(m, file=sys.stderr)),
-         "backup": str(upkeep.backup_db() or ""),
-         # after the backup: it reads what devices left behind, and whatever that does to it, the database was copied
-         "staged_dropped": ingest.drop.expire(log=lambda m: print(m, file=sys.stderr))})
+    say = lambda m: print(m, file=sys.stderr)
+    steps = {"fingerprints_noted": fingerprints.backfill,     # first: from the originals and the trash, before any of them goes
+             "originals_removed": lambda: ingest.cleanup_originals(log=say),
+             "trash_emptied": lambda: upkeep.cleanup_trash(log=say),
+             "bin_forgotten": lambda: trash.tidy(log=say),    # the rows of what the trash let go
+             "shares_taken_down": lambda: share.cleanup_expired(log=say),
+             "shares_refreshed": lambda: share.refresh_pages(log=say),
+             "backup": lambda: str(upkeep.backup_db() or ""),
+             # after the backup: it reads what devices left behind, and whatever that does to it, the database was copied
+             "staged_dropped": lambda: ingest.drop.expire(log=say)}
+    result, failed = {}, {}
+    for name, step in steps.items():
+        try:
+            result[name] = step()
+        except Exception as e:  # noqa: BLE001  (whatever it is: the next step is not this one's to stop)
+            failed[name] = f"{type(e).__name__}: {e}"
+            say(f"housekeeping: {name}: {failed[name]}")
+    out(result | ({"failed": failed} if failed else {}))
+    if failed:
+        sys.exit(1)
 
 
 def add(sp) -> None:
@@ -178,8 +203,10 @@ def add(sp) -> None:
     p.set_defaults(f=cmd_purge)
     p = sp.add_parser("import-json", help="one-off: import the pre-database videos/<session>/session.json files")
     p.add_argument("session", nargs="?"); p.set_defaults(f=cmd_import_json)
-    p = sp.add_parser("session", help="edit a session: rename <new>, date <YYYY-MM-DD>, move <clip> <to-session>, merge <into-session>, delete <clip> (into trash/ for 7 days)")
-    p.add_argument("action", choices=["rename", "date", "move", "merge", "delete"]); p.add_argument("session"); p.add_argument("arg")
-    p.add_argument("to", nargs="?", help="for move: the session the clip goes to"); p.set_defaults(f=cmd_session)
-    p = sp.add_parser("housekeeping", help="delete originals past their retention, drop what a device staged and never finished, back the database up into the data dir")
+    p = sp.add_parser("session", help="edit a session: rename <new>, date <YYYY-MM-DD>, move <clip> <to-session>, merge <into-session>, delete <clip> (into trash/ for 7 days), "
+                                      "delete-session (the session whole into trash/ for 7 days, no clip named; `bin restore` brings it back)")
+    p.add_argument("action", choices=["rename", "date", "move", "merge", "delete", "delete-session"]); p.add_argument("session"); p.add_argument("arg", nargs="?")
+    p.add_argument("to", nargs="?", help="for move: the session the clip goes to")
+    p.add_argument("--yes", action="store_true", help="for delete-session: also when the session has moments or matches"); p.set_defaults(f=cmd_session)
+    p = sp.add_parser("housekeeping", help="delete originals past their retention, drop what a device staged and never finished, note the fingerprints of clips held from before, back the database up into the data dir")
     p.set_defaults(f=cmd_housekeeping)

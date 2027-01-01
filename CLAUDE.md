@@ -12,7 +12,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `gh` on this machine is logged in as `joan-grazo`, so issues and PRs filed from here carry that account.
 - Package layout (#60), by the workflow's phases: `sources/` (the raw inputs, read: blackbox, video, the OSD reader,
   osdprofile, betaflight) and `store/` (db, remote, sessions: `store()`, the resolvers, the scan; edits, upkeep)
-  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt), `match/` (manual, pairing,
+  underneath; the phases `ingest/` (the batch in `__init__`; intake, encode, clock, recut, drop, trash: the Bin, repair: an unfinished DVR recording rebuilt, prepare: a staged file's work done before its commit, fingerprints: what tells a clip from every other), `match/` (manual, pairing,
   planner, automatch), `analyse/` (metrics, lanes, events; `tricks/` beside it), `review/` (moments), `share/`; the
   surfaces on top, `cli/` (a module of commands per phase, each with its parser lines in `add()`; the groups are named
   like the packages they serve, so in `cli/__init__` a name like `store` or `share` is the group) and `server/` (the
@@ -39,23 +39,39 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   local database, said on stderr); check with `acroscope --version` (it names the store) before anything that
   writes. joan's `~/gdrive/fpv` is Rudi's Drive folder: notes and gear docs only now (the flight-analysis session's
   `CLAUDE.md`, `app-handover.md`, `video-blackbox-index.md`); the clips and logs left it on 2026-10-10.
-- Ingest (`acroscope/ingest/`): the laptop drops a batch into `inbox/` (`cobra-import-inbox.sh` on Rudi's laptop,
-  via the `fpvpush` user, write-only), the server numbers, compresses, files, decodes and automatches it. The inbox
-  is hostile ground (the push user owns everything in a batch): keep the regular-file/plain-name rules in
+- Ingest (`acroscope/ingest/`): a batch reaches `inbox/` through the drop, or as a folder put there by hand on the
+  server (`.done` last); the server numbers, compresses, files, decodes and automatches it. A batch is read as
+  anyone's, a second wall behind the drop's own checks and the only one for a folder put there by hand: keep the
+  regular-file/plain-name rules in
   `ingest/intake.py` (`batch_entries`/`plain_name`/`_take`). A clip's file name is its id; its readable
   `<date>_NNN` name is a column; `sessions.resolve_clip`/`clip_path` take either, or the number. Never
   `video.resolve_video` in a command.
 - The drop (#75, `acroscope/ingest/drop.py`, routes `acroscope/server/drop.py`): the door a paired device (the
   companion app) uploads through, tus 1.0.0 plus a commit; `docs/drop.md` has the protocol and
   `tests/drop_client.py` the device's side. Its rules, each pinned in `tests/test_drop.py` or `tests/test_drop_api.py`:
-  every path under `/drop/` asks for the device's token first (401 otherwise; the rest of the API is as open as it was);
+  every path under `/drop/` asks for the device's token first (401 otherwise; never the server's own token, which the rest of the API asks for where it is set);
   a path with a `.` or `..` segment (in everything sent before the query, decoded: behind a `%2F`, a `;` or a `#` too) is a 404 on every route
   (`Handler._drop`), which is what keeps a proxy's
   login-free `/drop/*` rule from being a way to the API (the proxy matches the resolved path and forwards the written one);
   files are staged in `drop/<device>/<batch>/files/`, root's own and never inside `inbox/`; the commit is one rename
   with `.done` already written, onto nothing (a folder or a link by that name in the inbox refuses it); names go through
   `drop.batch_ok`/`name_ok`/`device_ok` before any path is built; a batch id is used once, since the app deletes its
-  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); a
+  copy when the server reports that id done; a device sees and retries only its own batches (`batches.device`); the
+  one thing it hears of a batch that is not its own is whether the server has a clip whose fingerprint it sends, or is
+  getting it (#135, `POST /drop/fingerprints`, `drop.known`: two lists and nothing else, so no batch, device, file or
+  session; `have` only for a clip that a batch which is done took in, or one held from before that no batch noted, so
+  nothing lets a card be freed of a clip ingest never took in; `arriving` for one staged whole or in a batch not done; the staging read before the
+  database, since a commit moves a clip from the first into the second); a clip's fingerprint is worked out by the
+  server from bytes that are its own (a staged clip once it is whole, the commit, ingest's take, housekeeping's
+  backfill; never one a device sent) by hashing two MiB of it, which reads the bytes and makes nothing of them, and
+  the row of a clip its batch took in is never taken out or written over, whatever becomes of the clip (a session
+  deleted whole and brought back among it, a commit under its batch's id too: `Db.set_fingerprints`), while what a
+  commit noted of a batch it never moved goes with the staging (`drop._forget_unmoved`); it is of the clip as it came, never of an encode (one prepared ahead neither) or of a rebuilt
+  recording, so a retry keeps what was noted of a clip an earlier run took (`note_fingerprint(over=False)`; a clip is in the
+  work folder's `taken/` only once it is noted, in `taking/` before), and it is
+  not `drop.file_stamp`, which tells a preparation which file on disk it is of without reading it; `ingest/fingerprints.py` and
+  the app's `Fingerprint.kt` are one function, changed together, and `tests/data/fingerprints.json` is the vectors
+  both sides' tests read; a
   body's end is known before any of it is read (a chunked one is refused, the connection ends); an answer carries the
   drop's own words, never the system's (an `OSError` names the server's paths: those go to the log; a batch's
   `error` from ingest is told without its folders, and the failure a retry answered (`retried`) and the commit's time (`committed_at`) not at all, `drop._public`).
@@ -63,7 +79,30 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   never through `/drop/`: the drop's own lookups (`_status`, `batches_of`) ask for `list_inbox(staged=False)`, which
   is also what keeps a commit from waiting on the lock it holds (`staged` takes `_meta`). One staged file is read for
   that row, the sidecar, for the session it plans (`_planned`: whole, 64 KiB at most, a name a folder can have). The
-  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. Tokens are
+  server's part runs in request threads (the copying is I/O); nothing there decodes or probes what arrived. What is
+  prepared before the commit (#112, `ingest/prepare.py`: a whole staged log's arms; a whole staged clip's look, encode
+  and clock) is made by a child from the background turn (`server.jobs.prepare_staged`), only reads the staged file,
+  lives under `prep/<device>/<batch>/<name>/` (`drop.prep`: a log's in the cache, a clip's in the data dir beside the
+  staging, each one rename from where it ends up) and is a cache: ingest decides what it decided before and takes
+  what was prepared only for the file with the same `drop.file_stamp` (inode, size, mtime) under the same name:
+  a log's arms into a slot of the arms cache that has no current index (`prepare.adopt`), a clip's look and encode when
+  they were made as they would be made now (`prepare.take`: the numbers in `prepare._made`, the OSD's
+  `osd.stamp`, `prepare.VERSION`, which goes up with any other change to what a clip comes out as). Ingest and the
+  preparation run the same two functions on a clip (`ingest._look`, `ingest._encoded`): a step added to a clip's
+  ingest goes into one of them, or the two paths part. What was prepared goes with its file, batch or device
+  (`terminate`, `expire`, `forget`, and ingest at the end of a batch that is done; one that failed keeps it for its
+  retry); `tests/test_prepare.py` and `tests/test_prepare_clips.py` pin it, the with-and-without sameness first (the
+  latter's last class with the real ffmpeg). Ingest records a log before it looks for its prepared arms, and nothing
+  about what was prepared may fail a batch (`process_batch`'s `ahead`); the child has `jobs.PREPARE_TIMEOUT`
+  (`PREPARE_CLIP_TIMEOUT` for a clip), is not started for a log over `jobs.PREPARE_MAX` and is stopped with the ffmpeg
+  it started (`jobs._run`), a preparation that
+  failed or was stopped is noted with the file and not tried again (`prepare.failed`), and nothing is prepared
+  without room (`prepare.room`: `ACROSCOPE_PREP_MIN_FREE` on the cache's disk for a log, the clip's own size spare on
+  the data's for a clip). A clip is prepared on a hard link of the preparation's own (the commit and ingest move
+  the other name), and the inbox's rules refuse a file with two links (`intake.batch_entries`, `_take`): so the work
+  folders a killed preparation left (the names with a dot before them) are cleared by a server that starts
+  (`jobs.first_start`) and by ingest before it looks at a batch's files (`prepare.settle`), and that order stays.
+  `ACROSCOPE_PREP_CLIPS=0` leaves the clips to ingest. Tokens are
   in the `devices` table as SHA-256 hashes: `db.add_device` returns the token once, nothing else may print or store it.
   `ACROSCOPE_DROP_URL` is the drop's own address when it has a host of its own: it goes into the pairing code, and a
   request that names it (in `Host`, `X-Forwarded-Host` or an absolute-form target; a host name by the name alone,
@@ -209,6 +248,40 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   with (`PK.base`), so what another tab stored meanwhile stays. The places list is on
   the configuration page's tags tab. `docs/picker.png` and `docs/picker-phone.png` are rendered on made-up sessions
   by the test browser, never from Rudi's own.
+- Who the server answers (#10 step 3, `acroscope/server/guard.py`, `docs/access.md`): every request comes in through
+  `Handler._door` (every `do_*` is that one function): an address that cannot be read is a 400 (`_misspelt`), then
+  the drop (`_drop`, its own door), then `_kept_out`, then the routes in `_get`, `_post`, `_delete`. A route goes into one of those three, never in front of
+  `_kept_out` and never into a `do_*` of its own. `_kept_out`, in this order: a body whose end cannot be told is a
+  400 (chunked, a length that is no number, two lengths, a header line the parser gave up on, `headers.defects`:
+  what a proxy and this server could read differently), and
+  so is a body on a GET or a HEAD (no route reads one; an answer given without the token must leave nothing on a
+  connection it keeps, or a proxy's next request on it, somebody else's, finishes what was left: such an answer
+  reads the whole body or ends the connection, `_refuse`);
+  a `Host` that is a name is a 403 on a server that listens on its own machine alone and has no token (DNS
+  rebinding; `srv.local`, set by `serve` from the address it bound, so a handler on a test's own
+  `ThreadingHTTPServer` has neither this rule nor the `open` note); a write another site's page sent is a 403,
+  token or not (`guard.foreign`: `Sec-Fetch-Site` where the browser gives it, else `Origin` against `Host` and
+  `X-Forwarded-Host`; neither header is no browser); `/login` is the page that asks; then the token
+  (`guard.carries`: `Authorization: Bearer`, or the cookie, which holds `guard.cookie_for(token)` and never the
+  token). Without the token only `/login`, the way there from `/` and `/config`, and `/drop/` answer anything.
+  After the route, `_door` reads and throws away a body the route did not read (`_body` says when it did), or ends
+  the connection: a route that reads a body another way than `_body` says so the same way (`_body_read`).
+  `_door` and `_kept_out` decide by `parts` alone, which is what the tests read; `RoutesReadTest` pins that.
+  Every page the server sends carries `Content-Security-Policy: frame-ancestors 'self'` (`OWN_FRAMES`: by content
+  type in `_file`, and in `_ask`), so no other origin's page shows it in a frame; the share preview is the
+  player's own frame, of its origin. A page sent another way than those two sends the header too (the test asks
+  every route). `/login` is the address of the page that asks for the token and no login: no accounts, no names.
+  Rules to keep, each pinned in `tests/test_guard.py` (the server) or `tests/test_guard_page.py` (a browser): the
+  token is never printed, logged (`Handler.log_message` takes it out of a request line), said back or read from an
+  address; every comparison with it goes through `guard._same`; the server takes it from its environment alone
+  (`config.TOKEN`), the CLI from the environment or `~/.config/acroscope/token` (`config.SERVER_TOKEN`, sent
+  unredirected by `Remote._open`); `serve` does not start with one under 16 characters, and starts with none while
+  saying what that means when other machines reach it (the hosted stack runs that way until its token is set). The
+  tests read the routes off the handler's source (what it compares `parts` with): a route written another way (a
+  table, `self.path`) needs that reading taught, and `RoutesReadTest` says so. A test's raw request to a server
+  child needs a `Host` that is an address or `localhost`. The suite runs with no `ACROSCOPE_TOKEN` in the
+  environment: a test's server child inherits it and would ask its clients for it; joan's CLI has its token in the
+  file.
 - Sharing (#57, `acroscope/share/`): `acroscope share <session> <moment>` renders `shares/<token>/` (a cut of the
   clip without sound or metadata, `static/share.html` filled with the stick samples and the text) and records it in
   the `shares` table; `unshare` takes one down, `shares` lists them, `housekeeping` removes expired bundles and
@@ -246,9 +319,32 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so read it with
   `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own CLAUDE.md.
 - A local server for trying things: `ACROSCOPE_DB=/tmp/x.db ACROSCOPE_URL= acroscope serve --port 8071`, then the CLI
-  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set. A local
+  against it with `ACROSCOPE_URL=http://127.0.0.1:8071`. `serve` refuses to run with a server URL set, and listens
+  on 127.0.0.1 unless `--host` says otherwise. A local
   server on joan has no clips unless you pull some (the `d4` recipe: `/video/<session>/<file>` for the clip,
   `/api/file?path=/cache/arms/<stem>/...` for the decoded arms, an empty file with the log's name in `blackbox/`).
+- Versions and releases (#10 step 3, `docs/releases.md`): the version is one line in `acroscope/__init__.py`
+  (`pyproject.toml` takes it from there; the release workflow reads it by the line's shape, so the shape stays:
+  `tests/test_version.py`). Main carries `X.Y.Z.devN`, which releases nothing. A plain `X.Y.Z` merged to main, newer
+  than every release, is released by `.github/workflows/release.yml` once `tests.yml` is green on that commit: the
+  image smoke-tested, built for amd64 and arm64 and pushed to ghcr.io, then the tag and the GitHub release in one
+  call, last (what decides is `.github/scripts/release-version.sh`, asked again before the push: a failed job can
+  be run again days later). **Never set a plain version unasked: that merge publishes.** The companion
+  app keeps its own number. A build's commit (`acroscope.COMMIT`): an image has the `COMMIT` file the Dockerfile's
+  first stage wrote beside the package (the build argument `GIT_SHA`, else the context's `.git`, which is why
+  `.dockerignore` must never name `.git`: the live stack builds from a clone with no arguments); a checkout reads
+  its own `.git` at import (`acroscope.commit_of`). `acroscope --version`, `GET /api/version` and the configuration
+  page's last line say both. CI (`tests.yml`, every PR and main): `.github/scripts/suite.py <part>`, three parts
+  side by side, in a container of the image's base with the Dockerfile's packages, as a user that is not root (the
+  runner's own ffmpeg is newer than the image's, and three ingest tests fail on 8.0), where a skipped test fails
+  the run unless the script lists it (`MAY_SKIP`: the real-data pins, and a test that needs a user namespace; a
+  test that skips for another reason gets its reason there, or the container what it needs); beside them
+  `_image-smoke.yml`, which builds the image three ways (the first through
+  `compose.yaml`, as the live stack does) and starts it from `compose.example.yaml` (the file for other people: it
+  pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it without
+  one and with one). joan has no Docker: a
+  change to the Dockerfile or to either compose file is tested by that workflow, on the PR. The homelab's
+  `compose.yaml` builds the repo and is the live stack's: it stays as it is.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
 
 ## Conventions
@@ -257,8 +353,9 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   examples, tests and issue text use neutral session and place names (the synthetic `2026-10-04-motor-jitter-testing`
   kind), not the parks around Rudi's house; the real-data pins, which name their real session, are the one exception.
 - **Docs**: `README.md` is the front page (what acroscope is, the day's path, how to run it, the map of `docs/`, the
-  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `player`
-  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`. A change in behaviour
+  code layout) and stays short. The reference is `docs/`, a page per area: `drop`, `ingest`, `bin`, `data`, `access`, `player`
+  (with the configuration page), `matching`, `osd-profiles`, `tricks`, `sharing`, `cli`, `api`, `releases`. A change
+  in behaviour
   changes its page in the same PR. A page is headings, lists and tables: a new fact is a sentence, a bullet or a row
   of its own under the heading it belongs to (a new heading when there is none), never one more clause on a sentence
   that is there (the README was one 600-line wall of those by 2026-12-05). A new command is a row in `docs/cli.md`,
@@ -290,6 +387,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   without `--write` (arms 14/15/17 at about +4.75/+20.25/+64.25); `metrics 2026-10-07 007 1:20 1:25 --loop` (-385 deg
   pitch); `automatch 2026-10-10 001` (15 arms, arm 1 at 7.9, arm 9 at 150.3, boot fit a = 0.9965; 8.0 and 0.9971 with the hand
   layouts).
+- A change to matching (`match/`, `osd.video_arms`, `blackbox.boots`) is replayed on the recorded clips before its
+  PR: `.venv/bin/python tests/match_replay.py run --against origin/main` (`docs/matching.md` has the tool). It runs the
+  checkout's automatch on recorded input, so it needs no deploy. The tape is joan's `~/.cache/acroscope-replay`: it
+  names real sessions, so a PR gets the counts and neutral names, never its lines. `record` after new flying days
+  (it only reads: the sessions, `arms --json`, `osd --json`; a reading the server no longer has cached is made
+  again there, in about half the clip's length; `--since <day>` for the recent days alone). The tape starts after the pixel reader and the decoder: for a change to those it
+  is stale until the server runs the change (`record --fresh`).
 - `transcode --replace` rewrites clips in the data dir (a second lossy generation); Rudi's call, never run it unasked.
   Clips before 2026-10-09 are still HEVC; proxies in the cache are fine.
 - Pure-Python work that takes seconds (decoding, the OSD reader, detection over many arms) must run in a child
@@ -299,7 +403,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - Conventions the metrics ship (`metrics.CONVENTIONS`) are the single place for sign/scaling facts. Keep them true.
 - The player and the configuration page are tested in a headless Chromium (`tests/test_player.py`,
   `tests/test_config_page.py`, Playwright): a server child on a scratch
-  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px), the layout measured, the
+  data dir, the page driven at a desktop size and at Rudi's phone's (412 x 927 CSS px, and on its side), the layout measured, the
   dialogs answered, touch gestures dispatched. One-time setup per machine, no root: `scripts/browser-setup.sh`
   (Playwright into `.venv` as the `e2e` extra, the browser into `~/.cache/ms-playwright`, the five libraries
   trixie lacks unpacked into `~/.cache/acroscope-browser`); without it the tests skip. A player change gets a test
@@ -326,8 +430,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   boot offset across cut static exactly. Legacy `cuts.json` sidecars next to older clips are not read.
 - An MCP server over the same store and metrics, for agents other than Claude Code.
 - The container runs as root (the dataset is root-owned); a non-root user is a to-do with the homelab side.
-- No authentication on the server itself: the SSO guards only the player's URL; the container port (the door the
-  CLI uses) answers every read and write to anything on the home network, by design. Path checks are the only
-  authorisation. The one exception is `/drop/`, which asks for a device token on every request; `POST /api/devices`,
-  which mints one, is as open as the rest. Who reaches it is in the homelab README; the plan for a token, a localhost default bind and an
-  origin check on writes is in the 2026-10-17 comment on #10.
+- The server's door is one shared token (`ACROSCOPE_TOKEN`, #10 step 3): no accounts, no limit on wrong tokens
+  (hence its length), no button to sign out, no https of its own. A server that other machines reach without a
+  token answers all of them, by its operator's choice, and warns; whether the hosted stack has one is a homelab
+  setting (its README). Path checks remain the only authorisation among those who are let in.

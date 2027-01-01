@@ -8,7 +8,7 @@ import argparse
 import sys
 
 from . import analyse, ingest, match, review, share, sources, store
-from .. import tricks
+from .. import COMMIT, __version__, tricks
 from ..sources import osd, osdprofile
 from ..store import sessions
 from ..config import CACHE_DIR, DATA_DIR, DB_PATH, SERVER_URL
@@ -60,13 +60,16 @@ def parser() -> argparse.ArgumentParser:
     class Version(argparse.Action):   # the store is opened only when asked: `--help` must not create a database
         def __call__(self, parser, ns, values, option_string=None):
             store = f"server {SERVER_URL}" if SERVER_URL else f"sqlite {DB_PATH}"      # named, not opened
-            print(f"acroscope (data {DATA_DIR}, cache {CACHE_DIR}, store {store})"); parser.exit()
+            build = f"{__version__}, commit {COMMIT[:7]}" if COMMIT else __version__
+            print(f"acroscope {build} (data {DATA_DIR}, cache {CACHE_DIR}, store {store})"); parser.exit()
     ap.add_argument("--version", action=Version, nargs=0)
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     for group in (store, sources, ingest, match, analyse, review, share):
         group.add(sp)
-    p = sp.add_parser("serve", help="run the player (http)"); p.add_argument("--host", default="0.0.0.0"); p.add_argument("--port", type=int, default=8070)
+    p = sp.add_parser("serve", help="run the player (http)"); p.add_argument("--port", type=int, default=8070)
+    p.add_argument("--host", default="127.0.0.1", help="the address to listen on: this machine alone unless said (0.0.0.0: every machine that reaches this one; "
+                                                       "set ACROSCOPE_TOKEN then)")
     p.add_argument("--no-warm", action="store_true", help="don't decode/probe everything in the background at start"); p.set_defaults(f=cmd_serve)
     return ap
 
@@ -74,14 +77,15 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None):
     a = parser().parse_args(argv)
     args = list(sys.argv[1:] if argv is None else argv)
-    if a.cmd in PROXIED and sessions.remote() and not (a.cmd == "tricks" and a.what in ("export", "import")) \
-            and not (a.cmd == "osd-profile" and a.what != "read"):     # a profile is made from a local file; only reading needs the clips
-        return _proxy(args)
+    proxied = a.cmd in PROXIED and sessions.remote() and not (a.cmd == "tricks" and a.what in ("export", "import")) \
+        and not (a.cmd == "osd-profile" and a.what != "read")          # a profile is made from a local file; only reading needs the clips
     if not sessions.remote() and tricks.LAYER_SOURCE is None:          # the local database's layer for every command that detects
         tricks.LAYER_SOURCE = _layer_from_store
     if not sessions.remote() and osd.PROFILE_SOURCE is None:           # and its OSD profiles for every command that reads the OSD
         osd.PROFILE_SOURCE = _profiles_from_store
     try:
+        if proxied:
+            return _proxy(args)
         a.f(a)
     except (FileNotFoundError, ValueError, RemoteError) as e:   # a name that is not there, a refused edit: one line
         print(f"acroscope: {e}", file=sys.stderr)

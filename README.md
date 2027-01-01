@@ -29,8 +29,8 @@ numbers.*
 
 ## From the field to the server
 
-A flying day comes in as a batch: from the phone through the drop, or from the laptop's import script straight into
-`inbox/`. Ingest files it, and the bin holds what was deleted or set aside on the way.
+A flying day comes in as a batch: from the phone, through the drop, into `inbox/`. Ingest files it, and the bin
+holds what was deleted or set aside on the way.
 
 1. **[The companion app](android/README.md)** (Android) collects the DVR clips from the goggles' card and the
    blackbox log (off the quad over USB, or a saved file) out in the field, keeps them on the phone, and hands them
@@ -41,19 +41,49 @@ A flying day comes in as a batch: from the phone through the drop, or from the l
    numbered and compressed with the no-signal stretches cut, an unfinished recording rebuilt, a mis-stamped clock
    re-timed, each clip matched to its arms.
 4. **[The Bin](docs/bin.md)** is every clip in `trash/`: deleted, too short to keep, or unreadable. A deleted or a
-   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90.
+   too-short one waits there 7 days, to be played or brought back; an unreadable one is kept 90. A session deleted
+   whole waits there too, and comes back with its logs, matches and moments.
 
 ## Run it
 
+With Docker and its compose plugin, in a folder of its own:
+
 ```
+mkdir acroscope && cd acroscope
+curl -fsSL https://raw.githubusercontent.com/szrudi/acroscope/main/compose.example.yaml -o compose.yaml
+docker compose up -d
+```
+
+The player is then on `http://127.0.0.1:8070/`, in Chrome, and no other machine reaches it. Updates, settings and
+opening it to a phone: [Running a released version](docs/releases.md#running-a-released-version).
+
+**The first clips go in by hand**, as a folder in `data/inbox/`, `.done` last:
+
+```
+sudo mkdir -p data/inbox/first-day
+sudo cp /path/to/the/card/VID*.mov /path/to/the/log.bbl data/inbox/first-day/
+echo '{"date": "2026-10-04", "place": "park"}' | sudo tee data/inbox/first-day/import.json
+sudo touch data/inbox/first-day/.done
+```
+
+- **`sudo`** because the container made `data/`, as root. Docker Desktop needs none.
+- **`import.json`** says the day flown and the place. Without it the clips get the day of the folder itself, in a
+  session named `<date>-unsorted`.
+- **The inbox tab** shows the batch within half a minute, and the session follows clip by clip.
+- **More about it**, and what to do when a batch fails: [By hand](docs/ingest.md#by-hand).
+
+### From a checkout
+
+```
+git clone https://github.com/szrudi/acroscope.git && cd acroscope
 python3 -m venv .venv
 .venv/bin/pip install orangebox        # ends with an error, installed anyway (see below)
 .venv/bin/pip install -e .
 ACROSCOPE_DATA=/path/to/data .venv/bin/acroscope serve
 ```
 
-It needs Python 3.11 or newer, and ffmpeg and ffprobe on the PATH. The player is then on `http://<host>:8070/`, in
-Chrome.
+It needs Python 3.11 or newer, and ffmpeg and ffprobe on the PATH. The player is then on `http://127.0.0.1:8070/`,
+in Chrome.
 
 - **The data dir** holds the clips, the logs and what arrives; the database and the cache have places of their own.
   [Data layout](docs/data.md) has the folders and every setting.
@@ -64,8 +94,13 @@ Chrome.
 - **The CLI** on the server's machine opens the database itself. On another machine, `ACROSCOPE_URL=http://<server>:8070`
   makes it a client of the server: `acroscope sessions`, `acroscope events 10-07 007` (sessions and clips accept
   unique fragments).
-- **There is no login.** The server has no authentication of its own (only the drop asks for a device's token), and
-  `serve` listens on every interface: run it on a network you trust, or behind a reverse proxy with a login.
+- **`serve` listens on its own machine alone**, and asks for nothing there.
+- **For other machines** (a phone, a CLI elsewhere), give the server a token and open it. Make one with
+  `openssl rand -hex 32` and keep it, then start the server with it on one line:
+  `ACROSCOPE_TOKEN=<the token> acroscope serve --host 0.0.0.0`. The browser asks for the token once, the CLI
+  sends it, a paired phone needs none: [Who the server answers](docs/access.md).
+- **The token is one, shared by everybody who uses the server.** There are no accounts and nobody logs in.
+- **Opened without a token** it answers whoever reaches it, and says so at its start.
 - **`pip install orangebox` ends with an error** from orangebox 0.5.0's wheel ("Invalid script entry point:
   bb2csv"). The package is installed anyway, which is why it goes first: `pip install -e .` alone stops at that
   error on a new venv, before acroscope is installed. The Dockerfile does the same and checks the import.
@@ -79,13 +114,15 @@ Chrome.
 | [Ingest](docs/ingest.md) | What happens to a batch, step by step: short, unfinished and unreadable clips, compression, a wrong clock, failures and retries, the batch's record. |
 | [The Bin](docs/bin.md) | What is in the trash and for how long, and how a clip comes back. |
 | [Data layout](docs/data.md) | The data dir, the database, the cache, a CLI on another machine, the settings. |
+| [Who the server answers](docs/access.md) | Where it listens, the token, in a browser and from the CLI, another site's page, a reverse proxy in front. |
 | [The player and the configuration page](docs/player.md) | The screen, the keys, the tabs; the configuration page's six tabs. |
-| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand. |
+| [Matching clips to arms](docs/matching.md) | Automatch from the OSD's timers, what bounds it, matching by hand, replaying a change on recorded clips. |
 | [OSD profiles](docs/osd-profiles.md) | A layout from a Betaflight dump, a font and a grid. |
 | [Tricks](docs/tricks.md) | The trick engine, the tricks file, your own layer over it, the commands to tune with. |
 | [Sharing a trick](docs/sharing.md) | A moment on a secret link: the bundle, the panel, where it is served, how private it is. |
 | [CLI](docs/cli.md) | Every command, and the units and conventions of the log. |
 | [API](docs/api.md) | Every route. |
+| [Versions and releases](docs/releases.md) | What the numbers mean, which build is running, running a released image, how a release is made. |
 
 ## Code layout
 
@@ -103,7 +140,8 @@ acroscope/
   ingest/    1. a batch from inbox/ to numbered clips and attached logs: intake (the inbox's
              rules), encode (the static cut), clock (re-timing), recut; drop (a device's batch
              staged and handed to the inbox); trash (the Bin: what is in trash/, and bringing a
-             clip back)
+             clip back); repair (an unfinished recording rebuilt); prepare (a staged log decoded
+             before its batch's commit)
   match/     2. which arm is in which clip: pairing, planner (the session in one alignment),
              automatch, manual
   analyse/   3. what happened in an arm: metrics, lanes (the player's strip and sticks), events;
@@ -127,6 +165,9 @@ batch, the drop as a device uses it, the aligner, the real-data pins through a s
 
 The player's end-to-end tests run in a headless Chromium and skip until `scripts/browser-setup.sh` has run once
 (Playwright as the `e2e` extra, the browser and the libraries it needs under `~/.cache`, no root).
+
+Every pull request runs the suite on GitHub, with the browser, and builds and starts the image
+([The workflows](docs/releases.md#the-workflows)).
 
 ## Deployment
 

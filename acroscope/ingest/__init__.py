@@ -1,10 +1,11 @@
-"""Ingest: batches the laptop drops into inbox/ become numbered, compressed clips and attached logs.
+"""Ingest: batches in inbox/ become numbered, compressed clips and attached logs.
 
-A batch is `inbox/<batch>/` with the Cobra's `VID*.mov` as they came off the card, any `*.bbl` the laptop pulled
-off a quad, an optional `import.json` sidecar ({date, place, tags, note, session, imported_at, host}, every field
-optional: the place, the tags and the note are the session's, `session` is a name from before places) and a
-`.done` marker written last. `.done` may carry a manifest ({"files": {name: size}}); when it does, the sizes are
-checked before anything is touched, so a transfer cut short is never consumed.
+A batch is `inbox/<batch>/`: what the drop committed for a device, or a folder put there by hand. It holds the
+Cobra's `VID*.mov` as they came off the card, any `*.bbl` off a quad, an optional `import.json` sidecar ({date,
+place, tags, note, session, imported_at, host}, every field optional: the place, the tags and the note are the
+session's, `session` is a name from before places) and a `.done` marker written last. `.done` may carry a manifest
+({"files": {name: size}}); when it does, the sizes are checked before anything is touched, so a copy cut short is
+never consumed.
 
 Per batch: the date (sidecar, else the import time, else the batch's time) and the session (`batch_plan`: the day's
 session at the sidecar's place, a new one keyed by the date and an id; for a name alone "<date>-<name>", and
@@ -15,31 +16,42 @@ re-timed when its OSD clock runs off its own (fix_clock), and kept for
 ORIGINAL_DAYS after that. The logs go first: moved to blackbox/ and attached before the first clip, their arms decoded
 beside the encodes, so a clip that fails does not keep them out. (A log is taken to root's side of the batch,
 linked into blackbox/ under the name it gets there, recorded, and then let go of on root's side: a run that stops
-on one leaves it where the retry finds it, and a row never names a log that is not there.) With a log in the
-session, each clip is automatched
+on one leaves it where the retry finds it, and a row never names a log that is not there. A file of a batch from the
+drop may have been prepared while the batch was still arriving, a log decoded, a clip looked at, compressed and its
+clock set right: that is taken instead of doing it again, see prepare.) With a log in the session, each clip is
+automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
-log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
+log that came after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
 what it matched and how it ended (the child's own words go to the same log); a whole run that fails puts back the
 early matches of a clip it left with none, and the batch's result says it failed (`automatch`: the exit).
+
+Each clip's fingerprint (`fingerprints`: what the companion app tells a recording by on the card) is noted as the clip
+is taken, from the bytes as they came, so the drop can say which clips the server has (#135). Of the file that came,
+whatever was prepared of it: never of its encode or a rebuild.
 
 A clip under SHORT_CLIP seconds goes into trash/<today>/<session>/short/ instead, unnumbered. One ffprobe cannot read
 is rebuilt when it is a recording that never finished (the goggles lost power: its frames but no index, `repair`),
 its original the file as it came; one that cannot be rebuilt goes into trash/<today>/<session>/broken/ with what
 ffprobe said (kept upkeep.BROKEN_DAYS), and the rest of the batch goes on. A failure that a later try may not meet
-(the disk, the encoder, ffprobe killed) still fails the batch. The batch row in the
+(the disk, the encoder, an ffprobe that did not get to look: killed, never started, the server's memory or disk in
+its words) still fails the batch, and a clip it could not look at waits on root's side for the next try: in doubt
+whether a failure is the clip's or the server's, nothing is set aside and nothing is said to be held. So the word
+that sets a clip aside, unreadable or too short, is checked first: the file read whole, and looked at twice. The batch row in the
 database carries the status, the progress and any error; a failed batch stays in inbox/ for a retry. Everything
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
 
-The inbox is hostile ground: the push user owns everything in a batch dir (names, modes, links, the manifest) and
-this runs as root. So: only regular files with one link and a plain basename count, symlinks and directories fail
-the batch, the marker and the sidecar are opened without following links, a file is looked at again once it sits
-in a root-owned dir (the push user cannot reach it there), and what is filed is owned by root.
+A batch is read as anyone's, whoever put it there (names, modes, links, the manifest): this runs as root, the
+drop's own checks are a first wall for a device's batch and not the only one, and a folder put there by hand has
+none before this. Only regular files with one link and a plain basename count, symlinks and directories fail the
+batch, the marker and the sidecar are opened without following links, a file is looked at again once it sits in a
+root-owned dir (where nothing swaps it any more), and what is filed is owned by root.
 """
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -48,7 +60,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock, drop, encode, intake, repair
+from . import clock, drop, encode, fingerprints, intake, prepare, repair
 from ..sources import blackbox, osd, video
 from ..store import db as dbmod, sessions
 from ..config import BLACKBOX_DIR, DATA_DIR, VIDEOS_DIR
@@ -61,6 +73,11 @@ ORIGINAL_DAYS = 90         # an original is kept this long after its compressed 
                            # October's into January, past December's dev time)
 SHORT_CLIP = 8.5           # seconds (Rudi's number): a clip shorter than this is the DVR started and stopped on the
                            # ground; it goes into trash/ unnumbered instead of being compressed (the trash keeps it its days)
+
+
+# what a batch's error says of a clip ffprobe did not get to look at, after ffprobe's own words (_look)
+NOT_LOOKED_AT = ("the server could not look at it, which says nothing of the clip: it is kept, and the next try looks again "
+                 "(a clip that every try ends on like this may be damaged after all)")
 
 
 def now() -> datetime:
@@ -102,7 +119,8 @@ def list_inbox(staged: bool = True) -> list[dict]:
                 here[u["id"]].update(r)
         if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
             out.append(u)
-    # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
+    # by id, whatever their state: the order they came in, since a device's id begins with its batch's time; a folder
+    # put there by hand is in its place when it was named so (the player shows the list newest first;
     # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
     # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them:
     # it was added last, and the sort keeps what is equal in its order.
@@ -152,11 +170,19 @@ def new_id() -> str:
 
 # ---- a batch -----------------------------------------------------------------------------------------------------
 
+DECODE_LIMIT = 15 * 60     # seconds the decode of one log may take. A real one is done in about a minute: 15 MB, as
+                           # much as the quads' flash holds, took 56 s on a busy machine. A log of very many tiny
+                           # segments takes days, and the batch, with every batch behind it, waits for its decode
+
+
 def _cli(*args: str) -> int:
     """A CLI command in a child (the decode, automatch): its exit. What it says on stderr goes where ingest's own
-    lines go, the server's log: an automatch that fails, or leaves a clip for a hand match, says why there."""
+    lines go, the server's log: an automatch that fails, or leaves a clip for a hand match, says why there. The
+    decode of a log (`arms`) has DECODE_LIMIT seconds: past them the child is stopped, and subprocess.TimeoutExpired
+    says so."""
     env = dict(os.environ, ACROSCOPE_URL="")
-    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL).returncode
+    return subprocess.run([sys.executable, "-m", "acroscope.cli", *args], env=env, stdout=subprocess.DEVNULL,
+                          timeout=DECODE_LIMIT if args[0] == "arms" else None).returncode
 
 
 def _automatch(batch: str, session: str, clips: list[str], db, log) -> int:
@@ -184,10 +210,25 @@ def _unique(dst: Path) -> Path:
 
 
 def _decode(logs: list[str]) -> None:
-    """The arms of each log, decoded in a child unless the cache has them."""
+    """The arms of each log, decoded in a child unless the cache has them. A decode stopped at its limit leaves the
+    log with an index that says so and has no arms (blackbox.stop_decode): the batch goes on, and automatch, which
+    decodes what the cache lacks, does not start the same decode again."""
     for b in logs:
         if blackbox.index_bbl(b, cached_only=True) is None:
-            _cli("arms", b)
+            try:
+                _cli("arms", b)
+            except subprocess.TimeoutExpired:
+                blackbox.stop_decode(b, DECODE_LIMIT)
+
+
+def _say_stopped(batch: str, logs: list[str], log) -> None:
+    """A line in the batch's log for each of its logs whose decode was stopped: what happened, what it means, and
+    the command that decodes it by hand."""
+    for b in logs:
+        after = blackbox.stopped(b)
+        if after:
+            log(f"{batch}: {b}: its decode took longer than {f'{after // 60} min' if after >= 60 else f'{after} s'} and was stopped. "
+                f"The log is kept, with no arms: nothing is matched to it. `acroscope arms {shlex.quote(b)} --force` decodes it by hand.")
 
 
 def _matches_of(s: dict, clip: str) -> list:
@@ -205,7 +246,7 @@ def _place(taken: Path, part: Path, dst: Path, orig: Path) -> None:
 
 def _tidy(work: Path) -> None:
     """The batch's work dir goes once nothing is left in it."""
-    for sub in (work / "out", work / "repaired", work / "taken", work / "logs", work):
+    for sub in (work / "out", work / "repaired", work / "taking", work / "taken", work / "logs", work):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
 
@@ -268,16 +309,29 @@ def process_batch(batch: str, log=print) -> dict:
         raise FileNotFoundError(f"inbox/{batch}: no such batch")
     work = ORIGINALS_DIR / ".ingest" / intake.plain_name(batch)                  # root's side of the batch, until each file is in place
     db.run_batch(batch, now().isoformat())
+    device = (db.batch(batch) or {}).get("device")                       # a batch from the drop: files of it may be prepared already
+
+    def ahead(step, *args):
+        """What was prepared is a cache: whatever goes wrong with it is said, and the batch goes on as without it."""
+        try:
+            return step(device, batch, *args)
+        except Exception as e:  # noqa: BLE001
+            log(f"{batch}: what was prepared is left aside: {type(e).__name__}: {e}")
     try:
+        if device:
+            ahead(prepare.settle)                                        # before any look at the batch's files: see there
         man, sc = intake.manifest(d), intake.sidecar(d)
         staged = {f.name: f for f in intake.batch_entries(work / "taken")} if (work / "taken").is_dir() else {}
+        # the clips a run before this one took and stopped on before it had noted their fingerprints
+        taking = {f.name: f for f in intake.batch_entries(work / "taking")} if (work / "taking").is_dir() else {}
         held = _held(work / "logs")
         done_clips = db.batch_clips(batch)                               # {source name: file} from an earlier attempt
-        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(held))
+        intake.check_sizes(d, man, set(done_clips) | set(staged) | set(taking) | set(held))
         plan = batch_plan(db, d, sc)
-        session = db.file_batch(batch, plan["session"], plan["place"])
+        says = {k: plan[k] for k in ("place", "tags", "note", "made", "day")}
+        session = db.file_batch(batch, plan["session"], plan["place"], says)     # its words kept: the sidecar goes with the batch
         date = session[:10]                                              # a session's name begins with its date
-        said = {"batch": batch, **{k: plan[k] for k in ("place", "tags", "note", "made", "day")}}     # what it says of its session, once
+        said = {"batch": batch, **says}                                  # what it says of its session, once
 
         def at() -> None:
             """The session as it is called by now: a rename or a merge while the batch is taken takes the batch along."""
@@ -298,7 +352,6 @@ def process_batch(batch: str, log=print) -> dict:
         # the logs before the clips: their arms are there from the start, and a clip that fails does not keep them out
         BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
         attached = list(dict.fromkeys(f for s, f in done_clips.items() if s.lower().endswith(".bbl")))   # an earlier attempt took these, each once
-
         logged = dict(done_clips)                                        # the batch's record, kept up as this run adds to it
 
         def keep(name: str, f: Path) -> None:
@@ -321,9 +374,12 @@ def process_batch(batch: str, log=print) -> dict:
             f.unlink()
             if kept not in attached:
                 attached.append(kept)
+            # after the log's record, and its name here let go: nothing about what was prepared costs a batch its log
+            if device and ahead(prepare.adopt, name, BLACKBOX_DIR / kept):
+                log(f"{batch}: {kept}: decoded ahead")
         for name, f in held.items():                 # what a run before this one stopped on, first
             keep(name, f)
-        for f in logs:                               # one at a time, each out of the push user's reach first: a log that
+        for f in logs:                               # one at a time, each onto root's side first: a log that
             keep(f.name, intake._take(f, work / "logs" / f.name))        # is refused leaves the ones before it in
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
@@ -339,21 +395,38 @@ def process_batch(batch: str, log=print) -> dict:
         for half in ("out", "repaired"):                                 # half an encode or a rebuild from a run that died
             shutil.rmtree(work / half, ignore_errors=True)
         (work / "out").mkdir(parents=True)
-        todo = sorted((inbox | set(staged)) - set(done_clips))
+        todo = sorted((inbox | set(staged) | set(taking)) - set(done_clips))
         names = next_numbers(date, len(todo))     # a short clip takes none: the numbers left over are the last ones
         imported = []
         early = {}                       # clip -> its matches as its early automatch left them
         for i, source in enumerate(todo):
             src = d / source
             at()
-            # out of the push user's reach first (a new push of a staged clip replaces the staged copy)
-            taken = intake._take(src, work / "taken" / source) if source in inbox else staged[source]
-            kept = _triage(batch, source, taken, session, work, db, log)
+            # onto root's side first (a new copy of a staged clip in the inbox replaces the staged copy), and in two
+            # steps: into taking/, and on into taken/ once its fingerprint is noted
+            fresh = intake._take(src, work / "taking" / source) if source in inbox else taking.get(source)
+            # what tells this recording from every other (#135), from the bytes as they came and before anything is
+            # made of them: noted now, so the clip is known to be on the server while it is compressed. Over what is
+            # noted under its name (another copy this one was put over), and a run that stops before this note
+            # leaves the clip in taking/, where the retry notes it over as well. A clip in taken/ is noted, and
+            # keeps what is noted of it: the rebuild of a recording that never finished may lie under its name by
+            # now (_triage, on a short one's way to the trash)
+            if fresh:
+                db.note_fingerprint(batch, source, fingerprints.of(fresh))
+                taken = work / "taken" / source
+                taken.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(fresh, taken)
+            else:
+                taken = staged[source]
+                db.note_fingerprint(batch, source, fingerprints.of(taken), over=False)
+            # what was made of this very file while its batch was arriving: the look at it, and its encode moved in here
+            ready = ahead(prepare.take, source, taken, work / "out") if device else None
+            kept = _triage(batch, source, taken, session, work, db, log, ready)
             if kept is None:
                 continue
             use, fixed = kept                                            # the file to compress: a rebuilt one, or the one that came
             cid, name = new_id(), names.pop(0)
-            prog = {"clip": name, "source": source, "step": "compress", "done": i, "total": len(todo), "pct": 0}
+            prog = {"clip": name, "source": source, "step": "prepared" if ready else "compress", "done": i, "total": len(todo), "pct": None if ready else 0}
             db.set_batch(batch, progress=prog)
             log(f"{batch}: {source} -> {session}/{cid}.mp4 ({name})")
             part = work / "out" / f"{cid}.mp4"                           # not under videos/ until whole: the scan would take it
@@ -361,13 +434,12 @@ def process_batch(batch: str, log=print) -> dict:
             def pct(x, prog=prog):
                 prog["pct"] = round(x * 100)
                 db.set_batch(batch, progress=prog)
-            try:
-                res = encode.compress(use, part, pct)
-                # the clock on the encode, before the clip is recorded: a crash here is redone by the retry
+
+            def clocking(prog=prog):
                 tick = {**prog, "step": "clock", "pct": 0}       # the step's own count: reading the OSD takes minutes
                 db.set_batch(batch, progress=tick)
 
-                def read(x, tick=tick):
+                def read(x):
                     at = round(x * 100)
                     if at != tick["pct"]:
                         tick["pct"] = at
@@ -375,22 +447,30 @@ def process_batch(batch: str, log=print) -> dict:
                             db.set_batch(batch, progress=tick)
                         except Exception:  # noqa: BLE001  (a database locked past its timeout: the next write tries again)
                             pass
-                k = clock.fix_clock(part, res["kept"], lambda m: log(f"{batch}: {m}"), read)
-                k = None if k in (None, 1.0) else k
-                duration = video.probe(part)["duration"] if k else res["duration"]
+                return read
+            try:
+                if ready:
+                    os.rename(ready["clip"], part)
+                    made = ready
+                    log(f"{batch}: {name}: prepared ahead")
+                    if made["timescale"]:       # what the clock step said when it was prepared, said here: this is the batch's log
+                        log(f"{batch}: {clock.retimed(part.name, made['timescale'], made['encoded'])}")
+                else:
+                    made = _encoded(use, part, lambda m: log(f"{batch}: {m}"), pct, clocking)
+                k = made["timescale"]
                 if os.geteuid() == 0:
                     os.chown(part, 0, 0)
                 at()                                                     # the encode took minutes
                 db.record_ingested(
-                    batch, source, session, part.name, name, duration, res["codec"], repair=fixed, said=said, cuts=res["kept"], timescale=k,
+                    batch, source, session, part.name, name, made["duration"], made["codec"], repair=fixed, said=said, cuts=made["kept"], timescale=k,
                     original=str((ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}").relative_to(DATA_DIR)),
-                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if res["verified"] else None)
+                    original_until=(now() + timedelta(days=ORIGINAL_DAYS)).isoformat() if made["verified"] else None)
             except Exception:
                 part.unlink(missing_ok=True)
                 if use != taken:
                     use.unlink(missing_ok=True)
                 if not os.path.lexists(src):
-                    os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
+                    os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy put over it)
                 raise
             at()                                                         # its record goes along with a rename: so do its files
             orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / part.name
@@ -399,9 +479,10 @@ def process_batch(batch: str, log=print) -> dict:
             if use != taken:
                 use.unlink(missing_ok=True)
             if not k:
-                osd.carry_reading(part, dst)        # the reading was taken on the encode: automatch reuses it there
-            if not res["verified"]:
-                log(f"{batch}: {name}: compressed clip is {res['duration']} s, kept stretches add up to {sum(e - s for s, e in res['kept']):.1f} s: original kept")
+                # the reading was taken on the encode (ahead: where it was made): automatch reuses it there
+                osd.carry_reading(ready["read"] if ready else part, dst)
+            if not made["verified"]:
+                log(f"{batch}: {name}: compressed clip is {made['encoded']} s, kept stretches add up to {sum(e - s for s, e in made['kept']):.1f} s: original kept")
             imported.append(dst.name)
             # its arms to see while the next clip compresses: the clip alone, bounded by the matches before it
             if db.load(session)["blackbox"]:
@@ -411,6 +492,7 @@ def process_batch(batch: str, log=print) -> dict:
                 early[dst.name] = _matches_of(db.load(session), dst.name)
         _tidy(work)
         decode.join()
+        _say_stopped(batch, attached, log)
         at()
         # this batch's clips, and with a log: every clip of the session without a match yet (the log may come in a
         # batch of its own after its clips, as on 2026-10-14; a clip already matched keeps its matches)
@@ -437,16 +519,18 @@ def process_batch(batch: str, log=print) -> dict:
                 if back:
                     names = {v["file"]: v.get("name") or v["file"] for v in after["videos"]}
                     log(f"{batch}: the early matches put back: {', '.join(names.get(c, c) for c in back)}")
-        for f in intake.batch_entries(d):
-            if f.name.startswith(".") or f.name == "import.json":
-                f.unlink()
-        if not any(d.iterdir()):
-            d.rmdir()
         # what the batch brought, over every run, as the record reads it: a retry with nothing left to do still names the clips
         result = db.batch(batch)["result"] or {"clips": [], "logs": []}
         if rc:                               # the batch says its automatch failed (the log has the child's own words)
             result["automatch"] = f"exit {rc}"
+        if device:
+            ahead(prepare.clear)             # taken or not: nothing looks for it any more (a batch that failed keeps it for its retry)
+        # done is said while the batch's folder and its marker are still in the inbox: a write that fails here leaves
+        # what a run looks for (pending), and the retry of the failed batch finds one with nothing left to take and
+        # says it then. The other way round, a batch that had let go of its folder and then failed to say done was
+        # taken up by no run again: pending for good, its clips on their way for good
         db.set_batch(batch, status="done", finished_at=now().isoformat(), progress=None, result=result)
+        _let_go(d, batch, log)
         return {"batch": batch, "session": session, "clips": imported, "logs": attached, "short": result.get("short", [])}
     except Exception as e:  # noqa: BLE001
         _tidy(work)
@@ -454,24 +538,109 @@ def process_batch(batch: str, log=print) -> dict:
         raise
 
 
-def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, log) -> tuple[Path, str | None] | None:
+def _let_go(d: Path, batch: str, log) -> None:
+    """A done batch's marker and sidecar out of the inbox, and its folder when nothing else is in it. The batch is
+    done by now, so whatever keeps this from happening is said and changes nothing: a done batch whose folder stays
+    is taken up by no run (pending), and its id stays taken."""
+    try:
+        for f in intake.batch_entries(d):
+            if f.name.startswith(".") or f.name == "import.json":
+                f.unlink()
+        if not any(d.iterdir()):
+            d.rmdir()
+    except Exception as e:  # noqa: BLE001  (the disk, something in the folder that is no plain file: none undoes a done batch)
+        log(f"{batch}: done; its folder in the inbox could not be cleared ({type(e).__name__}: {e})")
+
+
+def _look(clip: Path, source: str, rebuilt: Path) -> dict:
+    """What a clip is, by ffprobe: {length, repair: None}; one it cannot read, rebuilt into `rebuilt` when it is a
+    recording that never finished: {length, repair: how}; one that cannot be: {error: what ffprobe said and why
+    not}. Nothing but `rebuilt` is written. A failure a later try may not meet (ffprobe or the rebuild's ffmpeg
+    killed or never started, the server's memory, its disk: video.no_word_on_the_file) is raised, as it is no word
+    on the clip (_not_looked_at)."""
+    try:
+        try:
+            return {"length": video.probe(clip)["duration"], "repair": None}
+        except video.Unreadable as e:
+            e.stderr = (e.stderr or "").replace(str(clip), source)    # by the clip's own name, never the server's folders,
+            said = str(e)                                             # before its lines are cut to length
+            try:
+                r = repair.rebuild(clip, rebuilt)
+            except repair.NotRepairable as why:
+                return {"error": f"{said} ({why})"}
+            return {"length": r["duration"], "repair": repair.said(r)}
+    except video.Failed as e:
+        raise _not_looked_at(e, source, (e.stderr or "").replace(str(rebuilt), source).replace(str(clip), source))
+
+
+def _not_looked_at(e: video.Failed, source: str, said: str) -> video.Failed:
+    """`e` as a batch's error says it: what it means for the clip first, by the clip's name, and after it the last of
+    the tool's own words. In that order because a device is told the start of a long error only (drop._public)."""
+    e.stderr = "\n".join([f"{source}: {NOT_LOOKED_AT}", *[x for x in said.splitlines() if x.strip()][-2:]])
+    return e
+
+
+def _sure(clip: Path, source: str, rebuilt: Path, first: dict) -> dict:
+    """The check of a look that would set a clip aside, as unreadable or as too short: the look again, when it holds.
+
+    ffprobe names the server's trouble only when its first read fails. A read that fails later comes out as words on
+    the data, or as an answer with a wrong length, and a good clip would go into the trash on that, its batch done.
+    So before that is done the server reads the file whole itself: a disk that does not give the bytes says so
+    there. And it looks a second time, asking ffprobe anew: a failure that passed gives another word then. Either
+    is no word on the clip, and raised like one (_look). What the first look left for a later one to read is
+    dropped before anything else, so that no try after this one starts from it."""
+    video.forget(clip)
+    try:
+        with open(clip, "rb") as f:
+            while f.read(1 << 20):
+                pass
+    except OSError as e:
+        why = f"{source}: {os.strerror(e.errno) if e.errno else type(e).__name__}, as the server read the file whole"
+        raise _not_looked_at(video.Failed(0, "the server's read"), source, why) from None
+    second = _look(clip, source, rebuilt)
+    if _word(second) != _word(first):
+        why = f"{source}: two looks at it said two things: {_word(first, True)}, then {_word(second, True)}"
+        raise _not_looked_at(video.Failed(0, "ffprobe"), source, why)
+    return second
+
+
+def _word(seen: dict, said: bool = False) -> str:
+    """What a look means for the clip: it cannot be read, it is too short to keep, or it is kept. `said`: with its length."""
+    if "error" in seen:
+        return "cannot be read"
+    return ("too short" if seen["length"] < SHORT_CLIP else "kept") + (f" ({seen['length']} s)" if said else "")
+
+
+def _encoded(use: Path, part: Path, log, pct=None, clocking=None) -> dict:
+    """A clip's encode made at `part` and its clock set right: {kept, codec, verified, encoded: the encode's
+    length, duration: the clip's as it is left, timescale: what it was re-timed by or None}. `pct` hears how far
+    the compression is; `clocking` is asked, once that is done, for what hears how far the OSD's reading is."""
+    res = encode.compress(use, part, pct)
+    # the clock on the encode, before the clip is recorded: a crash here is redone by the retry
+    k = clock.fix_clock(part, res["kept"], log, clocking() if clocking else None)
+    k = None if k in (None, 1.0) else k
+    return {"kept": res["kept"], "codec": res["codec"], "verified": res["verified"], "encoded": res["duration"],
+            "duration": video.probe(part)["duration"] if k else res["duration"], "timescale": k}
+
+
+def _triage(batch: str, source: str, taken: Path, session: str, work: Path, db, log, seen: dict | None = None) -> tuple[Path, str | None] | None:
     """What a clip goes on as: (the file to compress, how it was rebuilt or None), or None when it went into the
     trash. One ffprobe cannot read is rebuilt when it is a recording that never finished, and set aside into broken/
     with what ffprobe said when it cannot be; one under SHORT_CLIP seconds goes into short/ (a rebuilt one as
-    rebuilt: it plays there and can come back, the DVR's bytes go)."""
-    fixed = None
-    try:
-        use, length = taken, video.probe(taken)["duration"]
-    except video.Unreadable as e:
-        e.stderr = (e.stderr or "").replace(str(taken), source)   # by the clip's own name, never the server's folders,
-        said = str(e)                                             # before its lines are cut to length
-        use = work / "repaired" / source
-        try:
-            r = repair.rebuild(taken, use)
-        except repair.NotRepairable as why:
-            _bin(batch, source, taken, session, None, db, log, error=f"{said} ({why})")
-            return None
-        fixed, length = repair.said(r), r["duration"]
+    rebuilt: it plays there and can come back, the DVR's bytes go). Either word is checked before it is acted on
+    (_sure). `seen`: the look at it, when that was taken ahead (prepare.take: only of a clip that is kept)."""
+    use = taken
+    if seen is None:
+        seen = _look(taken, source, work / "repaired" / source)
+        if _word(seen) != "kept":            # into the trash on this word: checked first
+            seen = _sure(taken, source, work / "repaired" / source, seen)
+        if seen.get("repair"):
+            use = work / "repaired" / source
+    if "error" in seen:
+        _bin(batch, source, taken, session, None, db, log, error=seen["error"])
+        return None
+    fixed, length = seen["repair"], seen["length"]
+    if fixed:
         log(f"{batch}: {source}: {fixed}")
     if length < SHORT_CLIP:
         if fixed:
