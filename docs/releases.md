@@ -157,9 +157,17 @@ What keeps the two apart:
   compose takes the first instance's containers for this stack's and replaces them.
 - **The image's name is its own.** Kept under the first one's, the branch's build is what the first instance
   starts from next time.
-- **Where a stack manager can run a command before a deploy**, have it refuse the deploy unless
-  `docker compose config` shows the second instance's own folders, names and ports. The file comes from the
-  branch, and a branch can change it.
+- **Where a stack manager can run a command before a deploy**, have it refuse the deploy unless what
+  `docker compose config` prints is the second instance's stack, whole: keep that output as it should be and
+  compare the two, each service's `environment` apart. The file comes from the branch, and a branch can change
+  it. A check that only looks for its own folders, names and ports lets through the key nobody thought of: a
+  second tag under `build:` that is the first instance's image, or the Docker socket handed to the container.
+- **A clone made with a token holds the token**, in its `.git/config`, and `.git` is in the build's context
+  (the build reads the commit off it). A branch's `Dockerfile` can copy it out. This repository is public: give
+  the second instance's stack no account to clone with.
+- **A branch's code can write in the second instance's folders**, so it can put a link where `shares/` is in
+  its data dir. Docker follows a link at a mount's source, and the shares container then serves what the link
+  points to on the host, from its next start. That is a reason to run only branches you would run by hand.
 - **The limits** leave the first instance its cores and its memory while the second one encodes a batch.
 - **The first instance's port** is as open to the second one's container as to any machine of the network. A
   token on the first ([Who the server answers](access.md)) keeps a branch's code out of it.
