@@ -220,7 +220,7 @@ The release key signs every APK a release carries. A phone that has the app take
 | What | Where |
 |---|---|
 | The key | A PKCS12 key store, the key under the alias `acroscope`, one password for both. It is in no repository. |
-| GitHub's copy | Two secrets of the Actions environment `release`: `ACROSCOPE_ANDROID_KEYSTORE_BASE64` and `ACROSCOPE_ANDROID_KEY_PASSWORD`. |
+| GitHub's copy | Two secrets of the Actions environment `release`: `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEY_PASSWORD`. |
 | The certificate | Public: its SHA-256 is under [Whose key signed it](#whose-key-signed-it), and in `release.yml`. |
 
 - **The environment is main's alone**: its rule lets only a run on main use it. A pull request's run gets no

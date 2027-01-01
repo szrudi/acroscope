@@ -338,7 +338,6 @@ class SigningKeyTest(unittest.TestCase):
     these lines too, where a reviewer sees it."""
 
     KEY = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEY_PASSWORD")
-    SECRETS = ("ACROSCOPE_ANDROID_KEYSTORE_BASE64", "ACROSCOPE_ANDROID_KEY_PASSWORD")      # what the environment calls them
 
     def test_one_job_has_the_key(self):
         """release.yml's `sign`, and no other job of any workflow, names the environment or one of its secrets. In
@@ -350,14 +349,14 @@ class SigningKeyTest(unittest.TestCase):
         self.assertIn("\n    environment: release\n", sign)
         handed = [s for s in steps(sign) if "secrets." in s]
         self.assertEqual(len(handed), 1, handed)
-        self.assertEqual(sorted(re.findall(r"secrets\.(\w+)", handed[0])), sorted(self.SECRETS))
+        self.assertEqual(sorted(re.findall(r"secrets\.(\w+)", handed[0])), sorted(self.KEY))
         self.assertEqual(re.findall(r"^        run: (.+)$", handed[0], flags=re.M),
                          ['android/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed.apk"'])
         self.assertNotIn("uses:", handed[0])
         # and the word is nowhere else but at the registry's login: not in a job's own `env`, not handed to a called
         # workflow, not read as a whole (`toJSON(secrets)`)
         named = re.findall(r"secrets\W*\w*", head("release.yml") + "".join(jobs("release.yml").values()))
-        self.assertEqual(sorted(named), ["secrets.ACROSCOPE_ANDROID_KEYSTORE_BASE64", "secrets.ACROSCOPE_ANDROID_KEY_PASSWORD", "secrets.GITHUB_TOKEN"])
+        self.assertEqual(sorted(named), ["secrets.ANDROID_KEYSTORE_BASE64", "secrets.ANDROID_KEY_PASSWORD", "secrets.GITHUB_TOKEN"])
 
     def test_the_job_with_the_key_cannot_write_and_builds_nothing(self):
         """It may read the repository, and that is all. What it runs from outside is GitHub's own actions, each at a
@@ -382,7 +381,7 @@ class SigningKeyTest(unittest.TestCase):
     PINNED = {
         "release.yml, what starts it": "f46396f4d527e082062e6d862c07b9d8233016dd3edfd99d4c3b3add29ad465c",
         "release.yml, the job version": "97795427ffd2a9c9d044503a1471f3d2254f661cf716d3cf477ac728beadbddf",
-        "release.yml, the job sign": "a0382f0aa12c0c2a8052ada9cb417b87834e5bac7fbe2bd6579336296e800309",
+        "release.yml, the job sign": "f575f12e914fb88c33ab49153ff9ace83508353725b8b76f9cf6daac03b1a7a2",
         "_app.yml, what it hands on": "01b75d06f69d8f0fc15b42b48feb0933acb8a46ecc0e7b6eac721ab34f38389d",
         "_app.yml, the job apk": "6d74f3c2055b9d66aa49ad721e94e5661462f50b993855ed5bec23a95f32b905",
         "android/scripts/sign-apk.sh": "623be46288838e3e828df5e08a8cec5e87a69e48521bc08ed3e4adc732d0bc81",
