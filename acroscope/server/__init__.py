@@ -885,11 +885,13 @@ def serve(host="127.0.0.1", port=8070, warm: bool = True):
     print(f"acroscope player on http://{host}:{port}/  (data {VIDEOS_DIR.parent}, {sessions.store()}{asks})", flush=True)
     if not TOKEN and not srv.local:
         print(f"""
-acroscope serve: WARNING: no token is asked for, and other machines reach this server ({host}:{port}).
+acroscope serve: WARNING: no token is asked for, and this server listens beyond its own machine ({host}:{port}).
   Whoever reaches that port reads, changes and deletes everything acroscope holds here.
   So does a web page from anywhere, open in a browser that reaches it.
   Set ACROSCOPE_TOKEN to have every request asked for it (make one: openssl rand -hex 32),
   or leave --host out to listen on this machine alone. The rules: docs/access.md.
+  In a container the published port decides: kept to 127.0.0.1, as compose.example.yaml has it, no other
+  machine reaches it. The server cannot see that, so this is said there too.
 """, file=sys.stderr, flush=True)
     if warm:
         jobs.background_scans()

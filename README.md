@@ -46,7 +46,36 @@ holds what was deleted or set aside on the way.
 
 ## Run it
 
+With Docker and its compose plugin, in a folder of its own:
+
 ```
+mkdir acroscope && cd acroscope
+curl -fsSL https://raw.githubusercontent.com/szrudi/acroscope/main/compose.example.yaml -o compose.yaml
+docker compose up -d
+```
+
+The player is then on `http://127.0.0.1:8070/`, in Chrome, and no other machine reaches it. Updates, settings and
+opening it to a phone: [Running a released version](docs/releases.md#running-a-released-version).
+
+**The first clips go in by hand**, as a folder in `data/inbox/`, `.done` last:
+
+```
+sudo mkdir -p data/inbox/first-day
+sudo cp /path/to/the/card/VID*.mov /path/to/the/log.bbl data/inbox/first-day/
+echo '{"date": "2026-10-04", "place": "park"}' | sudo tee data/inbox/first-day/import.json
+sudo touch data/inbox/first-day/.done
+```
+
+- **`sudo`** because the container made `data/`, as root. Docker Desktop needs none.
+- **`import.json`** says the day flown and the place. Without it the clips get the day of the folder itself, in a
+  session named `<date>-unsorted`.
+- **The inbox tab** shows the batch within half a minute, and the session follows clip by clip.
+- **More about it**, and what to do when a batch fails: [By hand](docs/ingest.md#by-hand).
+
+### From a checkout
+
+```
+git clone https://github.com/szrudi/acroscope.git && cd acroscope
 python3 -m venv .venv
 .venv/bin/pip install orangebox        # ends with an error, installed anyway (see below)
 .venv/bin/pip install -e .
@@ -72,8 +101,6 @@ in Chrome.
   sends it, a paired phone needs none: [Who the server answers](docs/access.md).
 - **The token is one, shared by everybody who uses the server.** There are no accounts and nobody logs in.
 - **Opened without a token** it answers whoever reaches it, and says so at its start.
-- **A released version** runs from its image, without a checkout:
-  [Running a released version](docs/releases.md#running-a-released-version).
 - **`pip install orangebox` ends with an error** from orangebox 0.5.0's wheel ("Invalid script entry point:
   bb2csv"). The package is installed anyway, which is why it goes first: `pip install -e .` alone stops at that
   error on a new venv, before acroscope is installed. The Dockerfile does the same and checks the import.
