@@ -1079,9 +1079,12 @@ async function loadSugg(name, file) {
 }
 // the suggestions a moment stands for, of its tags: those it covers (the middle of one inside the other, so that two
 // tricks end to start stay two), else the nearest within a second: a moment marked by hand can be a little off
+// a flip and a power loop are one turn by two names, which pilot and detector can differ on: covered, either will do
+const ONE_TURN = ['flip', 'powerloop'];
 function savedAs(m) {
-  const same = sugg.filter(e => (m.tags || []).includes(e.tag)), mid = x => (x.start + x.end) / 2, has = (x, t) => x.start <= t && t <= x.end;
-  const covered = same.filter(e => has(m, mid(e)) || has(e, mid(m))), off = e => Math.max(e.start - m.end, m.start - e.end);
+  const tags = m.tags || [], same = sugg.filter(e => tags.includes(e.tag)), mid = x => (x.start + x.end) / 2, has = (x, t) => x.start <= t && t <= x.end;
+  const turn = tags.some(t => ONE_TURN.includes(t)) ? sugg.filter(e => ONE_TURN.includes(e.tag) && !same.includes(e)) : [];
+  const covered = [...same, ...turn].filter(e => has(m, mid(e)) || has(e, mid(m))), off = e => Math.max(e.start - m.end, m.start - e.end);
   return covered.length ? covered : same.filter(e => off(e) < 1).sort((a, b) => off(a) - off(b)).slice(0, 1);
 }
 function renderSugg() {

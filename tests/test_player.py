@@ -1275,8 +1275,12 @@ class PlayerTest(unittest.TestCase):
             [[[12, 12.5, "roll"]], [[10.6, 11.4, "roll"], [12.8, 13.2, "roll"]]],                 # by hand, a little off: the nearest
             [[[12, 12.5, "roll"]], [[13.6, 14, "roll"]]],                                         # more than a second off
             [[[12, 12.5, "flip"]], [[12, 12.5, "roll"]]],                                         # another tag
+            [[[32.7, 34.2, "powerloop"]], [[32.91, 33.73, "flip"]]],                              # Rudi, 2027-01-01: one turn, called a loop by him and a flip by the detector
+            [[[32.7, 34.2, "flip"]], [[32.91, 33.73, "powerloop"]]],                              # the other way round
+            [[[32.7, 34.2, "powerloop"]], [[34.5, 35.1, "flip"]]],                                # a flip right after the loop is another trick
+            [[[10, 30, "poi"]], [[12, 20, "orbit"]]],                                             # an orbit in a longer moment of something else
         ])
-        self.assertEqual(left, [[19.61], [19.61], [25.53], [20.4], [], [10.6], [13.6], [12]])
+        self.assertEqual(left, [[19.61], [19.61], [25.53], [20.4], [], [10.6], [13.6], [12], [], [], [34.5], [12]])
 
     def test_suggestions_keep_their_clicks_after_the_moments_render(self):
         """Rudi: accept on a suggestion worked at first, then after playing and clicking around did nothing, and a

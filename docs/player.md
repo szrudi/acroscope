@@ -16,6 +16,8 @@ It is one shared token: there are no accounts.
   throttle.
 - **A suggestion is hidden once it is saved**: by a moment of its tag that covers it, or that is the nearest to it
   within a second. The next trick of the same kind stays suggested, however close it follows.
+- **A flip and a power loop** hide each other's suggestion when one covers the other: it is one turn, which you
+  and the detector can name differently. Other tags do not: an orbit in a longer moment stays suggested.
 - **The readout** shows arm time, throttle, tilt and vbat at the playhead.
 - **The virtual sticks**, over the picture where a log covers it, show the log's sticks (Mode 2: throttle and yaw
   left, pitch and roll right), each dragging its last 0.8 s behind it.
