@@ -1,10 +1,11 @@
-"""Ingest: batches the laptop drops into inbox/ become numbered, compressed clips and attached logs.
+"""Ingest: batches in inbox/ become numbered, compressed clips and attached logs.
 
-A batch is `inbox/<batch>/` with the Cobra's `VID*.mov` as they came off the card, any `*.bbl` the laptop pulled
-off a quad, an optional `import.json` sidecar ({date, place, tags, note, session, imported_at, host}, every field
-optional: the place, the tags and the note are the session's, `session` is a name from before places) and a
-`.done` marker written last. `.done` may carry a manifest ({"files": {name: size}}); when it does, the sizes are
-checked before anything is touched, so a transfer cut short is never consumed.
+A batch is `inbox/<batch>/`: what the drop committed for a device, or a folder put there by hand. It holds the
+Cobra's `VID*.mov` as they came off the card, any `*.bbl` off a quad, an optional `import.json` sidecar ({date,
+place, tags, note, session, imported_at, host}, every field optional: the place, the tags and the note are the
+session's, `session` is a name from before places) and a `.done` marker written last. `.done` may carry a manifest
+({"files": {name: size}}); when it does, the sizes are checked before anything is touched, so a copy cut short is
+never consumed.
 
 Per batch: the date (sidecar, else the import time, else the batch's time) and the session (`batch_plan`: the day's
 session at the sidecar's place, a new one keyed by the date and an id; for a name alone "<date>-<name>", and
@@ -21,7 +22,7 @@ clock set right: that is taken instead of doing it again, see prepare.) With a l
 automatched
 once it is in place (bounded by the matches before it: its arms to see while the next one compresses); at the end
 automatch plans the new clips whole, and when the batch brought a log, every clip of the session without a match (a
-log pushed after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
+log that came after its clips), replacing the early matches unless they were changed meanwhile. Each run is logged with
 what it matched and how it ended (the child's own words go to the same log); a whole run that fails puts back the
 early matches of a clip it left with none, and the batch's result says it failed (`automatch`: the exit).
 
@@ -41,10 +42,11 @@ database carries the status, the progress and any error; a failed batch stays in
 heavy (ffmpeg, the decoder, the OSD reader) runs in child processes when the server drives this, so requests keep
 flowing.
 
-The inbox is hostile ground: the push user owns everything in a batch dir (names, modes, links, the manifest) and
-this runs as root. So: only regular files with one link and a plain basename count, symlinks and directories fail
-the batch, the marker and the sidecar are opened without following links, a file is looked at again once it sits
-in a root-owned dir (the push user cannot reach it there), and what is filed is owned by root.
+A batch is read as anyone's, whoever put it there (names, modes, links, the manifest): this runs as root, the
+drop's own checks are a first wall for a device's batch and not the only one, and a folder put there by hand has
+none before this. Only regular files with one link and a plain basename count, symlinks and directories fail the
+batch, the marker and the sidecar are opened without following links, a file is looked at again once it sits in a
+root-owned dir (where nothing swaps it any more), and what is filed is owned by root.
 """
 import os
 import re
@@ -117,7 +119,8 @@ def list_inbox(staged: bool = True) -> list[dict]:
                 here[u["id"]].update(r)
         if not (r and r.get("device") == u["device"] and (u["id"] in here or r["status"] != "pending")):
             out.append(u)
-    # in the order they came, whatever their state: the id is the push's timestamp (the player shows it newest first;
+    # by id, whatever their state: the order they came in, since a device's id begins with its batch's time; a folder
+    # put there by hand is in its place when it was named so (the player shows the list newest first;
     # with the folders first, a new batch went to the bottom and jumped to the top once done and its folder gone).
     # What is staged under an id comes after the batch handed in by it, device by device as the staging lists them:
     # it was added last, and the sort keeps what is equal in its order.
@@ -376,7 +379,7 @@ def process_batch(batch: str, log=print) -> dict:
                 log(f"{batch}: {kept}: decoded ahead")
         for name, f in held.items():                 # what a run before this one stopped on, first
             keep(name, f)
-        for f in logs:                               # one at a time, each out of the push user's reach first: a log that
+        for f in logs:                               # one at a time, each onto root's side first: a log that
             keep(f.name, intake._take(f, work / "logs" / f.name))        # is refused leaves the ones before it in
         decode = threading.Thread(target=_decode, args=(attached,), name=f"decode {batch}")   # a child: the thread only waits
         decode.start()
@@ -399,12 +402,12 @@ def process_batch(batch: str, log=print) -> dict:
         for i, source in enumerate(todo):
             src = d / source
             at()
-            # out of the push user's reach first (a new push of a staged clip replaces the staged copy), and in two
+            # onto root's side first (a new copy of a staged clip in the inbox replaces the staged copy), and in two
             # steps: into taking/, and on into taken/ once its fingerprint is noted
             fresh = intake._take(src, work / "taking" / source) if source in inbox else taking.get(source)
             # what tells this recording from every other (#135), from the bytes as they came and before anything is
             # made of them: noted now, so the clip is known to be on the server while it is compressed. Over what is
-            # noted under its name (another copy this one was pushed over), and a run that stops before this note
+            # noted under its name (another copy this one was put over), and a run that stops before this note
             # leaves the clip in taking/, where the retry notes it over as well. A clip in taken/ is noted, and
             # keeps what is noted of it: the rebuild of a recording that never finished may lie under its name by
             # now (_triage, on a short one's way to the trash)
@@ -467,7 +470,7 @@ def process_batch(batch: str, log=print) -> dict:
                 if use != taken:
                     use.unlink(missing_ok=True)
                 if not os.path.lexists(src):
-                    os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy pushed over it)
+                    os.rename(taken, src)           # back into the batch: the retry takes it again (or a good copy put over it)
                 raise
             at()                                                         # its record goes along with a rename: so do its files
             orig, dst = ORIGINALS_DIR / session / f"{cid}{src.suffix.lower()}", VIDEOS_DIR / session / part.name

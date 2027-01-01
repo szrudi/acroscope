@@ -198,7 +198,7 @@ def scan_all(decode: bool = True) -> None:
     """Walk the data dir: register new session folders, refresh every session (new clips probed, gone clips marked
     missing), and decode blackbox files that are not in the cache yet (one child process at a time)."""
     if not sessions.session_dirs():
-        print("scan: data dir not mounted, nothing to do", flush=True)
+        print(f"scan: no clips in {sessions.VIDEOS_DIR} yet (if there should be: is the data dir mounted?)", flush=True)
         return
     for row in sessions.scan():
         try:

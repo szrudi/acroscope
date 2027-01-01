@@ -1,9 +1,9 @@
 # The drop
 
-The inbox's second door, for a device that has no rsync, such as a phone with the
+The door into the inbox for a device, such as a phone with the
 [companion app](../android/README.md) (#75). A paired device uploads a batch's files one at a time over HTTP, each
 resumable from the last byte that arrived, and then commits the batch with its manifest. The batch reaches `inbox/`
-whole, so [ingest](ingest.md) finds exactly what the laptop's push leaves there.
+whole, so [ingest](ingest.md) never finds half of one.
 
 The code is `acroscope/ingest/drop.py`, its routes `acroscope/server/drop.py`. `tests/drop_client.py` is the device's
 side in plain stdlib. The companion app's upload client is tested against a real `acroscope serve` from this same
@@ -103,7 +103,7 @@ tab, in `acroscope inbox` and in `GET /api/inbox`. Its row says what the server 
 
 The commit's time is kept on the batch as `committed_at`:
 
-- A batch the laptop pushed has none.
+- A batch put into the inbox [by hand](ingest.md#by-hand) has none.
 - It is noted before the move. A commit cut short leaves the time it was asked at, and the commit that finishes it
   writes its own.
 - A device is not told it.
@@ -167,10 +167,10 @@ Where a fingerprint comes from:
 | When | Which clips |
 |---|---|
 | the drop's commit | the clips the manifest names |
-| ingest takes a clip out of the inbox | every clip, a pushed batch's too: from the bytes as they came, before anything is made of them |
+| ingest takes a clip out of the inbox | every clip, also of a batch put there by hand: from the bytes as they came, before anything is made of them |
 | the nightly housekeeping | the clips held from before the server kept fingerprints, from their original or from the bin's copy as it came |
 
-- A pushed batch's clip is known from when ingest takes it, not while the batch waits in the inbox.
+- A clip of a batch put there by hand is known from when ingest takes it, not while the batch waits in the inbox.
 - A clip from before whose bytes are gone (its original past its days, its bin emptied) has no fingerprint: a card
   that still holds it sends it once more.
 - A clip [prepared before the commit](ingest.md#before-the-commit) is arriving like any staged clip, and its
@@ -188,9 +188,9 @@ The bounds:
 
 ## What a device may do
 
-A device is trusted like the push user, no further:
+A device is trusted to hand batches in, no further:
 
-- **A batch** is named as the laptop names one (`YYYYmmdd-HHMMSS-<suffix>`), and its id is used once.
+- **A batch** is named by its time and a suffix (`YYYYmmdd-HHMMSS-<suffix>`), and its id is used once.
 - **A file** is one ingest takes (`VID*.mov`, `*.bbl`, `import.json`), under a plain name.
 - **The room**: the declared sizes count against a quota (`ACROSCOPE_DROP_QUOTA`, 50 GB for all devices together)
   and against the room the disk keeps (`ACROSCOPE_DROP_MIN_FREE`, 5 GB). The quota is on what is staged: a committed

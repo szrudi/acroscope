@@ -157,7 +157,7 @@ class NotedTest(_Store):
         db = self.db
         db.set_batch("b1", status="pending")
         db.note_fingerprint("b1", "VID0001.mov", self.A)
-        db.note_fingerprint("b1", "VID0001.mov", self.B)                     # another file pushed under the name
+        db.note_fingerprint("b1", "VID0001.mov", self.B)                     # another file put under the name
         self.assertEqual(self.rows(), {("b1", "VID0001.mov"): self.B})
         self.assertEqual(db.fingerprints([self.A, self.B]), {self.B: "arriving"})
 
@@ -373,7 +373,7 @@ class AheadTest(_Clips):
         """A recording that never finished, rebuilt and too short to keep: on its way to the trash the rebuild takes
         the clip's place. A run that stops right there leaves the rebuild under the clip's name, and that is what the
         retry finds: it is not the clip as it came, and what was noted of that stays. A batch from the drop (noted at
-        its commit) and one the laptop pushed (noted as ingest took the clip)."""
+        its commit) and one put there by hand (noted as ingest took the clip)."""
         for pushed in (False, True):
             with self.subTest(pushed=pushed):
                 batch = "pushed" if pushed else B
@@ -399,7 +399,7 @@ class AheadTest(_Clips):
                 self.assertEqual(self.db.fingerprints([came]), {came: "have"})
 
     def test_a_copy_pushed_over_a_clip_a_run_left_is_the_one_noted(self):
-        """The same stop, and then the laptop pushes the clip again under its name: the retry takes that copy in
+        """The same stop, and then the clip is put there again under its name: the retry takes that copy in
         place of what the run before left, and it is the one noted."""
         d = self.inbox / "pushed"
         d.mkdir(parents=True)
@@ -440,7 +440,7 @@ class AheadTest(_Clips):
                 self.assertFalse(work.exists())                              # nothing left on the server's side
 
     def test_a_copy_taken_and_not_noted_goes_before_the_one_noted_under_its_name(self):
-        """Both on the server's side under one name: a copy a run noted and stopped on (taken/), and one pushed over
+        """Both on the server's side under one name: a copy a run noted and stopped on (taken/), and one put over
         it since, which the next run took and did not get to note (taking/). The retry files the later one, under
         its own fingerprint: never the first copy under what may be the second's."""
         d = self.inbox / "pushed"
