@@ -50,6 +50,9 @@ class ScreenTest {
     private var beforeJob = 0
     private var storageOpened = 0
     private var alarms = 0
+    /** The phone asked to let the app run in the background, and its page for the app opened. */
+    private var backgroundAsked = 0
+    private var appSettingsOpened = 0
     /** What Share handed on, and the phone's own back as the screen hears it. */
     private val shared = mutableListOf<String>()
     private var back: androidx.activity.OnBackPressedDispatcher? = null
@@ -59,7 +62,8 @@ class ScreenTest {
     private fun show() {
         rule.setContent {
             back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-            Screen(w.graph, openCard = { asked += it }, pickLogs = { logsPicked++ }, beforeJob = { beforeJob++ }, openStorage = { storageOpened++ }, alarm = { alarms++ }, share = { shared += it })
+            Screen(w.graph, openCard = { asked += it }, pickLogs = { logsPicked++ }, beforeJob = { beforeJob++ }, openStorage = { storageOpened++ }, alarm = { alarms++ }, share = { shared += it },
+                allowBackground = { backgroundAsked++ }, appSettings = { appSettingsOpened++ })
         }
         kotlinx.coroutines.runBlocking { kotlinx.coroutines.joinAll(w.session.lookAtCard(), w.session.lookAtQuad(), w.session.askServer()) }
         rule.waitForIdle()
@@ -1968,6 +1972,29 @@ class ScreenTest {
         tag("log-back").performClick()
         wait { seen("list") }
         assertEquals("gusty, new props", typed("day-note"))
+    }
+
+    @Test
+    fun `once paired, the settings offer to let the app run in the background, and say when the phone does`() {
+        show()
+        settings()
+        assertFalse(seen("background"))                                         // unpaired nothing goes up
+        w.paired()
+        wait { seen("background") }
+        assertTrue("holds back an upload by itself" in text("background"), text("background"))
+        click("background-ask")
+        assertEquals(1 to 0, backgroundAsked to appSettingsOpened)              // the phone's own question; the answer is the pilot's
+        assertTrue(seen("background-ask"))                                      // nothing changed until the phone says so
+        w.background = true
+        w.session.lookAtBackground()                                            // as when the question closes
+        wait { seen("background-settings") }
+        assertFalse(seen("background-ask"))
+        assertTrue("the phone lets the app run in the background" in text("background"), text("background"))
+        click("background-settings")                                            // where it is taken back
+        assertEquals(1 to 1, backgroundAsked to appSettingsOpened)
+        w.background = false
+        w.session.lookAtBackground()
+        wait { seen("background-ask") }
     }
 
     @Test

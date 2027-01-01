@@ -215,6 +215,21 @@ class SessionLogTest {
     }
 
     @Test
+    fun `that the phone lets the app run in the background is said when it changes`() {
+        s.lookAtBackground()
+        assertEquals(emptyList(), said())                                       // it does not, as on a new phone: no news
+        w.background = true
+        s.lookAtBackground()
+        s.lookAtBackground()
+        assertEquals(listOf("the phone lets the app run in the background (battery use: unrestricted)"), said())
+        assertTrue(s.background.value)
+        w.background = false
+        s.lookAtBackground()
+        assertEquals(listOf("the phone no longer lets the app run in the background"), said())
+        assertFalse(s.background.value)
+    }
+
+    @Test
     fun `the log as text names the app's version and the phone before its lines`() {
         s.setAutoErase(true)
         val lines = s.logText().trimEnd().lines()

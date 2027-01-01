@@ -150,6 +150,10 @@ data class State(
     val batches: List<Batch> = emptyList(),
     val seen: List<Seen> = emptyList(),
     val prints: List<Print> = emptyList(),
+    /** The phone gave a job of the app's no foreground with the screen away, or stopped one for the day's time in it:
+     *  with the screen away none asks for it again until the screen was there. The phone keeps its no for an app it
+     *  starts anew, so the app keeps it here. */
+    val foregroundRefused: Boolean = false,
 ) {
     fun batch(id: String): Batch? = batches.firstOrNull { it.id == id }
 

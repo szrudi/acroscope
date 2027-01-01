@@ -49,10 +49,13 @@ class MainActivity : ComponentActivity() {
             val tree = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r -> r.data?.data?.let(session::allow) }
             val logs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) session.addLogs(uris.map(::picked)) }
             val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            val background = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { session.lookAtBackground() }   // the phone's question closed
             Screen(graph, openCard = { tree.launch(it) }, pickLogs = { logs.launch(arrayOf("*/*")) },
                 beforeJob = { notify.launch(Manifest.permission.POST_NOTIFICATIONS) },   // the job's progress is a notification; it runs without one too
                 openStorage = { runCatching { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) } },
-                alarm = ::alarm, share = ::share)
+                alarm = ::alarm, share = ::share,
+                allowBackground = { runCatching { background.launch(backgroundQuestion()) } },
+                appSettings = { runCatching { startActivity(appSettingsPage()) } })
         }
     }
 
@@ -70,6 +73,13 @@ class MainActivity : ComponentActivity() {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "acroscope companion: activity log").putExtra(Intent.EXTRA_TEXT, text)
         runCatching { startActivity(Intent.createChooser(send, null)) }
     }
+
+    /** The phone's own question, whether this app may always run in the background: a yes sets its battery use to
+     *  "Unrestricted". Asking it takes the manifest's REQUEST_IGNORE_BATTERY_OPTIMIZATIONS. */
+    internal fun backgroundQuestion() = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+
+    /** The phone's page for this app, where its battery use is set back. */
+    internal fun appSettingsPage() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -94,6 +104,7 @@ class MainActivity : ComponentActivity() {
         graph.session.lookAtQuad()
         graph.session.askServer()
         graph.session.kick()
+        graph.session.lookAtBackground()                    // changed in the phone's settings while the app was left
         graph.session.watch(true)
     }
 
