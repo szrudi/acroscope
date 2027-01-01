@@ -1,18 +1,34 @@
-# Komodo stack `acroscope` (homelab). Builds this repo; the container serves the player and the API on :8070 over
-# CT 109's bind mount of the Data/fpv dataset (clips, logs, inbox, originals, state): szrudi/homelab#102.
+# The stack that builds this repo: the player and the API on :8070 over three folders of the host's, and the shares
+# as a static site on :8071. Where a stack deploys a branch, this is the file it runs.
+#
+# Every name, port and folder of the host's is a variable, and unset each is what this file always had: the one
+# instance a host runs. A SECOND INSTANCE ON THE SAME HOST (a build of a branch beside a released version,
+# docs/releases.md) SETS EVERY ONE OF THEM, in its stack's environment or in a .env beside this file: one left out
+# is the first instance's, and a second server on the first one's folders writes into its database.
 services:
   acroscope:
     build: .
-    image: acroscope:local
-    container_name: acroscope
+    # the name the build is kept under: a second instance's own, or its build is the first one's next start
+    image: ${ACROSCOPE_IMAGE:-acroscope:local}
+    container_name: ${ACROSCOPE_CONTAINER:-acroscope}
     restart: unless-stopped
     # runs as root: Data/fpv is owned by CT 109's root (host uid 100000); inbox/ belongs to the push user fpvpush
     ports:
-      - "8070:8070"
+      - "${ACROSCOPE_HOST_PORT:-8070}:8070"
     volumes:
-      - /data:/data                            # CT 109's mp0 of Data/fpv: videos/, blackbox/, inbox/, originals/, state/, shares/
-      - /opt/acroscope/cache:/cache            # decoded arms, frames, OSD readings, H.264 proxies: disposable
-      - /opt/acroscope/state:/state            # the database (matches, moments, notes): backed up nightly into /data/state too
+      # the three folders, on the host. These are the ACROSCOPE_HOST_* variables, read by compose alone; the
+      # container's own ACROSCOPE_DATA, ACROSCOPE_CACHE and ACROSCOPE_DB are the image's and stay as they are.
+      # the data dir: videos/, blackbox/, inbox/, drop/, originals/, state/, shares/
+      - ${ACROSCOPE_HOST_DATA:-/data}:/data
+      # decoded arms, frames, OSD readings, H.264 proxies: disposable
+      - ${ACROSCOPE_HOST_CACHE:-/opt/acroscope/cache}:/cache
+      # the database (matches, moments, notes): backed up nightly into the data dir's state/ too
+      - ${ACROSCOPE_HOST_STATE:-/opt/acroscope/state}:/state
+    # what the container may take of the host: cores (1.5 is a core and a half) and memory (1g, 1536m), swap
+    # included. Unset, or 0: no limit. For a second instance, so that its encodes leave the first one's theirs.
+    cpus: ${ACROSCOPE_CPUS:-0}
+    mem_limit: ${ACROSCOPE_MEMORY:-0}
+    memswap_limit: ${ACROSCOPE_MEMORY:-0}
     environment:
       # the token every request is asked for (docs/access.md): a secret, so it comes from the stack's environment
       # and never from this file. Unset: the server asks for none, and says at its start that it is open.
@@ -38,10 +54,10 @@ services:
     # to (that vhost is the host's, outside this repo). It is the only thing a share's visitor reaches; the acroscope
     # container's port stays where it is. Drop this service when the bundles are pushed elsewhere instead.
     image: caddy:2-alpine
-    container_name: acroscope-shares
+    container_name: ${ACROSCOPE_CONTAINER:-acroscope}-shares
     restart: unless-stopped
     ports:
-      - "8071:8071"
+      - "${ACROSCOPE_HOST_SHARES_PORT:-8071}:8071"
     volumes:
-      - /data/shares:/srv:ro
+      - ${ACROSCOPE_HOST_DATA:-/data}/shares:/srv:ro
       - ./shares.Caddyfile:/etc/caddy/Caddyfile:ro
