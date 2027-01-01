@@ -311,9 +311,7 @@ def _seam(tape: Tape, db, clips: Path, missing: set):
         for target, attr, new in ((sessions, "_store", db), (sessions, "SERVER_URL", ""),       # no server, whatever this machine names
                                   (sessions, "clip_path", lambda s, f: clips / s / resolve(s, f)),
                                   (blackbox, "index_bbl", index), (osd, "read_timers", timers), (osd, "_layout", layout),
-                                  (osd, "read_stats", lambda path, runs, layout: [{} for _ in runs]),
-                                  # no clip, no finer reading of a start: each keeps the recorded reading's (a package from before it has none)
-                                  *([(osd, "fine_start", lambda *_: None)] if hasattr(osd, "fine_start") else [])):
+                                  (osd, "read_stats", lambda path, runs, layout: [{} for _ in runs])):
             stack.enter_context(mock.patch.object(target, attr, new))
         if sessions.store() is not db:
             raise RuntimeError("the replay's store is not its scratch database")

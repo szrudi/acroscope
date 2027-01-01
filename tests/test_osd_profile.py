@@ -400,7 +400,7 @@ class ClipTest(unittest.TestCase):
                 runs = osd.video_arms(rt)
                 self.assertEqual(len(runs), 1)
                 # drawn armed from 4.0 s; the reader's frame sampling (ffmpeg's fps filter hands over a frame up to 0.2 s
-                # after its nominal time, on real clips as here: OSD_LAG was calibrated with it) puts the start up to that early
+                # after its nominal time, on real clips as here: TENTHS_LAG was calibrated with it) puts the start up to that early
                 self.assertAlmostEqual(runs[0]["start"], 4.0 - osd.TENTHS_LAG + 0.05 - 0.1, delta=0.15)
                 self.assertAlmostEqual(runs[0]["length"], 20.0, delta=0.6)
                 self.assertAlmostEqual(runs[0]["total_before"], 30, delta=0.5)      # whole seconds less the tenths
@@ -411,88 +411,6 @@ class ClipTest(unittest.TestCase):
                 runs = osd.video_arms(osd.read_timers(small, 2.0, layout="synth"))
                 self.assertEqual([round(r["length"]) for r in runs], [8])
 
-
-
-class FineStartTest(unittest.TestCase):
-    """The start of a run read finer (#171): a stretch of frames in its middle, by their real times."""
-    RUN = {"start": 10.0, "first": 10.0, "end": 30.0, "length": 20.0}
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.p = synth_profile()
-        for patch in (mock.patch.object(osd, "PROFILE_SOURCE", lambda: ({"version": 1, "profiles": {"synth": self.p}}, "t")),
-                      mock.patch("acroscope.config.CACHE_DIR", Path(self.tmp.name) / "cache"), mock.patch.object(osd, "SHIPPED", Path(self.tmp.name) / "none.json")):
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def test_on_a_clip(self):
-        """A 60 fps clip, as the DVR writes them, armed from 1.09 s: the finer start is that to a few hundredths (the
-        drawn timer has no lag, so the reader's own comes off), and frames in step with the tenth would not say it.
-        With the lags in, it is the 2 fps reading's start within that one's rounding."""
-        clip = syn.make_clip(Path(self.tmp.name) / "c.mp4", syn.font_chars(), osdprofile.derive(self.p)["grid"], seconds=7, fps=60,
-                             arm_start=1.09, arm_end=6.5, stats_from=None)
-        [run] = osd.arms_from_timers(osd.read_timers(clip, 2.0, layout="synth")["rows"])
-        self.assertAlmostEqual(osd.fine_start(clip, "synth", run), run["start"], delta=0.1)
-        small = syn.make_clip(Path(self.tmp.name) / "small.mp4", syn.font_chars(), osdprofile.derive(self.p)["grid"], seconds=5, fps=60,
-                              arm_start=1.09, stats_from=None, size="640:360")              # scaled to the grid's frame
-        self.assertAlmostEqual(osd.fine_start(small, "synth", dict(run, end=4.5)), 1.09 - osd.FINE_LAG, delta=0.02)
-        run = {"start": 1.0, "first": 1.5, "end": 6.3, "length": 5.3}
-        seen = [t for t, _ in osd._stretch(clip, 2.504, 4.3, osd.FINE_STEP, "synth")]
-        self.assertEqual([round(t * 60, 2) for t in seen], [round(t * 60) for t in seen])            # each time is a frame of the clip's
-        self.assertEqual({round((b - a) * 60) for a, b in zip(seen, seen[1:])}, {7})
-        with mock.patch.object(osd, "FINE_LAG", 0.0):
-            self.assertAlmostEqual(osd.fine_start(clip, "synth", run), 1.09, delta=0.02)
-            self.assertIsNone(osd.fine_start(Path(self.tmp.name) / "gone.mp4", "synth", run))
-
-    def fine(self, keys, run=None, layout="synth", conf=1.0):
-        """fine_start() with the frames' readings made up: keys(t) = the start the frame at t implies, None unread."""
-        asked = []
-
-        def stretch(path, start, end, step, layout):
-            asked.append((start, end))
-            return [(start + step * i, start + step * i) for i in range(int((end - start) / step + 1e-6))]
-        with mock.patch.object(osd, "_stretch", stretch), mock.patch.object(osd, "FINE_LAG", 0.0), \
-                mock.patch.object(osd, "read_frame", lambda t, tpl, name: (None if keys(t) is None else t - keys(t), None, conf)):
-            return osd.fine_start(Path("c.mp4"), layout, run or self.RUN), asked
-
-    def test_reads_the_middle(self):
-        got, [(a, b)] = self.fine(lambda t: 10.1)
-        self.assertEqual(got, 10.05)                                         # the timer shows the floor of a tenth
-        self.assertAlmostEqual((a + b) / 2, 20.0)
-        self.assertAlmostEqual(b - a, osd.FINE_FRAMES * osd.FINE_STEP)
-        # a clip that starts inside the arm, a short arm: the stretch stays where the clip shows the timer count
-        _, [(a, b)] = self.fine(lambda t: -20.0, {"start": -20.0, "first": 0.0, "end": 1.2, "length": 21.2})
-        self.assertEqual((a, b), (0.0, 1.2))
-        # the side after a cut inside the arm: its start is a time the clip shows something else at
-        _, [(a, b)] = self.fine(lambda t: 39.6, {"start": 39.6, "first": 110.0, "end": 124.0, "length": 84.4})
-        self.assertAlmostEqual((a + b) / 2, 117.0)
-
-    def test_a_timer_with_hundredths(self):
-        """The floor is of the timer's last digit, whichever row it is on."""
-        for formats, row, got in ((["dd:dd", "dd:dd.dd"], 1, 10.1), (["dd:dd", "dd:dd.dx"], 1, 10.05), (["dd:dd.dd", "dd:dd"], 0, 10.1)):
-            L = {**osd._layout("synth"), "formats": formats, "arm_row": row}
-            with mock.patch.object(osd, "_layout", lambda n: L):
-                self.assertEqual(self.fine(lambda t: 10.1049)[0], got)
-
-    def test_a_misread_frame_is_left_out(self):
-        self.assertEqual(self.fine(lambda t: 10.1 if t < 20.4 else 7.1)[0], 10.05)
-
-    def test_not_clear(self):
-        self.assertIsNone(self.fine(lambda t: None)[0])                                    # static
-        self.assertIsNone(self.fine(lambda t: 10.1 if t < 19.4 else None)[0])              # too few
-        self.assertIsNone(self.fine(lambda t: [10.1, 11.2, 12.3][int(t * 100) % 3])[0])    # no one start
-        self.assertIsNone(self.fine(lambda t: 10.1, conf=0.005)[0])                        # digits that could be others
-        self.assertEqual(self.fine(lambda t: 10.3)[0], 10.25)
-        self.assertIsNone(self.fine(lambda t: 10.4)[0])                                    # not the run's start
-
-    def test_no_tenths(self):
-        whole = {**osd._layout("synth"), "formats": ["dd:dd", "dd:dd"]}
-        total = {**osd._layout("synth"), "formats": ["dd:dd.d"], "cumulative": True}
-        edge = {**osd._layout("synth"), "formats": ["dd:dd", "dd:dd.x"]}                     # the tenths past the picture's edge
-        for L in (whole, total, edge):
-            with mock.patch.object(osd, "_layout", lambda n: L):
-                self.assertEqual(self.fine(lambda t: 10.1), (None, []))                     # nothing read
 
 
 def profile_with(extra: str, **kw) -> dict:

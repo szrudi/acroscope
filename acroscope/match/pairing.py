@@ -8,6 +8,16 @@ the arms a clip shows no run for derived along that line.
 # that are not one boot in one clip (duration-only matches on the cumulative timer, #9), not a clock.
 MAX_CLOCK = 0.01
 
+# When a boot's line is good enough to take the arms' starts from (boot_lines, #171). On 314 real clips 122 of
+# the 125 boots with arms enough pass; of the others one has a stretch cut out, two span little more than a minute.
+LINE_ARMS = 4              # arms that make the line, at the least
+LINE_READINGS = 8          # of an arm's timer, for it to be one of them: a hop of a second or two is misread, or paired
+                           # with the hop beside it, often enough (every start more than 0.3 s off its line but a cut's)
+LINE_SPAN = 60             # seconds from the first of them to the last
+LINE_OFF = 0.2             # seconds each of them may be off the line; a start read at 2 fps is off up to 0.15
+LINE_CLOCK = 0.006         # the clocks differ by 0.0 to 0.45 % on those boots. A cut of 3.5 s (the shortest there is)
+                           # bends the line of an eight-minute clip beyond it, wherever its arms are
+
 
 def flown_arms(idx: dict) -> list[dict]:
     """A log's arms a run may be matched to (decoded, motors not known to have stayed still), in log order, each
@@ -111,6 +121,12 @@ def consistent_pairs(video_arms: list[dict], log_arms: list[dict], pairs: list[t
     return kept
 
 
+def _least_squares(xy: list[tuple[float, float]]) -> dict:
+    mx, my = sum(x for x, _ in xy) / len(xy), sum(y for _, y in xy) / len(xy)
+    a = round(sum((x - mx) * (y - my) for x, y in xy) / sum((x - mx) ** 2 for x, _ in xy), 5)
+    return {"a": a, "b": round(my - a * mx, 3)}
+
+
 def fit_boots(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[int, int]]) -> dict:
     """Per boot, video time as a line in the FC uptime: video = a * uptime + b, from the pairs. The two clocks
     differ by a few tenths of a percent (#4: about 0.3 % on the Cobra SD against this FC), half a second over a
@@ -127,11 +143,8 @@ def fit_boots(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[in
     for b, xy in pts.items():
         xs, ys = [x for x, _ in xy], [y for _, y in xy]
         if len(xy) >= 3 and max(xs) - min(xs) >= 60:
-            mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-            sxx = sum((x - mx) ** 2 for x in xs)
-            a = sum((x - mx) * (y - my) for x, y in xy) / sxx
-            out[b] = {"a": round(a, 5), "b": round(my - a * mx, 3), "n": len(xy)}
-            if abs(a - 1) > MAX_CLOCK:
+            out[b] = {**_least_squares(xy), "n": len(xy)}
+            if abs(out[b]["a"] - 1) > MAX_CLOCK:
                 out[b]["rejected"] = True
         else:
             offs = sorted(y - x for x, y in xy)
@@ -143,6 +156,45 @@ def fit_boots(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[in
 
 def _at(fit: dict, uptime: float) -> float:
     return fit["a"] * uptime + fit["b"]
+
+
+def _middle(v: dict) -> float:
+    """The arm's own time in the middle of a run's readings. Its start is right there (it is the median of what the
+    readings say) and, the clocks being different, up to 0.1 s off at both ends of a long arm."""
+    return (v["first"] + v["end"]) / 2 - v["start"]
+
+
+def boot_lines(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[int, int]]) -> dict:
+    """The boots whose line can be trusted for its arms' starts, {boot: {a, b, n, from, to}}: an arm's timer starts a
+    tenth sooner or later than the log does, the line through a pack's arms does not. At least LINE_ARMS arms read
+    LINE_READINGS times or more, over LINE_SPAN s, each of them within LINE_OFF of the line, and a clock within
+    LINE_CLOCK. One that is not (static cut out between them, two power cycles read as one boot, a wrong pair), and
+    the boot has no line: no arm is left out to get one. Arms read fewer times do not count either way. Only timers
+    with tenths. `from` and `to`: the uptime the line's arms span."""
+    pts: dict = {}
+    for vi, li in pairs:
+        v, l = video_arms[vi], log_arms[li]
+        if v.get("tenths") and v["readings"] >= LINE_READINGS and l.get("boot") is not None and l.get("uptime_start") is not None:
+            pts.setdefault(l["boot"], []).append((l["uptime_start"] + _middle(v), v["start"] + _middle(v)))
+    out = {}
+    for b, xy in pts.items():
+        lo, hi = min(x for x, _ in xy), max(x for x, _ in xy)
+        if len(xy) < LINE_ARMS or hi - lo < LINE_SPAN:
+            continue
+        f = _least_squares(xy)
+        if abs(f["a"] - 1) <= LINE_CLOCK and all(abs(y - _at(f, x)) <= LINE_OFF for x, y in xy):
+            out[b] = {**f, "n": len(xy), "from": round(lo, 2), "to": round(hi, 2)}
+    return out
+
+
+def on_line(line: dict, v: dict, l: dict) -> float | None:
+    """Where a boot's line (boot_lines) puts the start of run v's arm l; None when the run keeps its own. That is a run
+    further than LINE_OFF from the line before its first arm or after its last: what was cut out there moves every
+    arm beyond it. Between two arms on the line nothing was cut out, so there the run is misread, or another arm's,
+    and the arm is where the line says all the same."""
+    at = l["uptime_start"] + _middle(v)
+    start = round(_at(line, at) - _middle(v), 2)
+    return start if line["from"] < at < line["to"] or abs(start - v["start"]) <= LINE_OFF else None
 
 
 def place_by_boot(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[int, int]], tol: float = 2.0) -> list[tuple[int, int]]:

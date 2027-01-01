@@ -95,6 +95,94 @@ class AlignerTest(unittest.TestCase):
 
 
 
+class BootLineTest(unittest.TestCase):
+    """The line a boot's arms take their starts from (#171), and when there is none."""
+    # (uptime, length): the clip's clock 0.25 % slow, video = 0.9975 * uptime + 5
+    ARMS = [(20, 10), (50, 90), (160, 12), (200, 20), (240, 30)]
+
+    def boot(self, arms=None, off=None, a=0.9975, **more):
+        """Runs as the timer reads them, an arm's start right in its middle; `off`: {run: seconds its own start is off}."""
+        logs = logs_of([(i + 1, u, l) for i, (u, l) in enumerate(arms or self.ARMS)])
+        runs = []
+        for i, l in enumerate(logs):
+            m = l["length"] / 2
+            s = a * (l["uptime_start"] + m) + 5 - m + (off or {}).get(i, 0)
+            runs.append({"start": round(s, 2), "first": s + 1, "end": s + l["length"] - 1, "length": l["length"], "tenths": True,
+                         "readings": int(2 * l["length"]), **more})
+        return runs, logs
+
+    def starts(self, runs, logs):
+        """What each run's arm gets from the line, less where the line is: 0.0, or None for its own; None without a line."""
+        line = pairing.boot_lines(runs, logs, [(i, i) for i in range(len(runs))]).get(0)
+        true, _ = self.boot([(l["uptime_start"], l["length"]) for l in logs])
+        return line and [None if (s := pairing.on_line(line, v, l)) is None else round(s - t["start"], 1) for v, l, t in zip(runs, logs, true)]
+
+    def test_a_run_says_what_the_line_needs(self):
+        """Off the readings of a timer with tenths: where they begin and end, and a start TENTHS_LAG before its keys."""
+        rows = [{"t": 10 + i / 2, "top": round(i / 2 + 0.2, 1), "bottom": 3, "conf": 1.0} for i in range(1, 9)]
+        [run] = osd.arms_from_timers(rows)
+        self.assertEqual((run["first"], run["end"], run["tenths"], run["start"]), (10.5, 14.0, True, round(9.8 + 0.05 - 0.32, 2)))
+        [run] = osd.arms_from_timers([dict(r, top=float(int(r["top"]))) for r in rows])
+        self.assertFalse(run["tenths"])
+
+    def test_the_line_of_a_pack(self):
+        runs, logs = self.boot()
+        [(boot, line)] = pairing.boot_lines(runs, logs, [(i, i) for i in range(5)]).items()
+        self.assertEqual((boot, line["n"], line["from"], line["to"]), (0, 5, 25.0, 255.0))
+        self.assertAlmostEqual(line["a"], 0.9975, places=4)
+        self.assertEqual([pairing.on_line(line, v, l) for v, l in zip(runs, logs)], [v["start"] for v in runs])
+        # the 90 s arm's start as it is right in its middle: at its first frame the same line is 0.11 s further
+        self.assertAlmostEqual(line["a"] * 50 + line["b"] - runs[1]["start"], 0.11, delta=0.01)
+
+    def test_the_timers_own_tenth_goes(self):
+        runs, logs = self.boot(off={0: 0.08, 1: -0.09, 2: -0.05, 3: 0.1, 4: -0.04})
+        line = pairing.boot_lines(runs, logs, [(i, i) for i in range(5)])[0]
+        for v, l, t in zip(runs, logs, self.boot()[0]):
+            self.assertAlmostEqual(pairing.on_line(line, v, l), t["start"], delta=0.05)
+
+    def test_no_line(self):
+        self.assertIsNotNone(self.starts(*self.boot(self.ARMS[1:])))
+        self.assertIsNone(self.starts(*self.boot(self.ARMS[2:])))                                   # three arms
+        self.assertIsNone(self.starts(*self.boot([(20, 8), (32, 8), (44, 8), (78, 8)])))            # within a minute
+        self.assertIsNotNone(self.starts(*self.boot([(20, 8), (32, 8), (44, 8), (81, 8)])))
+        self.assertIsNone(self.starts(*self.boot(a=0.993)))                                         # no clock of a DVR
+        self.assertIsNone(self.starts(*self.boot(a=1.007)))
+        self.assertIsNone(self.starts(*self.boot(off={2: 0.3})))                                    # one of them off: a wrong pair
+        self.assertIsNone(self.starts(*self.boot(off={2: -0.3})))
+        self.assertIsNone(self.starts(*self.boot(tenths=False)))                                    # a whole-second timer, the total
+        runs, logs = self.boot()
+        self.assertEqual(pairing.boot_lines(runs, [dict(l, boot=None) for l in logs], [(i, i) for i in range(5)]), {})
+        self.assertEqual(pairing.boot_lines(runs, [dict(l, uptime_start=None) for l in logs], [(i, i) for i in range(5)]), {})
+
+    def test_a_cut_between_the_arms(self):
+        """Static cut out after the second or third arm (or a second power cycle read as the same boot): two lines, so
+        none. Also where the arms lie so that one line comes close to all of them: then it is no clock."""
+        for after in (2, 3):
+            self.assertIsNone(self.starts(*self.boot(off={i: -3.5 for i in range(after, 5)})))
+        far = [(20, 10), (35, 10), (470, 10), (485, 10)]
+        self.assertIsNotNone(self.starts(*self.boot(far)))
+        self.assertIsNone(self.starts(*self.boot(far, off={2: -3.5, 3: -3.5})))
+
+    def test_a_short_arm_off_the_line(self):
+        """A run read a few times does not make or break the line. Between two arms on it, its arm is where the line says;
+        before the first or after the last there may be a cut, and it keeps its own start."""
+        short = [(5, 1.5), *self.ARMS, (290, 1.5)]
+        middle = [*self.ARMS[:2], (150, 1.5), *self.ARMS[2:]]
+        self.assertEqual(self.starts(*self.boot(middle, off={2: 1.5})), [0.0] * 6)
+        self.assertEqual(self.starts(*self.boot(middle, off={2: -6.0})), [0.0] * 6)
+        self.assertEqual(self.starts(*self.boot(short, off={0: 1.5, 6: -3.5})), [None, *[0.0] * 5, None])
+        self.assertEqual(self.starts(*self.boot(short, off={0: 0.15, 6: -0.15})), [0.0] * 7)
+        self.assertIsNone(self.starts(*self.boot([(20, 3.5), (50, 3.5), (160, 3.5), (200, 3.5)])))    # 7 readings each
+        self.assertIsNotNone(self.starts(*self.boot([(20, 4), (50, 4), (160, 4), (200, 4)])))
+
+    def test_a_boot_of_its_own(self):
+        """Two packs in one clip: each has its own line, or none."""
+        (r1, l1), (r2, l2) = self.boot(), self.boot(self.ARMS[:2])
+        logs = l1 + [dict(l, boot=1) for l in l2]
+        runs = r1 + [dict(v, **{k: v[k] + 300 for k in ("start", "first", "end")}) for v in r2]
+        self.assertEqual(list(pairing.boot_lines(runs, logs, [(i, i) for i in range(7)])), [0])
+
+
 class DetectLayoutRateTest(unittest.TestCase):
     """Review on #30: detect_layout scored a layout by readings that count on at 1 s/s (a step of 2 +- 0.6 s at
     0.5 fps); a clock running 2.2x the clip (2026-10-14 007) steps about 4.4 s, so no layout scored and 007's
