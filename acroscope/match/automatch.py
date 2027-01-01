@@ -95,6 +95,10 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
             best = (score, pairs, logs, idx["file"])
     _, pairs, logs, bbl = best if best else ((0, 0), [], [], None)
     full = fulls.get(bbl)
+    # which run is which arm is settled: from here on its start is read finer, where the picture lets it (#171)
+    for vi, _ in pairs:
+        start = osd.fine_start(path, rt["layout"], varms[vi])
+        varms[vi] = dict(varms[vi], fine=start is not None, **({} if start is None else {"start": start}))
     fits = pairing.fit_boots(varms, logs, pairs)
     duration = next((v.get("duration") for v in s["videos"] if v["file"] == path.name), None)
     matches = []
@@ -104,7 +108,8 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
         offset = round(v["start"] - max(0.0, e), 2) if e is not None else v["start"]
         matches.append({"video": path.name, "bbl": l["bbl"], "arm": l["index"], "offset": offset,
                         "video_start": v["start"], "video_length": v["length"], "log_length": l["length"],
-                        "note": f"osd automatch: timer run {v['length']} s vs log {l['length']} s, total before {v['total_before']} vs {l['cum_before']} ({v['readings']} readings)"
+                        "note": f"osd automatch: timer run {v['length']} s vs log {l['length']} s, total before {v['total_before']} vs {l['cum_before']} ({v['readings']} readings), "
+                                + ("start read finer" if v["fine"] else f"start from the {fps:g} fps reading")
                                 + ("" if abs(v["length"] - l["length"]) <= 2 else "; placed by the boot's offset, the run reads shorter than the arm")})
     real = [(varms[vi]["start"], logs[li]["index"]) for vi, li in pairs]
     for li, start in pairing.derive_unread(logs, pairs, fits, duration):

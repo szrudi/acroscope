@@ -14,6 +14,7 @@ It works from the footage:
    OSD's font (an [OSD profile](osd-profiles.md)).
 2. It turns the timer runs into arm starts in video time.
 3. It aligns them to the log's arms by length, and by the total counter against the boot's cumulative length.
+4. It reads each matched arm's start once more, finer ([below](#the-start-of-an-arm)).
 
 The boot's cumulative length is the armed time of the power cycle before the arm, which is what the OSD's total
 shows. Every decoded arm of the boot counts in it, also one whose motors never spun. No run is matched to such an
@@ -25,11 +26,34 @@ A boot is a run of arms whose uptime keeps rising. Two power cycles are read as 
 in uptime than the second's first arm starts (#125). The second pack's totals are then off by the first one's armed
 time. The boot's uptime line then spans both power cycles.
 
-Offsets come out within about half a second, and the method carries across the static stretches the compression
-cuts out.
+The method carries across the static stretches the compression cuts out.
 
 What stays unmatched: arms shorter than about 2 s, arms whose timer never shows up readable, and clips without the
 OSD.
+
+### The start of an arm
+
+The 2 fps reading says which arm a run is. Its start is up to a tenth or two off: the timer counts in tenths, and
+frames half a second apart all see the same part of a tenth.
+
+So for each run that got an arm, automatch reads up to 16 more frames from the middle of the run, a little over a
+tenth apart (about two seconds of the clip), each with its real time in the clip. The start comes from their mean.
+
+| Case | What the start is |
+|---|---|
+| At least 8 of those frames agree, within 0.3 s of the 2 fps start | The finer one. The match's note says "start read finer". |
+| They do not (static, a cut in the picture there) | The 2 fps one. The note says "start from the 2 fps reading". |
+| A timer without tenths, or the total armed time alone | The 2 fps one. Nothing more is read. |
+| An arm derived from its boot's line | On the line through the boot's starts, the finer ones included. |
+| A clip that starts inside the arm | As the first two rows, from the middle of what the clip shows of it. |
+| Static cut out inside the arm | Right for the side of the cut the matched run is on, as before: the frames come from the middle of that side. |
+| A run shorter than about 1.5 s | Mostly the 2 fps one: too few frames. |
+
+What is left was measured on 63 arms against the picture's motion and the gyro: 0.04 s on the median arm, under
+0.08 s on nine in ten. Most of it is the timer's own: it starts a little sooner or later against the log, arm by arm.
+
+The clip's clock and the log's differ by about 0.3 %, and a match has one offset. Taken in the middle of the arm, that
+offset is off the least at both ends: about 0.1 s in an arm of a minute.
 
 ### What a clip may match
 

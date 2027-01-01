@@ -131,6 +131,26 @@ class AutomatchTest(unittest.TestCase):
         self.assertEqual(self.arms(r), [2])                                       # arm 6 is the 40 s run's length exactly, and free
         self.assertEqual(tuple(r["arm_window"]), (None, 5))
 
+    def test_a_matched_run_starts_where_the_finer_reading_says(self):
+        """#171: which arm a run is comes from the 2 fps reading; then its start is read finer, and kept as it was
+        where that says nothing. The note says which it is."""
+        asked = []
+
+        def fine(path, layout, run):
+            asked.append((path.name, layout, run["start"]))
+            return 9.83 if run["start"] == 10.0 else None
+        self.db.set_match("2026-10-02", "2026-10-02_002.mp4", BBL, 3, 5.0)                 # bounds nothing here but arms 1-3
+        with mock.patch.object(osd, "fine_start", fine):
+            r = automatch.automatch("2026-10-03", "2026-10-03_001.mp4")
+            self.assertEqual([(m["arm"], m["offset"]) for m in r["matches"]], [(5, 9.83), (6, 100.0)])
+            self.assertTrue(r["matches"][0]["note"].endswith("(20 readings), start read finer"), r["matches"][0]["note"])
+            self.assertTrue(r["matches"][1]["note"].endswith("(80 readings), start from the 2 fps reading"), r["matches"][1]["note"])
+            self.assertEqual(asked, [("2026-10-03_001.mp4", "air65f", 10.0), ("2026-10-03_001.mp4", "air65f", 100.0)])
+            asked.clear()                                                                   # a run without an arm is not read again
+            self.db.set_match("2026-10-02", "2026-10-02_002.mp4", BBL, 5, 5.0)
+            self.assertEqual([m["arm"] for m in automatch.automatch("2026-10-03", "2026-10-03_001.mp4")["matches"]], [6])
+            self.assertEqual([t for _, _, t in asked], [100.0])
+
     def test_proposals_earlier_in_the_run_count(self):
         pending = [{"session": "2026-10-02", "video": "2026-10-02_002.mp4", "name": "2026-10-02_002", "bbl": BBL, "arm": 5}]
         self.assertEqual(self.arms(automatch.automatch("2026-10-03", "2026-10-03_001.mp4", pending=pending)), [6])
@@ -639,7 +659,7 @@ class MotorsOffTotalTest(unittest.TestCase):
         index = lambda: {"file": BBL, "boots": [{"arms": [1, 2, 3, 4, 5, 6]}, {"arms": [7, 8]}],
                          "arms": [{"index": i, "length": l, "frames": 100, "motors_spun": spun, "vbat_start": 4.2, "uptime_start": up,
                                    "truncated": False} for i, (l, spun, up) in self.arms_of.items()]}
-        runs = lambda p: [{"start": s, "end": s + l, "length": l, "timer_max": l, "total_before": tb, "readings": int(2 * l)}
+        runs = lambda p: [{"start": s, "first": s, "end": s + l, "length": l, "timer_max": l, "total_before": tb, "readings": int(2 * l)}
                           for s, l, tb in self.runs_of[p.name[-7:-4]]]
         for p in [mock.patch.object(sessions, "_store", self.db), mock.patch.object(sessions, "SERVER_URL", ""),
                   mock.patch.object(osd, "read_stats", lambda p, r, layout: [{} for _ in r]),
@@ -675,6 +695,12 @@ class MotorsOffTotalTest(unittest.TestCase):
         r = automatch.automatch(self.S, f"{self.S}_001.mp4")
         self.assertEqual([(m["arm"], m["offset"]) for m in r["matches"]], [(4, 4.4), (5, 52.5), (6, 101.1)])
         self.assertEqual(r["unmatched_video_arms"], [])
+
+    def test_a_derived_arm_lies_on_the_line_of_the_finer_starts(self):
+        del self.runs_of["001"][1]                                                          # arm 5's timer not read
+        with mock.patch.object(osd, "fine_start", lambda path, layout, run: round(run["start"] - 0.1, 2)):
+            r = automatch.automatch(self.S, f"{self.S}_001.mp4")
+        self.assertEqual([(m["arm"], m["offset"], bool(m.get("derived"))) for m in r["matches"]], [(4, 4.3, False), (5, 52.4, True), (6, 101.0, False)])
 
     def test_the_arm_before_a_run_still_has_no_run_of_its_own(self):
         """Counted in the total, never matched: a run as long as an arm whose motors never spun, at that arm's place

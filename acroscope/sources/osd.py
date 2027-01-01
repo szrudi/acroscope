@@ -17,6 +17,7 @@ automatch).
 """
 import json
 import math
+import re
 import subprocess
 from pathlib import Path
 
@@ -32,8 +33,18 @@ SHIFTS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]   # the analog pic
 # The OSD shows a timer value about this long after the log reached it (OSD refresh, the analog link, the DVR):
 # measured on 10-10 001 frame by frame against a yaw snap and a roll (#4, automatch 0.17-0.27 s late with the
 # tenths timer), and consistent with the +0.2 s calibrated earlier on whole-second timers (where the floor of the
-# seconds adds +0.5 on average: 0.5 - 0.25 = 0.25).
+# seconds adds +0.5 on average: 0.5 - 0.25 = 0.25). For a timer with tenths it was measured again (#171), against the
+# picture's motion and the gyro: TENTHS_LAG, for the 2 fps reading, is the median of 63 arms of 14 clips, both quads.
 OSD_LAG = 0.25
+TENTHS_LAG = 0.33
+# The fine reading of a run's start (fine_start, #171): frames about FINE_STEP s apart, by their real times. Not a
+# multiple of the tenth the timer counts in: frames in step with it all see the same part of a tenth, and then no
+# number of them says where in it the start is (which is what the 2 fps reading suffers from).
+FINE_STEP = 0.11
+FINE_FRAMES = 16
+FINE_MIN = 8               # readings that must agree, or there is no fine start
+FINE_LAG = 0.45            # set on five of those clips (0.444); the nine others' median comes out 0.03 s late with it. Larger
+                           # than TENTHS_LAG, as these are the frames' real times and the timer's floor is taken off
 OSD_VERSION = 9     # bump when a layout's geometry or the reading format changes: it keys the per-clip cache (9: the
                     # hand-measured layouts and the learned templates gone, every layout derived)
 SHIPPED = Path(__file__).parent / "osd-profiles.json"
@@ -155,6 +166,21 @@ def _frames(path: Path, fps: float = 2.0, start: float = 0.0, end: float | None 
         yield start + i / fps, buf
         i += 1
     p.wait()
+
+
+def _stretch(path: Path, start: float, end: float, step: float, layout: str) -> list[tuple[float, bytes]]:
+    """The clip's own frames from `start` to `end`, `step` s or a little more apart: [(t, gray crop of the timer area)],
+    each with its real time in the clip (_frames' times are the fps filter's labels, which at 2 fps are about a
+    quarter of a second before the frame it hands out)."""
+    x, y, w, h = _crop(layout)
+    fr = _layout(layout).get("frame")
+    vf = (f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{step})',showinfo," + (f"scale={fr[0]}:{fr[1]}," if fr else "")
+          + f"crop={w}:{h}:{x}:{y}")
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-ss", f"{start:.3f}", "-i", str(path), "-t", f"{end - start:.3f}", "-an",
+                        "-vf", vf, "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+    times = [round(start, 3) + float(t) for t in re.findall(rb"pts_time:([0-9.]+)", r.stderr)]
+    n = w * h
+    return [(t, r.stdout[i * n:(i + 1) * n]) for i, t in enumerate(times) if (i + 1) * n <= len(r.stdout)]
 
 
 def _cell(buf: bytes, col: int, row: int, layout: str = "otto-bold-v3", dx: int = 0, dy: int = 0) -> list[float]:
@@ -477,14 +503,43 @@ def arms_from_timers(rows: list[dict], fps: float = 2.0, min_readings: int = 3) 
             continue
         keys = sorted(p[0] for p in c)
         # the timer shows the floor of its last digit (half a unit early on average), and the picture shows it
-        # OSD_LAG after the log did
+        # OSD_LAG (TENTHS_LAG) after the log did
         tenths = any(p[2] != int(p[2]) for p in c)
-        start = keys[len(keys) // 2] + (0.05 if tenths else 0.5) - OSD_LAG
+        start = keys[len(keys) // 2] + (0.05 - TENTHS_LAG if tenths else 0.5 - OSD_LAG)
         vmax = max(vs)
         tb = [p[3] - p[2] for p in c if p[3] is not None]
-        arms.append({"start": round(start, 2), "end": round(c[-1][1], 2), "length": round(vmax + (0.05 if tenths else 0.5), 2), "timer_max": vmax,
+        arms.append({"start": round(start, 2), "first": round(c[0][1], 2), "end": round(c[-1][1], 2), "length": round(vmax + (0.05 if tenths else 0.5), 2), "timer_max": vmax,
                      "total_before": sorted(tb)[len(tb) // 2] if tb else None, "readings": len(c)})
     return _drop_ghosts(arms)
+
+
+def fine_start(path: Path, layout: str, run: dict) -> float | None:
+    """The start of a run arms_from_timers() found, from up to FINE_FRAMES frames in the middle of its readings (not of
+    start to end: a run after a cut inside its arm starts where the clip shows something else; #171), or None when
+    they do not say it clearly: fewer than FINE_MIN of them agree (static, a cut in the picture there), or they say
+    another start than the run's. Also None for a timer without tenths. The middle, because the clip's clock and the
+    log's differ by about 0.3 % and a match has one offset for the whole arm: there it is off the least at both
+    ends."""
+    L = _layout(layout)
+    fmt = L["formats"][L.get("arm_row", 0) if len(L["formats"]) > 1 else 0]
+    decimals = fmt.partition(".")[2].count("d")             # an "x" is a cell past the picture's edge
+    if L["cumulative"] or not decimals:
+        return None
+    unit = 10 ** -decimals                                  # of the timer's last digit, which shows the floor
+    first, last = run["first"], run["end"]
+    half = min(FINE_FRAMES * FINE_STEP, last - first) / 2
+    tpl = _load_templates(layout)
+    keys = []
+    for t, buf in _stretch(path, (first + last) / 2 - half, (first + last) / 2 + half, FINE_STEP, layout):
+        arm, _, conf = read_frame(buf, tpl, layout)
+        if arm and conf >= 0.01:
+            keys.append(t - arm)
+    if not keys:
+        return None
+    mid = sorted(keys)[len(keys) // 2]
+    keys = [k for k in keys if abs(k - mid) <= 0.15]        # one start gives keys a tenth and a screen refresh apart
+    start = sum(keys) / len(keys) - unit / 2 - FINE_LAG
+    return round(start, 2) if len(keys) >= FINE_MIN and abs(start - run["start"]) <= 0.3 else None
 
 
 def arms_from_cumulative(rows: list[dict], min_readings: int = 3) -> list[dict]:
