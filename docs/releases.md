@@ -105,88 +105,63 @@ To open it to the other machines of a network:
 ## A build of a branch beside a release
 
 A host that runs a released version can run a second acroscope beside it, built from a branch: a pull request
-tried on real clips before it is merged, on data of its own. [`compose.yaml`](../compose.yaml) is the file for
-that build. Every name, port and folder of the host's in it is a variable.
+tried on real clips before it is merged, on data of its own.
 
-| Variable | Unset | What it is |
-|---|---|---|
-| `ACROSCOPE_IMAGE` | `acroscope:local` | The name the build is kept under. |
-| `ACROSCOPE_CONTAINER` | `acroscope` | The server's container. The shares container is `<this>-shares`. |
-| `ACROSCOPE_HOST_PORT` | `8070` | The host's port for the player and the API. |
-| `ACROSCOPE_HOST_SHARES_PORT` | `8071` | The host's port for the shares. |
-| `ACROSCOPE_HOST_DATA` | `/data` | The data dir, on the host. |
-| `ACROSCOPE_HOST_CACHE` | `/opt/acroscope/cache` | The cache, on the host. |
-| `ACROSCOPE_HOST_STATE` | `/opt/acroscope/state` | The folder of the database, on the host. |
-| `ACROSCOPE_CPUS` | no limit | The cores the server's container may use: `1`, `1.5`. |
-| `ACROSCOPE_MEMORY` | no limit | The memory it may use, swap included: `1g`, `1536m`. |
+Give the second instance a compose file of the host's own, not the branch's `compose.yaml`. The branch then
+comes in at one place, as the build's context, and changes the code and nothing of what is mounted, published
+or named:
 
-- **Unset, they give the one instance of a host**: what the file had before it had variables.
-- **They are compose's**, read when the stack starts, and not [settings](data.md#settings) of the server. In the
-  container the three folders stay `/data`, `/cache` and `/state`.
-- **Where a stack manager deploys the file**, they go into the stack's environment. By hand, into a `.env` beside
-  it.
+```yaml
+services:
+  acroscope:
+    build:
+      context: https://github.com/szrudi/acroscope.git#${BRANCH:-main}
+      args:
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"     # the Dockerfile reads the commit off .git
+    image: acroscope:branch
+    container_name: acroscope-branch
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    ports:
+      - "8170:8070"
+    volumes:
+      - /srv/acroscope-branch/data:/data
+      - /srv/acroscope-branch/cache:/cache
+      - /srv/acroscope-branch/state:/state
+    environment:
+      ACROSCOPE_LABEL: branch
+      ACROSCOPE_DROP_URL: https://drop-branch.example.org
+```
 
-The second instance, in a clone of the branch:
+`BRANCH=<a branch> docker compose -p acroscope-branch up -d --build` builds that branch's newest commit, and
+`http://<the host>:8170/api/version` says which one it is. Without `BRANCH` it is main's.
 
-1. Make three folders for it, and put a copy of a few sessions into the first (see below).
-2. Write a `.env` beside `compose.yaml` that sets **every** variable of the table to a value of its own, and the
-   two addresses when it has them:
-   ```
-   ACROSCOPE_IMAGE=acroscope:branch
-   ACROSCOPE_CONTAINER=acroscope-branch
-   ACROSCOPE_HOST_PORT=8170
-   ACROSCOPE_HOST_SHARES_PORT=8171
-   ACROSCOPE_HOST_DATA=/srv/acroscope-branch/data
-   ACROSCOPE_HOST_CACHE=/srv/acroscope-branch/cache
-   ACROSCOPE_HOST_STATE=/srv/acroscope-branch/state
-   ACROSCOPE_CPUS=1
-   ACROSCOPE_MEMORY=1536m
-   ACROSCOPE_SHARE_URL=https://shares-branch.example.org
-   ACROSCOPE_DROP_URL=https://drop-branch.example.org
-   ACROSCOPE_LABEL=branch
-   ```
-3. `docker compose -p acroscope-branch config`, and read it: no container name, port or folder in it is the first
-   instance's.
-4. `docker compose -p acroscope-branch up -d --build`.
-5. `http://<the host>:8170/api/version` says the branch's commit.
-
-What keeps the two apart:
-
-- **One variable left out is the first instance's.** A second server on the first one's database folder writes
-  into that database. Nothing in acroscope notices: SQLite lets two servers in.
-- **The project name is its own too** (`-p`, or the stack's name in a stack manager). Under the first one's,
-  compose takes the first instance's containers for this stack's and replaces them.
-- **The image's name is its own.** Kept under the first one's, the branch's build is what the first instance
-  starts from next time.
-- **Where a stack manager can run a command before a deploy**, have it refuse the deploy unless what
-  `docker compose config` prints is the second instance's stack, whole: keep that output as it should be and
-  compare the two, each service's `environment` apart. The file comes from the branch, and a branch can change
-  it. A check that only looks for its own folders, names and ports lets through the key nobody thought of: a
-  second tag under `build:` that is the first instance's image, or the Docker socket handed to the container.
-- **A clone made with a token holds the token**, in its `.git/config`, and `.git` is in the build's context
-  (the build reads the commit off it). A branch's `Dockerfile` can copy it out. This repository is public: give
-  the second instance's stack no account to clone with.
-- **A branch's code can write in the second instance's folders**, so it can put a link where `shares/` is in
-  its data dir. Docker follows a link at a mount's source, and the shares container then serves what the link
-  points to on the host, from its next start. That is a reason to run only branches you would run by hand.
+- **Everything of the host's in that file is the second instance's own**: the project's name (`-p`, or the
+  stack's name in a stack manager), the image's name, the container's, the port and the three folders. A second
+  server on the first one's database folder writes into that database, and nothing in acroscope notices: SQLite
+  lets two servers in. A build kept under the first one's image name is what the first instance starts from next
+  time.
+- **The builder asks the repository for the branch's newest commit at every build**, so a branch that moved is
+  built again. It needs git on the Docker host, and no clone there.
 - **`ACROSCOPE_LABEL`** puts a word beside the name in the header of the second instance's pages, and first in
   the tab's title, so that the two are told apart at a glance. The first instance, without one, looks as it did.
 - **The limits** leave the first instance its cores and its memory while the second one encodes a batch.
-- **The first instance's port** is as open to the second one's container as to any machine of the network. A
-  token on the first ([Who the server answers](access.md)) keeps a branch's code out of it.
-- **The root disk is shared** when both are on one host: the images, the build cache and the containers' logs.
-  `docker builder prune` after a while.
+- **No shares service in that file.** Without `ACROSCOPE_SHARE_URL` a share made there is a folder in its data
+  dir that nothing serves, and the player's preview shows its page.
+- **A branch's code still runs on the host's network**: the first instance's port is as open to the second one's
+  container as to any machine there. A token on the first ([Who the server answers](access.md)) keeps it out.
+  Run only branches you would run by hand.
 
-Its data is a copy, never the first instance's folders:
+Its data is a copy, never the first instance's folders, not even read-only: the server writes into its data
+dir, and a read-only mount would show a branch's code the first instance's share bundles and the nightly copies
+of its database.
 
-- **Not the same folders, and not read-only either.** The server writes into its data dir: what arrives, the
-  originals, the shares, the nightly copy of the database. On one it cannot write it starts, and each of those
-  fails. A read-only mount also shows the branch's code the first instance's share bundles and the nightly copies
-  of its database.
 - **A few sessions are enough**: their folders under `videos/` and `originals/`, and their logs in `blackbox/`
   ([Data layout](data.md)).
-- **The database is copied with SQLite**, not with `cp`: `sqlite3 <the database> ".backup <the copy>"`, or the
-  newest nightly copy in the data dir's `state/`. The newest writes of a running server are in the `-wal` file
+- **The database is copied with SQLite**, not with `cp`: the newest nightly copy in the data dir's `state/`, or
+  `sqlite3 <the database> ".backup <the copy>"`. The newest writes of a running server are in the `-wal` file
   beside its database.
 - **The copy carries the first instance's secrets.** `devices` holds the hash of every paired phone's token, and
   a phone paired with the first would be let in by the second. `shares` holds the tokens the public links are
@@ -195,15 +170,10 @@ Its data is a copy, never the first instance's folders:
 - **The sessions left out** go from `sessions` and from every table with a `session` column. A session whose
   folder is missing is otherwise listed with its clips gone.
 
-The phone:
-
-- **A phone pairs with one server.** The companion app's debug build installs beside a release build
-  ([its README](../android/README.md)), so one of them can be paired with each instance.
-- **`ACROSCOPE_DROP_URL` and `ACROSCOPE_SHARE_URL`** name the second instance's own addresses. With the first
-  one's, its pairing codes send the phone to the first instance and its share links point at bundles that are not
-  there.
-- **Do not free the card on the second instance's word.** The app deletes from the card what its server says it
-  has, and the second instance's data is a copy that is made again.
+The phone pairs with one server. The companion app's debug build installs beside a release build
+([its README](../android/README.md)), so one of them can be paired with each instance, and `ACROSCOPE_DROP_URL`
+names the second instance's own address for it. **Do not free the card on the second instance's word**: the app
+deletes from the card what its server says it has, and the second instance's data is a copy that is made again.
 
 ## Making a release
 
@@ -255,7 +225,7 @@ A release is made once. To take one back:
 | File in `.github/workflows/` | Runs on | What it does |
 |---|---|---|
 | `tests.yml` | Every pull request, whatever its base, and main. | The Python suite in three parts side by side, the page tests in a headless browser among them, and beside them the image's smoke test. |
-| `_image-smoke.yml` | Called by the two around it. | Builds the image three ways (from the clone through `compose.yaml`, with the commit as a build argument, from the files alone), and runs the first from `compose.example.yaml`: it must say its version and commit, serve its pages, and have ffmpeg. Then it starts `compose.yaml` as [a second instance](#a-build-of-a-branch-beside-a-release) beside that one: on its own names, ports and folders, limited, and the first one untouched. |
+| `_image-smoke.yml` | Called by the two around it. | Builds the image three ways (from the clone through `compose.yaml`, with the commit as a build argument, from the files alone), and runs the first from `compose.example.yaml`: it must say its version and commit, serve its pages, and have ffmpeg. |
 | `release.yml` | After `tests.yml` passed on main. | What is under [Making a release](#making-a-release). |
 | `android.yml` | A change to the app or to the drop. | The companion app's tests and a debug build. |
 

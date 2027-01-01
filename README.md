@@ -146,8 +146,8 @@ Every pull request runs the suite on GitHub, with the browser, and builds and st
 
 The homelab runs it as two Komodo stacks, behind the homelab's SSO. `acroscope` is the released image, pinned to
 a version: `acroscope serve` over the LXC's bind mount of the `Data/fpv` dataset (szrudi/homelab#102).
-`acroscope-acc` builds a branch of this repo with `compose.yaml` and runs it beside the first, on a copy of a few
-sessions ([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)).
+`acroscope-acc` is a build of a branch of this repo beside the first, on a copy of a few sessions
+([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)).
 
 - **The database** is live on the host in `/opt/acroscope/state`; a nightly copy lands in the data dir's `state/`,
   so clips and index restore from one snapshot.

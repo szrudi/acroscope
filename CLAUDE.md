@@ -293,17 +293,15 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   `/opt/acroscope/cache` on the LXC (decoded arms, frames, OSD readings, probes). Disposable.
 - Hosted player: two Komodo stacks on the homelab's acroscope LXC, behind the homelab's SSO. **Prod** (`acroscope`)
   runs a released image, pinned to its version: a merge to main changes nothing there, and a new release reaches it
-  when Rudi says so (a tag bump and a redeploy). **Acceptance** (`acroscope-acc`) is git-backed against this repo
-  and built from a branch, main or a pull request's, on a copy of a few sessions: nothing of prod's data, and its
-  own upload door for the phone's debug build. Not auto-deployed: a branch is put there and redeployed by hand (the
-  Komodo API; the calls, the addresses and the health checks are in the homelab repo, private, see below). So a
-  change is tried on acceptance **before** its pull request is merged, and the proxied CLI commands run prod's
-  release: what is not released yet is testable from joan against acceptance's server (`ACROSCOPE_URL`), or
-  against a local one with data pulled through `/video/...` and `/api/file`. Acceptance's stack runs
-  `compose.yaml` from the branch it deploys, with every variable of that file set in its environment, and a check
-  on the host refuses a deploy whose resolved file names anything of prod's: a change to `compose.yaml` that adds
-  a mount, a port or a container is refused there until the homelab's check knows it
-  ([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)). Hosting docs:
+  when Rudi says so (a tag bump and a redeploy). **Acceptance** (`acroscope-acc`) is a build of a branch, main or a
+  pull request's, on a copy of a few sessions: nothing of prod's data, and its own upload door for the phone's debug
+  build. Its compose file is the host's own and takes the branch only as the build's context
+  ([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)), so a change to
+  `compose.yaml` here reaches neither stack by itself. Not auto-deployed: a branch is put there and redeployed by
+  hand (the Komodo API; the calls, the addresses and the health checks are in the homelab repo, private, see
+  below). So a change is tried on acceptance **before** its pull request is merged, and the proxied CLI commands
+  run prod's release: what is not released yet is testable from joan against acceptance's server
+  (`ACROSCOPE_URL`), or against a local one with data pulled through `/video/...` and `/api/file`. Hosting docs:
   homelab repo `services/acroscope/README.md`; `~/repos/homelab` is a shared checkout usually on another branch, so
   read it with `git show origin/main:services/acroscope/README.md`; any change there follows homelab's own
   CLAUDE.md.
@@ -329,14 +327,13 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
   the run unless the script lists it (`MAY_SKIP`: the real-data pins, and a test that needs a user namespace; a
   test that skips for another reason gets its reason there, or the container what it needs); beside them
   `_image-smoke.yml`, which builds the image three ways (the first through
-  `compose.yaml`, as the acceptance stack does) and starts it from `compose.example.yaml` (the file for other
-  people: it pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it
-  without one and with one), then starts `compose.yaml` as a second instance beside that one. joan has no Docker: a
+  `compose.yaml`, from a clone) and starts it from `compose.example.yaml` (the file for other people: it
+  pulls the image, publishes the port on 127.0.0.1 and takes a token from `.env`; the workflow starts it without
+  one and with one). joan has no Docker: a
   change to the Dockerfile or to either compose file is tested by that workflow, on the PR. `compose.yaml` builds
-  the repo and is the acceptance stack's; prod's file is the release's `compose.yaml` without its `build:` line and
-  with the image pinned, so a setting added to `compose.yaml` reaches prod when that file is brought up to the
-  release by hand. Unset, every variable of `compose.yaml` is the one instance's value (`tests/test_compose.py`
-  pins them): a changed default moves a host's only instance off its data.
+  the repo from a clone and is no live stack's file as it is: prod's is the release's `compose.yaml` without its
+  `build:` line and with the image pinned, so a setting added here reaches prod when that file is brought up to a
+  release by hand.
 - Backlog: GitHub issues on `szrudi/acroscope`. The flight-analysis session files them; this session implements.
 
 ## Conventions
