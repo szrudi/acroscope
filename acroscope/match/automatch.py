@@ -104,10 +104,13 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
     # which arms the clip holds is settled: from here on they start where their boot's line says, if it can be trusted (#171)
     lines = {b: f for b, f in pairing.boot_lines(varms, logs, pairs).items() if not fits[b].get("rejected")}
     fits.update(lines)
+    off = set()                            # (boot, side of its line) where a run kept its own start: what is there may be past a cut
     for vi, li in pairs:
         v, line = varms[vi], lines.get(logs[li]["boot"])
         start = pairing.on_line(line, v, logs[li]) if line else None
         v["start_from"] = "the timer"
+        if line and start is None:
+            off.add((logs[li]["boot"], pairing.side(line, logs[li])))
         if start is not None:
             v["start_from"] = f"the line of {line['n']} arms ({start - v['start']:+.2f} s from the timer's)"
             v["start"] = start
@@ -122,8 +125,8 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
                                 + ("" if abs(v["length"] - l["length"]) <= 2 else "; placed by the boot's offset, the run reads shorter than the arm")})
     for li, start in derived:
         l, f = logs[li], fits[logs[li]["boot"]]
-        if l["boot"] in lines:
-            start = round(pairing._at(f, l["uptime_start"]), 2)
+        if l["boot"] in lines and (l["boot"], pairing.side(f, l)) not in off:
+            start = round(pairing._at(f, l["uptime_start"] + l["length"] / 2) - l["length"] / 2, 2)      # right in its middle, as the read ones
         matches.append({"video": path.name, "bbl": l["bbl"], "arm": l["index"], "offset": start, "video_start": start,
                         "video_length": None, "log_length": l["length"], "derived": True,
                         "note": f"derived from the boot's fit (video = {f['a']:.5f} x uptime + {f['b']:.2f}, {f['n']} arms read), the arm's timer was not read"})

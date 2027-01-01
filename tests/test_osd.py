@@ -134,6 +134,19 @@ class BootLineTest(unittest.TestCase):
         # the 90 s arm's start as it is right in its middle: at its first frame the same line is 0.11 s further
         self.assertAlmostEqual(line["a"] * 50 + line["b"] - runs[1]["start"], 0.11, delta=0.01)
 
+    def test_the_sides_of_a_line(self):
+        line = {"from": 25.0, "to": 255.0}
+        self.assertEqual([pairing.side(line, {"uptime_start": u, "length": 10.0}) for u in (19, 20, 100, 250, 251)], [-1, 0, 0, 0, 1])
+
+    def test_an_arm_read_in_part(self):
+        """The timer read only near the end of a long arm: its start is right there, not in the arm's middle."""
+        runs, logs = self.boot()
+        s = 0.9975 * (50 + 80) + 5 - 80                                        # the line at the arm's second 80
+        runs[1] = dict(runs[1], start=round(s, 2), first=s + 75, end=s + 85)
+        line = pairing.boot_lines(runs, logs, [(i, i) for i in range(5)])[0]
+        self.assertAlmostEqual(line["a"], 0.9975, places=4)
+        self.assertAlmostEqual(pairing.on_line(line, runs[1], logs[1]), s, delta=0.011)
+
     def test_the_timers_own_tenth_goes(self):
         runs, logs = self.boot(off={0: 0.08, 1: -0.09, 2: -0.05, 3: 0.1, 4: -0.04})
         line = pairing.boot_lines(runs, logs, [(i, i) for i in range(5)])[0]
@@ -145,7 +158,8 @@ class BootLineTest(unittest.TestCase):
         self.assertIsNone(self.starts(*self.boot(self.ARMS[2:])))                                   # three arms
         self.assertIsNone(self.starts(*self.boot([(20, 8), (32, 8), (44, 8), (78, 8)])))            # within a minute
         self.assertIsNotNone(self.starts(*self.boot([(20, 8), (32, 8), (44, 8), (81, 8)])))
-        self.assertIsNone(self.starts(*self.boot(a=0.993)))                                         # no clock of a DVR
+        self.assertIsNotNone(self.starts(*self.boot(a=0.9955)))
+        self.assertIsNone(self.starts(*self.boot(a=0.9935)))                                         # no clock of a DVR
         self.assertIsNone(self.starts(*self.boot(a=1.007)))
         self.assertIsNone(self.starts(*self.boot(off={2: 0.3})))                                    # one of them off: a wrong pair
         self.assertIsNone(self.starts(*self.boot(off={2: -0.3})))
@@ -171,7 +185,7 @@ class BootLineTest(unittest.TestCase):
         self.assertEqual(self.starts(*self.boot(middle, off={2: 1.5})), [0.0] * 6)
         self.assertEqual(self.starts(*self.boot(middle, off={2: -6.0})), [0.0] * 6)
         self.assertEqual(self.starts(*self.boot(short, off={0: 1.5, 6: -3.5})), [None, *[0.0] * 5, None])
-        self.assertEqual(self.starts(*self.boot(short, off={0: 0.15, 6: -0.15})), [0.0] * 7)
+        self.assertEqual(self.starts(*self.boot(short, off={0: 0.18, 6: -0.18})), [0.0] * 7)
         self.assertIsNone(self.starts(*self.boot([(20, 3.5), (50, 3.5), (160, 3.5), (200, 3.5)])))    # 7 readings each
         self.assertIsNotNone(self.starts(*self.boot([(20, 4), (50, 4), (160, 4), (200, 4)])))
 

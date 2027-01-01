@@ -15,8 +15,8 @@ LINE_READINGS = 8          # of an arm's timer, for it to be one of them: a hop 
                            # with the hop beside it, often enough (every start more than 0.3 s off its line but a cut's)
 LINE_SPAN = 60             # seconds from the first of them to the last
 LINE_OFF = 0.2             # seconds each of them may be off the line; a start read at 2 fps is off up to 0.15
-LINE_CLOCK = 0.006         # the clocks differ by 0.0 to 0.45 % on those boots. A cut of 3.5 s (the shortest there is)
-                           # bends the line of an eight-minute clip beyond it, wherever its arms are
+LINE_CLOCK = 0.006         # the clocks differ by 0.0 to 0.45 % on those boots. A cut of 3 s (the shortest the encode makes)
+                           # bends the line beyond it in a clip of up to eight minutes, wherever its arms are
 
 
 def flown_arms(idx: dict) -> list[dict]:
@@ -185,6 +185,12 @@ def boot_lines(video_arms: list[dict], log_arms: list[dict], pairs: list[tuple[i
         if abs(f["a"] - 1) <= LINE_CLOCK and all(abs(y - _at(f, x)) <= LINE_OFF for x, y in xy):
             out[b] = {**f, "n": len(xy), "from": round(lo, 2), "to": round(hi, 2)}
     return out
+
+
+def side(line: dict, l: dict) -> int:
+    """Where an arm is along a boot's line: -1 before its first arm, 1 after its last, 0 between them."""
+    mid = l["uptime_start"] + l["length"] / 2
+    return (mid > line["to"]) - (mid < line["from"])
 
 
 def on_line(line: dict, v: dict, l: dict) -> float | None:

@@ -713,6 +713,26 @@ class MotorsOffTotalTest(unittest.TestCase):
         self.assertEqual((m["offset"], m["video_start"], m["derived"]), (125.0, 125.0, True))         # not 0.2 s off after the hop
         self.assertIn("4 arms read", m["note"])
 
+    def test_an_arm_not_read_past_a_cut_stays_in_order(self):
+        """A hop after the line's last arm that keeps its own start says something was cut out: an unread arm before it, also
+        past the line, is not put on the line either (it came out after the hop)."""
+        ups = {1: (10.0, 20.0), 2: (40.0, 30.0), 3: (300.0, 25.0), 4: (400.0, 15.0), 5: (425.0, 1.0), 6: (427.5, 2.0)}
+        for cut, arm5 in ((3.5, None), (0.0, 0.9975 * 425.5 + 4.5)):                       # without a cut it is on the line
+            self.arms_of.update({i: (l, True, u) for i, (u, l) in ups.items()})
+            before, self.runs_of["001"] = 0.0, []
+            for i, (u, l) in ups.items():
+                if i != 5:
+                    self.runs_of["001"].append((round(0.9975 * (u + l / 2) - l / 2 + 5 - (cut if i == 6 else 0), 2), l, before))
+                before = round(before + l, 1)
+            self.db.upsert_video(self.S, f"{self.S}_001.mp4", 500.0, name=f"{self.S}_001")
+            with self.tenths():
+                r = automatch.automatch(self.S, f"{self.S}_001.mp4")
+            self.assertEqual([m["arm"] for m in r["matches"]], [1, 2, 3, 4, 5, 6])          # in the clip's order
+            five = r["matches"][4]
+            self.assertTrue(five["derived"])
+            if arm5:
+                self.assertAlmostEqual(five["offset"], arm5, delta=0.02)
+
     def test_without_a_line_each_arm_keeps_its_own_start(self):
         for off in ((0.1, -0.1, 1.2, -0.1, 0.5, 0.0), (0.0, 0.0, 0.0, -4.0, -4.0, -4.0)):              # one long arm off; a cut
             self.pack(*off)

@@ -56,7 +56,7 @@ Otherwise every arm of the boot keeps the start from its own timer.
 | A short run off the line, between two arms on it | On the line. Nothing was cut out there, so the run is misread or is the hop beside it. |
 | A short run off the line, before its first arm or after its last | From its own timer: there may be a cut. |
 | A timer without tenths, or the total armed time alone | From its own timer. |
-| An arm whose timer was not read | Derived, on the same line. |
+| An arm whose timer was not read | Derived, on the same line. Not on a side of it where a short run kept its own start: there as without a line. |
 | A match set by hand | As it was set. |
 
 The match's note says which: "start from the timer", or "start from the line of 9 arms (-0.07 s from the timer's)".
