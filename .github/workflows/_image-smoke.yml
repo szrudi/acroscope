@@ -2,7 +2,8 @@
 # is pushed or tagged. Three builds: from the clone as it is, through compose.yaml (how a stack that builds this
 # repo builds it: the commit is read off .git), with the commit as a build argument (how a release builds it), and
 # from the files alone (no .git, no argument: it must still build, and names no commit). Docker as the runner has
-# it, nothing set up: the builder a `docker compose build` on any host uses.
+# it, nothing set up: the builder a `docker compose build` on any host uses. The first build is started twice: from
+# compose.example.yaml, and from compose.yaml as a second instance beside that one.
 name: image smoke test
 
 on:
@@ -109,6 +110,49 @@ jobs:
           if grep -q "WARNING" <<< "$after"; then echo "a server with a token warns"; exit 1; fi
           if grep -q "$token" <<< "$after"; then echo "the log holds the token"; exit 1; fi
 
+      # compose.yaml as a second instance on a host that runs one already (docs/releases.md): every name, port and
+      # folder its own and the limits set, while the first one, still the example's, is neither replaced nor stopped
+      - name: compose.yaml as a second instance beside the first
+        run: |
+          first=$(docker inspect -f '{{.Id}}' acroscope)
+          mkdir -p second/data second/cache second/state
+          printf '%s\n' \
+            "ACROSCOPE_IMAGE=acroscope:second" \
+            "ACROSCOPE_CONTAINER=acroscope-second" \
+            "ACROSCOPE_HOST_PORT=18070" \
+            "ACROSCOPE_HOST_SHARES_PORT=18071" \
+            "ACROSCOPE_HOST_DATA=$PWD/second/data" \
+            "ACROSCOPE_HOST_CACHE=$PWD/second/cache" \
+            "ACROSCOPE_HOST_STATE=$PWD/second/state" \
+            "ACROSCOPE_CPUS=1" \
+            "ACROSCOPE_MEMORY=512m" > second/.env
+          docker tag acroscope:smoke acroscope:second
+          docker compose -p second --env-file second/.env -f compose.yaml up -d --no-build
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:18070/api/version > /dev/null; then break; fi
+            sleep 0.5
+          done
+          test "$(curl -sf http://127.0.0.1:18070/api/version | jq -r .commit)" = "$(git rev-parse HEAD)"
+          of() { docker ps --filter "label=com.docker.compose.project=$1" --format '{{.Names}}' | sort | tr '\n' ' '; }
+          test "$(of second)" = "acroscope-second acroscope-second-shares "
+          # the folders it was given, and no other of the host's
+          mounts() { docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$1" | sed '/^$/d' | sort | tr '\n' ' '; }
+          test "$(mounts acroscope-second)" = "$PWD/second/cache $PWD/second/data $PWD/second/state "
+          test "$(mounts acroscope-second-shares)" = "$PWD/second/data/shares $PWD/shares.Caddyfile "
+          test -f second/state/acroscope.db
+          # limited: one core, 512 MB
+          limits=$(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' acroscope-second)
+          echo "$limits"
+          test "${limits% *}" = "1000000000 536870912"
+          # its shares container serves its own folder
+          docker exec acroscope-second sh -c 'mkdir -p /data/shares/tok && echo second > /data/shares/tok/index.html'
+          test "$(curl -sf http://127.0.0.1:18071/tok/)" = "second"
+          # the first one is the container it was, runs, and still asks for its token
+          test "$(docker inspect -f '{{.Id}} {{.State.Running}}' acroscope)" = "$first true"
+          test "$(of smoke)" = "acroscope "
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8070/api/sessions)" = 401
+          test ! -e smoke/data/shares/tok
+
       - name: with the commit as a build argument, it says that one
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' acroscope/__init__.py)
@@ -129,4 +173,6 @@ jobs:
 
       - name: the server's log
         if: always()
-        run: docker compose -f smoke/compose.yaml logs --no-color || true
+        run: |
+          docker compose -f smoke/compose.yaml logs --no-color || true
+          docker compose -p second --env-file second/.env -f compose.yaml logs --no-color || true
