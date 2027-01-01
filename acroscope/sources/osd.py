@@ -127,7 +127,8 @@ def _crop(layout: str) -> tuple[int, int, int, int]:
     bottom = min(L["rows"][-1] + gy + gh + 2, fh)       # nor below it: ffmpeg would move a crop past the bottom up
     h = bottom - top
     w = min(right, _frame_w(layout)) - left
-    return left, top, w + w % 2, h + h % 2 if top + h + h % 2 <= fh else h - h % 2
+    w += w % 2 if w < _frame_w(layout) else -(w % 2)      # an odd frame's full width: a strip wider than it is no crop to ffmpeg
+    return left, top, w, h + h % 2 if top + h + h % 2 <= fh else h - h % 2
 
 
 def digit_cols(layout: str, row: int) -> list[int]:
@@ -162,14 +163,14 @@ def _frames_by_layout(path: Path, fps: float, names: list[str]):
     and cut as _frames does it, and the strips come stacked in one picture, padded to the widest."""
     crops = [_crop(n) for n in names]
     wide, high = max(w for _, _, w, _ in crops), sum(h for *_, h in crops)
-    graph = f"[0:v]fps={fps},split={len(names)}" + "".join(f"[i{k}]" for k in range(len(names)))
+    graph = f"fps={fps},split={len(names)}" + "".join(f"[i{k}]" for k in range(len(names)))
     for k, (n, (x, y, w, h)) in enumerate(zip(names, crops)):
         fr = _layout(n).get("frame")
-        graph += f";[i{k}]" + (f"scale={fr[0]}:{fr[1]}," if fr else "") + f"crop={w}:{h}:{x}:{y},format=gray,pad={wide}:{h}[o{k}]"
+        graph += f";[i{k}]" + (f"scale={fr[0]}:{fr[1]}," if fr else "") + f"crop={w}:{h}:{x}:{y},format=gray,pad={wide}:{h}"
+        graph += f"[o{k}]" if len(names) > 1 else ""
     if len(names) > 1:                         # vstack takes two or more
-        graph += ";" + "".join(f"[o{k}]" for k in range(len(names))) + f"vstack=inputs={len(names)}[o]"
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-filter_complex", graph, "-map", "[o]" if len(names) > 1 else "[o0]",
-                          "-pix_fmt", "gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+        graph += ";" + "".join(f"[o{k}]" for k in range(len(names))) + f"vstack=inputs={len(names)}"
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-vf", graph, "-pix_fmt", "gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
     i = 0
     while len(buf := p.stdout.read(wide * high)) == wide * high:
         out, top = {}, 0

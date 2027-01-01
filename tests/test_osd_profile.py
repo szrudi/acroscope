@@ -437,10 +437,26 @@ class OneDecodeTest(unittest.TestCase):
                         want = list(osd._frames(clip, 0.5, layout=n))
                         self.assertGreater(len(want), 4)
                         self.assertEqual([(t, bufs[n]) for t, bufs in got], want, n)
+                # two pictures in one file: both read the one ffmpeg takes for the best, not the first
+                two = Path(tmp) / "two.mkv"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=8", "-i", str(clip), "-map", "0:v", "-map", "1:v",
+                                "-c:v", "libx264", "-disposition:v", "0", str(two)], check=True)
+                self.assertEqual([b["ntsc"] for _, b in osd._frames_by_layout(two, 0.5, ["ntsc", "pal"])], [b for _, b in osd._frames(two, 0.5, layout="ntsc")])
                 real, run = subprocess.Popen, []
                 with mock.patch.object(osd.subprocess, "Popen", lambda cmd, **k: run.append(cmd) or real(cmd, **k)):
                     self.assertEqual(osd.detect_layout(clip), "ntsc")
                 self.assertEqual(len([c for c in run if c[0] == "ffmpeg"]), 1)
+
+    def test_a_strip_as_wide_as_an_odd_frame_fits_it(self):
+        """One layout ffmpeg cannot crop would leave every layout without a frame: its strip stays inside its frame."""
+        p = osdprofile.make(syn.DUMP.replace("osd_tim_2_pos = 2422", "osd_tim_2_pos = 2400"), mcm=syn.mcm_text(syn.font_chars()), font="synth", grid={"w": 649, "x": -24})
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = syn.make_clip(Path(tmp) / "c.mp4", syn.font_chars(), osdprofile.derive(synth_profile())["grid"], seconds=12)
+            with mock.patch.object(osd, "PROFILE_SOURCE", lambda: ({"version": 1, "profiles": {"good": synth_profile(), "odd": p}}, "t")), \
+                    mock.patch.object(osd, "SHIPPED", Path(tmp) / "none.json"):
+                self.assertEqual(sorted(osd.layouts()), ["good", "odd"])
+                self.assertEqual((osd._crop("odd")[0], osd._crop("odd")[2]), (0, 648))
+                self.assertEqual(osd.detect_layout(clip), "good")
 
 
 def profile_with(extra: str, **kw) -> dict:
