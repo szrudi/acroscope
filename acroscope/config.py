@@ -50,15 +50,15 @@ NAMES_ONLY = os.environ.get("ACROSCOPE_NAMES_ONLY") == "1"
 
 VIDEOS_DIR = DATA_DIR / "videos"
 BLACKBOX_DIR = DATA_DIR / "blackbox"
+# A word for this server, for a host that runs more than one of them (a build of a branch beside a release): the
+# pages show it beside the name and in the tab's title. Unset: they are as they were.
+LABEL = " ".join(os.environ.get("ACROSCOPE_LABEL", "").split())[:24]
 
 # Shares (#57): a moment published as a static bundle, shares/<token>/, for a static web server to serve on a domain
 # of its own (never this server). The public base URL the links are printed with, and two optional commands run
 # after a bundle is rendered and when a share is revoked (a push to a host or a bucket, and the matching delete):
 # split like a shell line, {dir} and {token} filled in per argument, run without a shell. The host and the domain
 # are the operator's (set in the environment), not this repo's.
-# A word for this server, for a host that runs more than one of them (a build of a branch beside a release): the
-# pages show it beside the name and in the tab's title. Unset: they are as they were.
-LABEL = " ".join(os.environ.get("ACROSCOPE_LABEL", "").split())[:24]
 SHARES_DIR = Path(os.environ.get("ACROSCOPE_SHARES") or DATA_DIR / "shares").expanduser()
 SHARE_URL = os.environ.get("ACROSCOPE_SHARE_URL", "").strip().rstrip("/")
 SHARE_PUSH = os.environ.get("ACROSCOPE_SHARE_PUSH", "").strip()

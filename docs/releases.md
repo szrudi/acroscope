@@ -154,26 +154,12 @@ services:
   container as to any machine there. A token on the first ([Who the server answers](access.md)) keeps it out.
   Run only branches you would run by hand.
 
-Its data is a copy, never the first instance's folders, not even read-only: the server writes into its data
-dir, and a read-only mount would show a branch's code the first instance's share bundles and the nightly copies
-of its database.
-
-- **A few sessions are enough**: their folders under `videos/` and `originals/`, and their logs in `blackbox/`
-  ([Data layout](data.md)).
-- **The database is copied with SQLite**, not with `cp`: the newest nightly copy in the data dir's `state/`, or
-  `sqlite3 <the database> ".backup <the copy>"`. The newest writes of a running server are in the `-wal` file
-  beside its database.
-- **The copy carries the first instance's secrets.** `devices` holds the hash of every paired phone's token, and
-  a phone paired with the first would be let in by the second. `shares` holds the tokens the public links are
-  made of. Empty both in the copy, and `batches`, `batch_clips`, `fingerprints` and `bin` with them: they are
-  about files the copy does not have. Then `VACUUM`, so that the deleted rows leave the file.
-- **The sessions left out** go from `sessions` and from every table with a `session` column. A session whose
-  folder is missing is otherwise listed with its clips gone.
+Its data is its own, never the first instance's folders. It starts empty: put a few clips and logs into its
+`inbox/` as [a batch](ingest.md#a-batch), and it ingests them.
 
 The phone pairs with one server. The companion app's debug build installs beside a release build
-([its README](../android/README.md)), so one of them can be paired with each instance, and `ACROSCOPE_DROP_URL`
-names the second instance's own address for it. **Do not free the card on the second instance's word**: the app
-deletes from the card what its server says it has, and the second instance's data is a copy that is made again.
+([its README](../android/README.md)), so one of them can be paired with each instance. **Do not free the card on
+the second instance's word**: the app deletes from the card what its server says it has.
 
 ## Making a release
 

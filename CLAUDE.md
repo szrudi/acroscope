@@ -294,7 +294,7 @@ the CLI, the API, ingest, the drop and the rest. This file is for the session th
 - Hosted player: two Komodo stacks on the homelab's acroscope LXC, behind the homelab's SSO. **Prod** (`acroscope`)
   runs a released image, pinned to its version: a merge to main changes nothing there, and a new release reaches it
   when Rudi says so (a tag bump and a redeploy). **Acceptance** (`acroscope-acc`) is a build of a branch, main or a
-  pull request's, on a copy of a few sessions: nothing of prod's data, and its own upload door for the phone's debug
+  pull request's, with data of its own: nothing of prod's, and its own upload door for the phone's debug
   build. Its compose file is the host's own and takes the branch only as the build's context
   ([A build of a branch beside a release](docs/releases.md#a-build-of-a-branch-beside-a-release)), so a change to
   `compose.yaml` here reaches neither stack by itself. Not auto-deployed: a branch is put there and redeployed by
