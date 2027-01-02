@@ -400,8 +400,8 @@ class ClipTest(unittest.TestCase):
                 runs = osd.video_arms(rt)
                 self.assertEqual(len(runs), 1)
                 # drawn armed from 4.0 s; the reader's frame sampling (ffmpeg's fps filter hands over a frame up to 0.2 s
-                # after its nominal time, on real clips as here: OSD_LAG was calibrated with it) puts the start up to that early
-                self.assertAlmostEqual(runs[0]["start"], 4.0 - osd.OSD_LAG + 0.05 - 0.1, delta=0.15)
+                # after its nominal time, on real clips as here: TENTHS_LAG was calibrated with it) puts the start up to that early
+                self.assertAlmostEqual(runs[0]["start"], 4.0 - osd.TENTHS_LAG + 0.05 - 0.1, delta=0.15)
                 self.assertAlmostEqual(runs[0]["length"], 20.0, delta=0.6)
                 self.assertAlmostEqual(runs[0]["total_before"], 30, delta=0.5)      # whole seconds less the tenths
                 st = osd.read_stats(clip, runs, "synth")

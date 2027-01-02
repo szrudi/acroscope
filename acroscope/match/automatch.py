@@ -97,6 +97,23 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
     full = fulls.get(bbl)
     fits = pairing.fit_boots(varms, logs, pairs)
     duration = next((v.get("duration") for v in s["videos"] if v["file"] == path.name), None)
+    real = [(varms[vi]["start"], logs[li]["index"]) for vi, li in pairs]
+    derived = [(li, start) for li, start in pairing.derive_unread(logs, pairs, fits, duration)
+               if not any((t < start) != (i < logs[li]["index"]) for t, i in real)     # out of order with what was read
+               and not (full and (full["clip"] != name or start > full["at"]))]        # placed after the flash filled
+    # which arms the clip holds is settled: from here on they start where their boot's line says, if it can be trusted (#171)
+    lines = {b: f for b, f in pairing.boot_lines(varms, logs, pairs).items() if not fits[b].get("rejected")}
+    fits.update(lines)
+    off = set()                            # (boot, side of its line) where a run kept its own start: what is there may be past a cut
+    for vi, li in pairs:
+        v, line = varms[vi], lines.get(logs[li]["boot"])
+        start = pairing.on_line(line, v, logs[li]) if line else None
+        v["start_from"] = "the timer"
+        if line and start is None:
+            off.add((logs[li]["boot"], pairing.side(line, logs[li])))
+        if start is not None:
+            v["start_from"] = f"the line of {line['n']} arms ({start - v['start']:+.2f} s from the timer's)"
+            v["start"] = start
     matches = []
     for vi, li in pairs:
         v, l = varms[vi], logs[li]
@@ -104,16 +121,12 @@ def automatch(session: str, clip: str, write: bool = False, fps: float = 2.0, ov
         offset = round(v["start"] - max(0.0, e), 2) if e is not None else v["start"]
         matches.append({"video": path.name, "bbl": l["bbl"], "arm": l["index"], "offset": offset,
                         "video_start": v["start"], "video_length": v["length"], "log_length": l["length"],
-                        "note": f"osd automatch: timer run {v['length']} s vs log {l['length']} s, total before {v['total_before']} vs {l['cum_before']} ({v['readings']} readings)"
+                        "note": f"osd automatch: timer run {v['length']} s vs log {l['length']} s, total before {v['total_before']} vs {l['cum_before']} ({v['readings']} readings), start from {v['start_from']}"
                                 + ("" if abs(v["length"] - l["length"]) <= 2 else "; placed by the boot's offset, the run reads shorter than the arm")})
-    real = [(varms[vi]["start"], logs[li]["index"]) for vi, li in pairs]
-    for li, start in pairing.derive_unread(logs, pairs, fits, duration):
-        l = logs[li]
-        if any((t < start) != (i < l["index"]) for t, i in real):     # out of order with what was read
-            continue
-        if full and (full["clip"] != name or start > full["at"]):     # placed after the flash filled
-            continue
-        f = fits[l["boot"]]
+    for li, start in derived:
+        l, f = logs[li], fits[logs[li]["boot"]]
+        if l["boot"] in lines and (l["boot"], pairing.side(f, l)) not in off:
+            start = round(pairing._at(f, l["uptime_start"] + l["length"] / 2) - l["length"] / 2, 2)      # right in its middle, as the read ones
         matches.append({"video": path.name, "bbl": l["bbl"], "arm": l["index"], "offset": start, "video_start": start,
                         "video_length": None, "log_length": l["length"], "derived": True,
                         "note": f"derived from the boot's fit (video = {f['a']:.5f} x uptime + {f['b']:.2f}, {f['n']} arms read), the arm's timer was not read"})

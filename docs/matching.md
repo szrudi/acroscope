@@ -14,6 +14,7 @@ It works from the footage:
    OSD's font (an [OSD profile](osd-profiles.md)).
 2. It turns the timer runs into arm starts in video time.
 3. It aligns them to the log's arms by length, and by the total counter against the boot's cumulative length.
+4. It puts the arms of a boot on one line, where that can be trusted ([below](#where-an-arm-starts)).
 
 The boot's cumulative length is the armed time of the power cycle before the arm, which is what the OSD's total
 shows. Every decoded arm of the boot counts in it, also one whose motors never spun. No run is matched to such an
@@ -25,11 +26,44 @@ A boot is a run of arms whose uptime keeps rising. Two power cycles are read as 
 in uptime than the second's first arm starts (#125). The second pack's totals are then off by the first one's armed
 time. The boot's uptime line then spans both power cycles.
 
-Offsets come out within about half a second, and the method carries across the static stretches the compression
+The method carries across the static stretches the compression
 cuts out.
 
 What stays unmatched: arms shorter than about 2 s, arms whose timer never shows up readable, and clips without the
 OSD.
+
+### Where an arm starts
+
+An arm's own timer gives its start to a tenth or two: the timer starts a little sooner or later than the log, arm by
+arm. But the log's time is the FC's uptime, so a boot's arms all lie on one line in the clip
+(video = a · uptime + b). Once it is settled which arm each run is, an arm takes its start from that line.
+
+The line is trusted when all of this holds:
+
+- At least 4 arms make it, each with 8 readings or more of its timer (about 4 s), over a minute or more.
+- Every one of them is within 0.2 s of it. None is left out to get a line.
+- The two clocks differ by 0.6 % at most.
+- The boot's pairs are not ones no clock explains ([below](#what-a-clip-may-match)).
+
+Otherwise every arm of the boot keeps the start from its own timer.
+
+| Case | Where the arm starts |
+|---|---|
+| Static cut out between a boot's arms, two power cycles read as one boot, a long run paired with the wrong arm | No line: each from its own timer. |
+| A boot of one to three arms in the clip, or of short ones | No line: each from its own timer. |
+| A pack over two clips | Each clip has its own line, or none. |
+| A short run close to the line | On the line. |
+| A short run off the line, between two arms on it | On the line. Nothing was cut out there, so the run is misread or is the hop beside it. |
+| A short run off the line, before its first arm or after its last | From its own timer: there may be a cut. |
+| A timer without tenths, or the total armed time alone | From its own timer. |
+| An arm whose timer was not read | Derived, on the same line. Not on a side of it where a short run kept its own start: there as without a line. |
+| A match set by hand | As it was set. |
+
+The match's note says which: "start from the timer", or "start from the line of 9 arms (-0.07 s from the timer's)".
+
+Measured against the picture's motion and the gyro on 63 arms, a start is off 0.02 s on the median arm and 0.07 s at
+the 90th percentile. An offset is right in the middle of its arm: the clocks differ by about 0.3 %, which is up to
+0.1 s at both ends of an arm of a minute.
 
 ### What a clip may match
 

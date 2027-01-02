@@ -32,8 +32,10 @@ SHIFTS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]   # the analog pic
 # The OSD shows a timer value about this long after the log reached it (OSD refresh, the analog link, the DVR):
 # measured on 10-10 001 frame by frame against a yaw snap and a roll (#4, automatch 0.17-0.27 s late with the
 # tenths timer), and consistent with the +0.2 s calibrated earlier on whole-second timers (where the floor of the
-# seconds adds +0.5 on average: 0.5 - 0.25 = 0.25).
+# seconds adds +0.5 on average: 0.5 - 0.25 = 0.25). For a timer with tenths it was measured again, against the
+# picture's motion and the gyro (#171): TENTHS_LAG, set on five clips and tried on nine others.
 OSD_LAG = 0.25
+TENTHS_LAG = 0.32
 OSD_VERSION = 9     # bump when a layout's geometry or the reading format changes: it keys the per-clip cache (9: the
                     # hand-measured layouts and the learned templates gone, every layout derived)
 SHIPPED = Path(__file__).parent / "osd-profiles.json"
@@ -477,12 +479,13 @@ def arms_from_timers(rows: list[dict], fps: float = 2.0, min_readings: int = 3) 
             continue
         keys = sorted(p[0] for p in c)
         # the timer shows the floor of its last digit (half a unit early on average), and the picture shows it
-        # OSD_LAG after the log did
+        # OSD_LAG (TENTHS_LAG) after the log did
         tenths = any(p[2] != int(p[2]) for p in c)
-        start = keys[len(keys) // 2] + (0.05 if tenths else 0.5) - OSD_LAG
+        start = keys[len(keys) // 2] + (0.05 - TENTHS_LAG if tenths else 0.5 - OSD_LAG)
         vmax = max(vs)
         tb = [p[3] - p[2] for p in c if p[3] is not None]
-        arms.append({"start": round(start, 2), "end": round(c[-1][1], 2), "length": round(vmax + (0.05 if tenths else 0.5), 2), "timer_max": vmax,
+        arms.append({"start": round(start, 2), "first": round(c[0][1], 2), "end": round(c[-1][1], 2), "tenths": tenths,
+                     "length": round(vmax + (0.05 if tenths else 0.5), 2), "timer_max": vmax,
                      "total_before": sorted(tb)[len(tb) // 2] if tb else None, "readings": len(c)})
     return _drop_ghosts(arms)
 
