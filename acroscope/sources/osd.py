@@ -129,7 +129,8 @@ def _crop(layout: str) -> tuple[int, int, int, int]:
     bottom = min(L["rows"][-1] + gy + gh + 2, fh)       # nor below it: ffmpeg would move a crop past the bottom up
     h = bottom - top
     w = min(right, _frame_w(layout)) - left
-    return left, top, w + w % 2, h + h % 2 if top + h + h % 2 <= fh else h - h % 2
+    w += w % 2 if w < _frame_w(layout) else -(w % 2)      # an odd frame's full width: a strip wider than it is no crop to ffmpeg
+    return left, top, w, h + h % 2 if top + h + h % 2 <= fh else h - h % 2
 
 
 def digit_cols(layout: str, row: int) -> list[int]:
@@ -155,6 +156,30 @@ def _frames(path: Path, fps: float = 2.0, start: float = 0.0, end: float | None 
         if len(buf) < n:
             break
         yield start + i / fps, buf
+        i += 1
+    p.wait()
+
+
+def _frames_by_layout(path: Path, fps: float, names: list[str]):
+    """Yield (t, {layout: its _frames crop}) for several layouts off one decode of the clip: each layout's strip is scaled
+    and cut as _frames does it, and the strips come stacked in one picture, padded to the widest."""
+    crops = [_crop(n) for n in names]
+    wide, high = max(w for _, _, w, _ in crops), sum(h for *_, h in crops)
+    graph = f"fps={fps},split={len(names)}" + "".join(f"[i{k}]" for k in range(len(names)))
+    for k, (n, (x, y, w, h)) in enumerate(zip(names, crops)):
+        fr = _layout(n).get("frame")
+        graph += f";[i{k}]" + (f"scale={fr[0]}:{fr[1]}," if fr else "") + f"crop={w}:{h}:{x}:{y},format=gray,pad={wide}:{h}"
+        graph += f"[o{k}]" if len(names) > 1 else ""
+    if len(names) > 1:                         # vstack takes two or more
+        graph += ";" + "".join(f"[o{k}]" for k in range(len(names))) + f"vstack=inputs={len(names)}"
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-vf", graph, "-pix_fmt", "gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+    i = 0
+    while len(buf := p.stdout.read(wide * high)) == wide * high:
+        out, top = {}, 0
+        for n, (_, _, w, h) in zip(names, crops):
+            out[n] = b"".join(buf[r * wide:r * wide + w] for r in range(top, top + h))
+            top += h
+        yield i / fps, out
         i += 1
     p.wait()
 
@@ -347,11 +372,11 @@ def _share(progress, lo: float, hi: float):
     return progress and (lambda x: progress(lo + (hi - lo) * x))
 
 
-def _reading(path: Path, fps: float, layout: str, progress=None):
-    """_frames, with `progress` told how far into the clip (0 to 1) each frame is once it is handled, and 1 at the end
-    (the last frame is half a step before it)."""
+def _reading(path: Path, frames, progress=None):
+    """`frames` of the clip (_frames, _frames_by_layout), with `progress` told how far into it (0 to 1) each frame is once
+    it is handled, and 1 at the end (the last frame is half a step before it)."""
     d = video.probe(path)["duration"] if progress else 0
-    for t, buf in _frames(path, fps, layout=layout):
+    for t, buf in frames:
         yield t, buf
         if progress and d:
             progress(min(1.0, t / d))
@@ -366,8 +391,8 @@ def detect_layout(path: Path, fps: float = 0.5, progress=None) -> str:
     only the pairs where both count together (twice each, as two timers): while armed they always do, so a layout
     that reads one of another layout's rows as its own and nothing in its other row scores nothing, however well it
     reads that one row (2026-10-10 001: the v3 profile read the arm timer on row 11 as its total, in Impact more
-    cleanly than the learned otto-bold templates, and won with a dead second row). `progress` hears how far the
-    passes are, 0 to 1, a pass per layout."""
+    cleanly than the learned otto-bold templates, and won with a dead second row). The clip is decoded once, for
+    all of them. `progress` hears how far into it the frames are, 0 to 1."""
     step = 1 / fps
     layouts(fresh=True)
 
@@ -377,8 +402,10 @@ def detect_layout(path: Path, fps: float = 0.5, progress=None) -> str:
     if not layouts():
         raise ValueError("no OSD layout to read with: " + ("; ".join(f"{n}: {e}" for n, e in derived_errors().items()) or "no profiles"))
     tpls = {name: tpl for name in layouts() if (tpl := _load_templates(name))}
-    reads = {name: [read_frame(buf, tpl, name) for _, buf in _reading(path, fps, name, _share(progress, i / len(tpls), (i + 1) / len(tpls)))]
-             for i, (name, tpl) in enumerate(tpls.items())}
+    reads = {name: [] for name in tpls}
+    for _, bufs in _reading(path, _frames_by_layout(path, fps, list(tpls)), progress) if tpls else ():
+        for name, tpl in tpls.items():
+            reads[name].append(read_frame(bufs[name], tpl, name))
 
     def score(name, rate):
         arm, total = steps([r[0] for r in reads[name]], rate), steps([r[1] for r in reads[name]], rate)
@@ -420,14 +447,13 @@ def read_timers(path: Path, fps: float = 2.0, layout: str | None = None, progres
     if cp.exists():
         return json.loads(cp.read_text())
     if not layout:
-        # the detection reads the whole clip once per layout before the reading does: a pass takes about as long at its
-        # 0.5 fps as the reading at 2, ffmpeg decoding every frame either way, so each pass is an equal share of the bar
-        n = len(layouts())
-        layout = detect_layout(path, progress=_share(progress, 0, n / (n + 1)))
-        progress = _share(progress, n / (n + 1), 1)
+        # the detection decodes the whole clip once for all the layouts, the reading once more for the one: decoding is
+        # the larger part of both, so each is half of the bar
+        layout = detect_layout(path, progress=_share(progress, 0, 0.5))
+        progress = _share(progress, 0.5, 1)
     tpl = _load_templates(layout)
     rows = []
-    for t, buf in _reading(path, fps, layout, progress):
+    for t, buf in _reading(path, _frames(path, fps, layout=layout), progress):
         top, bot, conf = read_frame(buf, tpl, layout)
         rows.append({"t": round(t, 2), "top": top, "bottom": bot, "conf": round(conf, 3)})
     out = {"layout": layout, "rows": rows}
